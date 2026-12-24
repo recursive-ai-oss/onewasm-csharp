@@ -110,6 +110,25 @@ public class ApiTests
              thrown(() => new WebAssembly.Memory({})), thrown(() => new WebAssembly.Memory({ initial: 2, maximum: 1 }))].join()
             """));
 
+    // A loader makes a shared memory to get something Atomics.wait can sleep on.
+    [Fact]
+    public void ASharedMemoryGivesScriptASharedArrayBuffer()
+    {
+        ScriptEngine engine = Engine();
+        Assert.Equal(
+            "timed-out",
+            Run(engine, "var m = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 }); "
+                + "Atomics.wait(new Int32Array(m.buffer), 0, 0, 1)"));
+        Assert.Equal(
+            "[object SharedArrayBuffer],65536,true,true,1,RangeError,TypeError,LinkError",
+            Run(engine, "[Object.prototype.toString.call(m.buffer), m.buffer.byteLength, Object.isFrozen(m.buffer), "
+                + "m.buffer === m.buffer, m.grow(0), thrown(() => m.grow(1)), "
+                + "thrown(() => new WebAssembly.Memory({ shared: true, initial: 1 })), "
+                // A module that imports an ordinary memory.
+                + "thrown(() => new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
+                + "[0,97,115,109,1,0,0,0, 2,8,1,1,101,1,109,2,0,1])), { e: { m } }))].join()"));
+    }
+
     // Pages pick their build by these answers, so what script cannot use must not validate.
     [Theory]
     [InlineData("0,97,115,109,1,0,0,0, 5,4,1,3,1,1")] // a shared memory
