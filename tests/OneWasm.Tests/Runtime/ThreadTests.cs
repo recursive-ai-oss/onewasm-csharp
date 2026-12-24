@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.Tests.Runtime;
@@ -202,7 +203,7 @@ public class ThreadTests
     [InlineData("terminate")]
     [InlineData("time")]
     [InlineData("checkpoint")]
-    public async Task WhatStopsCodeWakesABlockedThread(string how)
+    public void WhatStopsCodeWakesABlockedThread(string how)
     {
         WasmSharedMemory memory = NewMemory();
         (WasmInstance instance, WasmStore store) = Load(
@@ -219,17 +220,17 @@ public class ThreadTests
             };
         }
 
-        Task call = Task.Factory.StartNew(
-            () => instance.Call("wait", 100, -1L), TestContext.Current.CancellationToken,
-            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // Not a task: what follows an await may run above the blocked call's frames, which keep the memory alive.
+        Exception? error = null;
+        var call = new Thread(() => error = Record.Exception(() => instance.Call("wait", 100, -1L))) { IsBackground = true };
+        call.Start();
         if (how == "terminate")
         {
             Assert.True(SpinWait.SpinUntil(() => memory.WaiterCount == 1, TimeSpan.FromSeconds(30)));
             store.Terminate();
         }
 
-        Exception? error = await Record.ExceptionAsync(
-            () => call.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.True(call.Join(TimeSpan.FromSeconds(30)));
         if (how == "checkpoint")
         {
             Assert.IsType<TimeoutException>(error);
@@ -314,11 +315,57 @@ public class ThreadTests
     }
 
     [Fact]
+    public void OneStoreTakesAtMostHalfOfWhatTheProcessReserves()
+    {
+        var store = new WasmStore(new WasmLimits { MaxSharedMemoryReserve = long.MaxValue });
+        WasmMemory memory = store.CreateMemory(new WasmMemoryType(0, 65536) { Shared = true });
+        Assert.Equal(-1, memory.Grow((WasmSharedMemory.MaxProcessReserve / 2 / WasmMemory.PageSize) + 1));
+    }
+
+    [Fact]
     public void ASharedMemoryOnlyMatchesASharedImport()
     {
         var store = new WasmStore();
         WasmMemory plain = store.CreateMemory(new WasmMemoryType(1, 64));
         Assert.Throws<WasmLinkException>(() => store.Instantiate(Module, new WasmImports().Add("m", "m", plain)));
         Assert.Throws<ArgumentException>(() => store.CreateMemory(new WasmMemoryType(1) { Shared = true }));
+    }
+}
+
+// The reservation of the whole process is one number, so this runs with nothing beside it.
+[CollectionDefinition(nameof(ProcessReserveTests), DisableParallelization = true)]
+[Collection(nameof(ProcessReserveTests))]
+public class ProcessReserveTests
+{
+    [Fact]
+    public void StoresShareOneReservationAndCollectedMemoriesGiveItBack()
+    {
+        long before = WasmSharedMemory.MaxProcessReserve;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        try
+        {
+            WasmSharedMemory.MaxProcessReserve = 8 * WasmMemory.PageSize;
+
+            UseUp();
+
+            // After a second a refused reservation collects again.
+            Thread.Sleep(1100);
+            Assert.Equal(0, Make().Grow(4));
+        }
+        finally
+        {
+            WasmSharedMemory.MaxProcessReserve = before;
+        }
+    }
+
+    private static WasmMemory Make() => new WasmStore().CreateMemory(new WasmMemoryType(0, 64) { Shared = true });
+
+    // Each store may take half, so two of them use it up. Apart, so that nothing keeps the memories afterwards.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseUp()
+    {
+        WasmMemory[] held = [Make(), Make(), Make()];
+        Assert.Equal([0L, 0L, -1L], held.Select(m => m.Grow(4)));
     }
 }

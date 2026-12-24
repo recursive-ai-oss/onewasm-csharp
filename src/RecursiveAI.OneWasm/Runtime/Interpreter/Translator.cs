@@ -15,6 +15,7 @@ internal partial struct Translator : IBodySink
     // Bounds the pending operands, so that every scan of them is short whatever the module does.
     private const int MaxPending = 16;
 
+    private ModuleData _module;
     // The array instructions are built in is kept from one function to the next: growing a new one each time
     // copies a large function several times over. One that has grown past this many is let go.
     private const int MaxKeptInstructions = 32 << 10;
@@ -50,6 +51,7 @@ internal partial struct Translator : IBodySink
     {
         var translator = new Translator
         {
+            _module = module,
             _code = s_spare ?? new Instruction[32],
             _pending = new Pending[MaxPending],
             _labels = new Label[8],
@@ -319,6 +321,23 @@ internal partial struct Translator : IBodySink
 
                     break;
                 }
+
+            case Opcode.CallRef:
+                Flush();
+                Emit(Op.CallRef, (int)instruction.Value, 0, top - 1);
+                break;
+            case Opcode.ReturnCallRef:
+                Flush();
+                Emit(Op.ReturnCallRef, (int)instruction.Value, 0, top - 1);
+                break;
+
+            case Opcode.RefAsNonNull:
+            case Opcode.RefEq:
+            case Opcode.BrOnNull:
+            case Opcode.BrOnNonNull:
+            case >= Opcode.StructNew and <= Opcode.I31GetU:
+                Object(in instruction);
+                break;
 
             case Opcode.Drop:
                 Consume(top - FrameLayout.Width(instruction.ValueType));

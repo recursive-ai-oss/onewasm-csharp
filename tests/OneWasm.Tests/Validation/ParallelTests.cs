@@ -1,4 +1,5 @@
 using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Text;
 using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Tests.Validation;
@@ -67,5 +68,23 @@ public sealed class ParallelTests
         cancelled.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => ModuleValidator.Validate(
             ModuleParser.Parse(large, WasmLimits.Default, TestContext.Current.CancellationToken), 4, 1024, cancelled.Token));
+    }
+
+    // Subtype checks fill a cache on each type when first asked, here from several threads at once.
+    [Fact]
+    public void ThreadsShareTheModulesTypes()
+    {
+        for (int run = 0; run < 20; run++)
+        {
+            // A new chain each time: equal types are one object, and its cache would already be filled.
+            string chain = string.Concat(Enumerable.Range(1, 60).Select(
+                i => $"(type $t{i} (sub $t{i - 1} (struct {string.Concat(Enumerable.Repeat("(field i32)", run))} (field i64))))"));
+            string functions = string.Concat(Enumerable.Range(0, 400).Select(
+                i => $"(func (param (ref $t{60 - (i % 7)})) (result (ref $t{i % 50})) (local.get 0))"));
+            byte[] module = WasmText.ToBinary(
+                $"(module (type $t0 (sub (struct {string.Concat(Enumerable.Repeat("(field i32)", run))} (field i64)))) {chain} {functions})");
+
+            Assert.Null(Error(module, 4));
+        }
     }
 }

@@ -22,7 +22,7 @@ public sealed class WasmInstance
         Tables = new WasmTable[data.Tables.Length];
         Globals = new WasmGlobal[data.Globals.Length];
         Tags = new WasmTag[data.Tags.Length];
-        TypeIds = new int[data.Types.Length];
+        Types = new RuntimeType?[data.Types.Length];
         ElementSegments = new object?[data.Elements.Length][];
         DroppedData = new bool[data.Data.Length];
     }
@@ -41,7 +41,8 @@ public sealed class WasmInstance
 
     internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;
 
-    internal int[] TypeIds { get; }
+    /// <summary>For each structure and array type of the module, what its objects carry.</summary>
+    internal RuntimeType?[] Types { get; }
 
     /// <summary>Each element segment's references; empty once dropped.</summary>
     internal object?[][] ElementSegments { get; }

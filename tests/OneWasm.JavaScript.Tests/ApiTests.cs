@@ -1,4 +1,5 @@
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
@@ -113,6 +114,8 @@ public class ApiTests
     [Theory]
     [InlineData("0,97,115,109,1,0,0,0, 5,4,1,3,1,1")] // a shared memory
     [InlineData("0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 5,3,1,0,1, 10,11,1,9,0,65,0,254,16,2,0,26,11")] // an atomic load
+    [InlineData("0,97,115,109,1,0,0,0, 2,9,1,1,101,1,109,2,3,1,1")] // an imported shared memory
+    [InlineData("0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 10,7,1,5,0,254,3,0,11")] // a fence, with no memory
     public void ThreadsAreNotOfferedToScript(string bytes)
     {
         ScriptEngine engine = Engine();
@@ -124,6 +127,26 @@ public class ApiTests
         Run(engine, $"var seen; WebAssembly.compile(new Uint8Array([{bytes}])).then(() => seen = 'compiled', e => seen = e.name);");
         engine.RunUntilIdle(TestContext.Current.CancellationToken);
         Assert.Equal("CompileError", Run(engine, "seen"));
+    }
+
+    [Theory]
+    [InlineData("(module (type (struct)))")]
+    [InlineData("(module (type (array i8)))")]
+    [InlineData("(module (rec (type (func))))")]
+    [InlineData("(module (func (param anyref)))")]
+    [InlineData("(module (type $f (func)) (func (param (ref null $f))))")]
+    [InlineData("(module (func (drop (ref.i31 (i32.const 0)))))")]
+    [InlineData("(module (func (drop (ref.eq (ref.null func) (ref.null func)))))")]
+    [InlineData("(module (func (drop (ref.as_non_null (ref.null func)))))")]
+    public void CollectedObjectsAreNotOfferedToScript(string text)
+    {
+        byte[] module = WasmText.ToBinary(text);
+        string bytes = string.Join(',', module);
+        ScriptEngine engine = Engine();
+        Assert.Equal("false", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
+        Assert.Equal(
+            "CompileError",
+            Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
-using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using RecursiveAI.OneWasm.Types;
 using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Binary;
@@ -41,7 +42,7 @@ internal static class ModuleParser
             cancellationToken.ThrowIfCancellationRequested();
             byte id = reader.Byte();
             ByteRange range = reader.Range(reader.U32());
-            var section = new Reader(bytes, range.Offset, range.Offset + range.Length);
+            var section = new Reader(bytes, range.Offset, range.Offset + range.Length) { Features = features };
             if (id == 0)
             {
                 string name = section.Name();
@@ -141,23 +142,109 @@ internal static class ModuleParser
 
     private static void ReadTypes(ref Reader section, ModuleData module)
     {
-        var types = new WasmFunctionType[section.Count(3)];
-        for (int i = 0; i < types.Length; i++)
+        var types = new List<TypeDefinition>();
+        for (int groups = section.Count(2); groups > 0; groups--)
         {
-            if (section.Byte() != 0x60)
+            int offset = section.Position;
+            int count = 1;
+            bool collected = (module.Features & WasmFeatures.Gc) != 0;
+            if (collected && section.Peek() == 0x4E)
             {
-                throw section.Error("malformed function type");
+                section.Position++;
+                count = section.Count(2);
             }
 
-            ImmutableArray<WasmValueType> parameters = ReadResultType(ref section, module.Limits);
-            ImmutableArray<WasmValueType> results = ReadResultType(ref section, module.Limits);
-            types[i] = new WasmFunctionType(parameters.AsSpan(), results.AsSpan());
+            if ((long)types.Count + count > WasmLimits.MaxTypes)
+            {
+                throw new WasmLimitException(WasmLimitKind.Types, $"The module has more than {WasmLimits.MaxTypes} types.");
+            }
+
+            var group = new RawType[count];
+            for (int i = 0; i < count; i++)
+            {
+                group[i] = ReadType(ref section, module.Limits, types.Count, types.Count + count);
+            }
+
+            types.AddRange(TypeDefinition.Intern(group, types.Count, CollectionsMarshal.AsSpan(types), offset));
         }
 
-        module.Types = types;
+        module.Types = [.. types];
     }
 
-    private static ImmutableArray<WasmValueType> ReadResultType(ref Reader section, WasmLimits limits)
+    // One "sub type"; the types it may name are those before the end of its recursion group.
+    private static RawType ReadType(ref Reader section, WasmLimits limits, int first, int typeCount)
+    {
+        bool final = true;
+        int super = -1;
+        byte form = section.Byte();
+        bool collected = (section.Features & WasmFeatures.Gc) != 0;
+        if (collected && form is 0x4F or 0x50)
+        {
+            final = form == 0x4F;
+            int supers = section.Count();
+            if (supers > 1)
+            {
+                throw section.Error("sub type has more than one supertype");
+            }
+
+            if (supers == 1)
+            {
+                uint index = section.U32();
+                super = index < (uint)typeCount ? (int)index : throw section.Error("unknown type");
+            }
+
+            form = section.Byte();
+        }
+
+        switch (form)
+        {
+            case 0x60:
+                RawValue[] parameters = ReadResultType(ref section, limits, typeCount);
+                RawValue[] results = ReadResultType(ref section, limits, typeCount);
+                return new RawType(CompositeKind.Function, final, super, parameters, results, []);
+            case 0x5F when collected:
+                int count = section.Count(2);
+                if (count > WasmLimits.MaxFields)
+                {
+                    throw new WasmLimitException(WasmLimitKind.Types, $"A structure has more than {WasmLimits.MaxFields} fields.");
+                }
+
+                var fields = new RawValue[count];
+                for (int i = 0; i < count; i++)
+                {
+                    fields[i] = ReadFieldType(ref section, typeCount);
+                }
+
+                return new RawType(CompositeKind.Struct, final, super, [], [], fields);
+            case 0x5E when collected:
+                return new RawType(CompositeKind.Array, final, super, [], [], [ReadFieldType(ref section, typeCount)]);
+            default:
+                throw section.Error("malformed function type");
+        }
+    }
+
+    private static RawValue ReadFieldType(ref Reader section, int typeCount)
+    {
+        RawValue field;
+        if (section.Peek() is 0x78 or 0x77)
+        {
+            field = new RawValue(WasmValueType.I32, -1, section.Byte() == 0x78 ? 1 : 2);
+        }
+        else
+        {
+            field = section.RawValueType(typeCount);
+            WasmValueType type = field.Type;
+            int size = type.IsReference ? 0
+                : type == WasmValueType.V128 ? 16
+                : type == WasmValueType.I64 || type == WasmValueType.F64 ? 8 : 4;
+            field = field with { Size = size };
+        }
+
+        byte mutability = section.Byte();
+        return mutability <= 1 ? field with { Mutable = mutability == 1 } : throw section.Error("malformed mutability");
+    }
+
+    private static RawValue[] ReadResultType(ref Reader section, WasmLimits limits, int typeCount)
     {
         int count = section.Count();
         if (count > limits.MaxParameters)
@@ -165,19 +252,21 @@ internal static class ModuleParser
             throw new WasmLimitException(WasmLimitKind.Parameters, $"A function type has more than {limits.MaxParameters} values.");
         }
 
-        var builder = ImmutableArray.CreateBuilder<WasmValueType>(count);
+        var types = new RawValue[count];
         for (int i = 0; i < count; i++)
         {
-            builder.Add(section.ValueType());
+            types[i] = section.RawValueType(typeCount);
         }
 
-        return builder.MoveToImmutable();
+        return types;
     }
 
     private static int ReadTypeIndex(ref Reader section, ModuleData module)
     {
         uint index = section.U32();
-        return index < (uint)module.Types.Length ? (int)index : throw section.Error("unknown type");
+        return index >= (uint)module.Types.Length ? throw section.Error("unknown type")
+            : module.Types[index].Kind != CompositeKind.Function ? throw section.Error("type mismatch: not a function type")
+            : (int)index;
     }
 
     private static void CheckFunctionCount(long count, WasmLimits limits)
@@ -207,10 +296,10 @@ internal static class ModuleParser
                     int index = ReadTypeIndex(ref section, module);
                     CheckFunctionCount(functions.Count + 1L, module.Limits);
                     functions.Add(index);
-                    type = module.Types[index];
+                    type = module.Types[index].Function!;
                     break;
                 case 1:
-                    WasmTableType table = ReadTableType(ref section);
+                    WasmTableType table = ReadTableType(ref section, module);
                     tables.Add(table);
                     type = table;
                     break;
@@ -220,7 +309,7 @@ internal static class ModuleParser
                     type = memory;
                     break;
                 case 3:
-                    WasmGlobalType global = ReadGlobalType(ref section);
+                    WasmGlobalType global = ReadGlobalType(ref section, module);
                     globals.Add(new GlobalEntry(global, default));
                     type = global;
                     break;
@@ -241,6 +330,7 @@ internal static class ModuleParser
         module.FunctionTypes = [.. functions];
         module.ImportedFunctionCount = functions.Count;
         module.Tables = [.. tables];
+        module.TableInitializers = new ByteRange[tables.Count];
         module.ImportedTableCount = tables.Count;
         module.Memories = [.. memories];
         module.ImportedMemoryCount = memories.Count;
@@ -258,7 +348,7 @@ internal static class ModuleParser
         }
 
         int index = ReadTypeIndex(ref section, module);
-        return module.Types[index].Results.Length == 0 ? index : throw section.Error("non-empty tag result type");
+        return module.Types[index].Function!.Results.Length == 0 ? index : throw section.Error("non-empty tag result type");
     }
 
     private static void ReadTags(ref Reader section, ModuleData module)
@@ -304,9 +394,9 @@ internal static class ModuleParser
         return minimum > maximum ? throw section.Error("size minimum must not be greater than maximum") : (minimum, maximum, flags >= 2);
     }
 
-    private static WasmTableType ReadTableType(ref Reader section)
+    private static WasmTableType ReadTableType(ref Reader section, ModuleData module)
     {
-        WasmValueType element = section.ReferenceType();
+        WasmValueType element = section.ReferenceType(module.Types);
         (ulong minimum, ulong? maximum, _) = ReadLimits(ref section);
         return new WasmTableType(element, minimum, maximum);
     }
@@ -324,9 +414,9 @@ internal static class ModuleParser
             : new WasmMemoryType(minimum, maximum) { Shared = shared };
     }
 
-    private static WasmGlobalType ReadGlobalType(ref Reader section)
+    private static WasmGlobalType ReadGlobalType(ref Reader section, ModuleData module)
     {
-        WasmValueType type = section.ValueType();
+        WasmValueType type = section.ValueType(module.Types);
         byte mutability = section.Byte();
         return mutability <= 1 ? new WasmGlobalType(type, mutability == 1) : throw section.Error("malformed mutability");
     }
@@ -343,13 +433,35 @@ internal static class ModuleParser
     {
         int count = section.Count(3);
         var tables = new WasmTableType[module.Tables.Length + count];
+        var initializers = new ByteRange[tables.Length];
         module.Tables.CopyTo(tables, 0);
         for (int i = module.ImportedTableCount; i < tables.Length; i++)
         {
-            tables[i] = ReadTableType(ref section);
+            // 0x40 0x00 says that an initial element follows the type.
+            bool initialized = (module.Features & WasmFeatures.Gc) != 0 && section.Peek() == 0x40;
+            if (initialized)
+            {
+                section.Position++;
+                if (section.Byte() != 0)
+                {
+                    throw section.Error("zero byte expected");
+                }
+            }
+
+            tables[i] = ReadTableType(ref section, module);
+            if (initialized)
+            {
+                // Only imported globals exist this early.
+                initializers[i] = ReadConstant(ref section, module, tables[i].ElementType, module.ImportedGlobalCount);
+            }
+            else if (!tables[i].ElementType.IsNullable)
+            {
+                throw section.Error("type mismatch: the table needs an initial element");
+            }
         }
 
         module.Tables = tables;
+        module.TableInitializers = initializers;
     }
 
     private static void ReadMemories(ref Reader section, ModuleData module)
@@ -370,8 +482,10 @@ internal static class ModuleParser
         module.Globals = globals;
         for (int i = module.ImportedGlobalCount; i < globals.Length; i++)
         {
-            WasmGlobalType type = ReadGlobalType(ref section);
-            globals[i] = new GlobalEntry(type, ReadConstant(ref section, module, type.ValueType));
+            WasmGlobalType type = ReadGlobalType(ref section, module);
+
+            // An initializer may read the globals before its own.
+            globals[i] = new GlobalEntry(type, ReadConstant(ref section, module, type.ValueType, i));
         }
     }
 
@@ -422,7 +536,7 @@ internal static class ModuleParser
             throw section.Error("unknown function");
         }
 
-        WasmFunctionType type = module.Types[module.FunctionTypes[index]];
+        WasmFunctionType type = module.Types[module.FunctionTypes[index]].Function!;
         if (type.Parameters.Length != 0 || type.Results.Length != 0)
         {
             throw section.Error("start function");
@@ -460,15 +574,16 @@ internal static class ModuleParser
                     throw section.Error("unknown table");
                 }
 
-                offset = ReadConstant(ref section, module, WasmValueType.I32);
+                offset = ReadConstant(ref section, module, WasmValueType.I32, module.Globals.Length);
             }
 
-            WasmValueType type = WasmValueType.FuncRef;
+            // Function indices make references that are never null; the short form with expressions is funcref.
+            WasmValueType type = expressions ? WasmValueType.FuncRef : WasmValueType.FuncRef.AsNonNull();
             if ((flags & 3) != 0)
             {
                 if (expressions)
                 {
-                    type = section.ReferenceType();
+                    type = section.ReferenceType(module.Types);
                 }
                 else if (section.Byte() != 0)
                 {
@@ -476,7 +591,7 @@ internal static class ModuleParser
                 }
             }
 
-            if (mode == SegmentMode.Active && module.Tables[table].ElementType != type)
+            if (mode == SegmentMode.Active && !type.Matches(module.Tables[table].ElementType))
             {
                 throw section.Error("type mismatch");
             }
@@ -488,7 +603,7 @@ internal static class ModuleParser
                 values = new ByteRange[section.Count(2)];
                 for (int j = 0; j < values.Length; j++)
                 {
-                    values[j] = ReadConstant(ref section, module, type);
+                    values[j] = ReadConstant(ref section, module, type, module.Globals.Length);
                 }
             }
             else
@@ -557,7 +672,7 @@ internal static class ModuleParser
                     throw section.Error("unknown memory");
                 }
 
-                offset = ReadConstant(ref section, module, WasmValueType.I32);
+                offset = ReadConstant(ref section, module, WasmValueType.I32, module.Globals.Length);
             }
 
             segments[i] = new DataSegment(mode, (int)memory, offset, section.Range(section.U32()));
@@ -566,11 +681,11 @@ internal static class ModuleParser
         module.Data = segments;
     }
 
-    private static ByteRange ReadConstant(ref Reader section, ModuleData module, WasmValueType type)
+    private static ByteRange ReadConstant(ref Reader section, ModuleData module, WasmValueType type, int globals)
     {
         var sink = new DeclareSink(module);
         int start = section.Position;
-        section.Position = BodyDecoder.ReadConstant(module, start, section.End, type, ref sink);
+        section.Position = BodyDecoder.ReadConstant(module, start, section.End, type, globals, ref sink);
         return new ByteRange(start, section.Position - start);
     }
 

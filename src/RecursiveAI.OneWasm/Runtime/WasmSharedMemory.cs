@@ -7,19 +7,24 @@ namespace RecursiveAI.OneWasm;
 /// <see cref="WasmMemory"/> it belongs to no store and may be used from any thread: give it to another store's
 /// <see cref="WasmStore.ImportMemory"/> to share it.
 /// <para>
-/// It never moves. One array is reserved when it is made, as long as it may ever become: the declared maximum,
-/// but no more than an array can hold (just under 2 GiB) or than the making store may reserve
-/// (<see cref="WasmLimits.MaxSharedMemoryReserve"/>). Untouched pages of it take no physical memory, though
-/// the system may count them as committed. Growth past the reservation fails.
+/// It never moves. One array is reserved when it is made, as long as it may ever become: up to the declared
+/// maximum, but no more than an array can hold (just under 2 GiB). Untouched pages of it take no physical memory,
+/// though the system and the heap's limit count them. So the reservation is smaller when the making store has no
+/// more room (<see cref="WasmLimits.MaxSharedMemoryReserve"/>), when all stores together have none
+/// (<see cref="MaxProcessReserve"/>), or when it would leave less than a quarter of the memory available to the
+/// process free. Growth past the reservation fails.
 /// </para>
 /// <para>
 /// Each store pays, against its <see cref="WasmLimits.MaxStoreBytes"/>, for the bytes it adds: the making store
 /// for the initial size, a growing store for the growth. Sharing costs the receiving store nothing. The charges
-/// are given back when the shared memory is collected.
+/// and the reservation are given back when the shared memory is collected.
 /// </para>
 /// </summary>
 public sealed class WasmSharedMemory
 {
+    // What all stores together have reserved for shared memories to grow into.
+    private static readonly Account Reserved = new(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
+
     private readonly ulong _maximum;
     private readonly Lock _growing = new();
     private readonly List<(Account Account, Charge Charge)> _payers = [];
@@ -27,17 +32,33 @@ public sealed class WasmSharedMemory
     // The threads blocked in a wait, in the order they began; the list is the lock for it.
     private readonly List<Waiter> _waiters = [];
 
-    // Held so that the reservation counts while this lives.
-    private readonly Charge _reservation;
+    // Held so that the reservation counts, for its store and for the process, while this lives.
+    private readonly (Charge Store, Charge Process) _reservation;
 
     private int _length;
 
-    private WasmSharedMemory(byte[] bytes, int length, ulong maximum, Charge reservation)
+    private WasmSharedMemory(byte[] bytes, int length, ulong maximum, (Charge, Charge) reservation)
     {
         Bytes = bytes;
         _length = length;
         _maximum = maximum;
         _reservation = reservation;
+    }
+
+    /// <summary>
+    /// Most bytes of address space that all stores of the process together reserve, beyond their initial sizes,
+    /// for shared memories to grow into; one store takes at most half of it. Default: a quarter of the memory
+    /// available to the process. A change applies to stores made after it, and takes nothing back.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Set below 0.</exception>
+    public static long MaxProcessReserve
+    {
+        get => Reserved.Limit;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            Reserved.Limit = value;
+        }
     }
 
     /// <summary>
@@ -65,46 +86,80 @@ public sealed class WasmSharedMemory
             throw new WasmLimitException(WasmLimitKind.Memory, "The store's memory limit is reached.");
         }
 
-        // What can be grown into is reserved now, as far as the store's reservations allow. Asking for all of it
-        // first lets the account collect dead memories before it says no.
-        long growth = ((long)Math.Min(maximum, WasmMemory.MaxPages) * WasmMemory.PageSize) - initial;
-        growth = WholePages(Math.Clamp(growth, 0, Math.Max(0, reservations.Limit)));
-        var reservation = new Charge(reservations);
-        if (!reservation.TryResize(growth))
+        // What can be grown into is reserved now, as far as the store, the process and the heap have room.
+        long growth = WholePages(Math.Max(0, ((long)Math.Min(maximum, WasmMemory.MaxPages) * WasmMemory.PageSize) - initial));
+        growth = WholePages(Math.Clamp(growth, 0, Math.Max(0, Math.Min(reservations.Limit, Reserved.Limit))));
+
+        // The heap holds everything else too, and its limit (a container's, say) counts a reservation in full.
+        if (growth > 0 && growth > HeapRoom() - initial)
         {
-            growth = WholePages(Math.Clamp(reservations.Room, 0, growth));
-            reservation.TryResize(growth);
+            Reserved.TryCollect();
+            growth = WholePages(Math.Clamp(HeapRoom() - initial, 0, growth));
         }
 
-        byte[] bytes;
-        while (true)
+        Charge mine = Take(reservations, ref growth);
+        Charge all = Take(Reserved, ref growth);
+        mine.TryResize(growth);
+
+        byte[]? bytes = TryAllocate(initial + growth);
+        if (bytes is null && growth > 0)
         {
-            try
-            {
-                // Not cleared by the runtime, which would touch every page of a reused block: cleared below
-                // and in Grow, as far as the memory reaches.
-                bytes = GC.AllocateUninitializedArray<byte>((int)(initial + growth), pinned: true);
-                break;
-            }
-            catch (OutOfMemoryException) when (growth > 0)
-            {
-                growth = WholePages(growth / 2);
-                reservation.TryResize(growth);
-            }
-            catch (OutOfMemoryException)
-            {
-                charge.TryResize(0);
-                throw new WasmLimitException(WasmLimitKind.Memory, "A memory could not be allocated.");
-            }
+            // Not a smaller reservation: that would take the last of what is free.
+            mine.TryResize(0);
+            all.TryResize(0);
+            bytes = TryAllocate(initial);
+        }
+
+        if (bytes is null)
+        {
+            charge.TryResize(0);
+            throw new WasmLimitException(WasmLimitKind.Memory, "A memory could not be allocated.");
         }
 
         bytes.AsSpan(0, (int)initial).Clear();
-        var memory = new WasmSharedMemory(bytes, (int)initial, maximum, reservation);
+        var memory = new WasmSharedMemory(bytes, (int)initial, maximum, (mine, all));
         memory._payers.Add((payer, charge));
         return memory;
     }
 
     private static long WholePages(long bytes) => bytes - (bytes % WasmMemory.PageSize);
+
+    // What can still be allocated with a quarter of the memory left free.
+    private static long HeapRoom()
+    {
+        long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        return available - (available / 4) - GC.GetTotalMemory(forceFullCollection: false);
+    }
+
+    // Charges as much of the bytes as the account allows, and lowers them to that.
+    private static Charge Take(Account account, ref long bytes)
+    {
+        var charge = new Charge(account);
+        if (!charge.TryResize(bytes))
+        {
+            bytes = WholePages(Math.Clamp(account.Room, 0, bytes));
+            if (!charge.TryResize(bytes))
+            {
+                bytes = 0;
+            }
+        }
+
+        return charge;
+    }
+
+    // Not cleared by the runtime, which would touch every page of a reused block: cleared by the caller and in
+    // Grow, as far as the memory reaches.
+    private static byte[]? TryAllocate(long length)
+    {
+        try
+        {
+            return GC.AllocateUninitializedArray<byte>((int)length, pinned: true);
+        }
+        catch (OutOfMemoryException)
+        {
+            return null;
+        }
+    }
 
     // Returns the size in pages before, or -1.
     internal long Grow(long deltaPages, Account payer)
@@ -121,15 +176,16 @@ public sealed class WasmSharedMemory
             if (deltaPages != 0)
             {
                 int added = (int)(deltaPages * WasmMemory.PageSize);
-                Charge? charge = _payers.Find(p => p.Account == payer).Charge;
-                if (charge is null)
-                {
-                    _payers.Add((payer, charge = new Charge(payer)));
-                }
-
+                Charge? known = _payers.Find(p => p.Account == payer).Charge;
+                Charge charge = known ?? new Charge(payer);
                 if (!charge.TryGrow(added))
                 {
                     return -1;
+                }
+
+                if (known is null)
+                {
+                    _payers.Add((payer, charge));
                 }
 
                 // Zeroed before the new length is published, which is what lets another thread reach it.

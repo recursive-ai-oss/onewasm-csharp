@@ -303,7 +303,9 @@ internal sealed partial class ScriptRunner(Script script, bool legacy)
             ("integer divide by zero", WasmTrapKind.IntegerDivideByZero),
             ("integer overflow", WasmTrapKind.IntegerOverflow),
             ("invalid conversion to integer", WasmTrapKind.InvalidConversionToInteger),
-            ("null exception reference", WasmTrapKind.NullReference),
+            ("null", WasmTrapKind.NullReference),
+            ("cast failure", WasmTrapKind.CastFailure),
+            ("out of bounds array access", WasmTrapKind.ArrayOutOfBounds),
         ];
         foreach ((string prefix, WasmTrapKind expected) in known)
         {

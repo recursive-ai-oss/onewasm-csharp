@@ -12,7 +12,55 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Atomics(), Many()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Objects(), Atomics(), Many()];
+
+    // Structures, arrays, casts, typed references and tail calls.
+    private static byte[] Objects() => WasmText.ToBinary(
+        """
+        (module
+          (rec
+            (type $node (sub (struct (field (mut i8)) (field i16) (field (mut i64)) (field (mut (ref null $node))))))
+            (type $leaf (sub $node (struct (field (mut i8)) (field i16) (field (mut i64)) (field (mut (ref null $node)))
+              (field f64) (field v128)))))
+          (type $bytes (array (mut i8)))
+          (type $refs (array (mut (ref null eq))))
+          (type $step (func (param i32) (result i32)))
+          (global $g (ref $leaf) (struct.new $leaf (i32.const 1) (i32.const 2) (i64.const 3) (ref.null $node)
+            (f64.const 4) (v128.const i64x2 5 6)))
+          (global $a (ref $refs) (array.new_fixed $refs 2 (ref.i31 (i32.const 7)) (global.get $g)))
+          (table $t 2 (ref null $step))
+          (data $d "abcdefgh")
+          (elem $e (ref null eq) (item (ref.i31 (i32.const 1))) (item (struct.new_default $node)))
+          (elem declare func $count)
+          (func $count (type $step)
+            (if (i32.eqz (local.get 0)) (then (return (i32.const 1))))
+            (return_call_ref $step (i32.sub (local.get 0) (i32.const 1)) (ref.func $count)))
+          (func (export "run") (param i32) (result i32) (local $n (ref null $node)) (local $b (ref $bytes)) (local $l (ref $refs))
+            (local.set $n (struct.new_default $node))
+            (struct.set $node 3 (local.get $n) (global.get $g))
+            (struct.set $node 0 (local.get $n) (struct.get_s $node 0 (struct.get $node 3 (local.get $n))))
+            (local.set $b (array.new_data $bytes $d (i32.const 0) (i32.const 8)))
+            (array.fill $bytes (local.get $b) (i32.const 1) (i32.const 9) (i32.const 3))
+            (array.copy $bytes $bytes (local.get $b) (i32.const 0) (local.get $b) (i32.const 2) (i32.const 4))
+            (array.init_data $bytes $d (local.get $b) (i32.const 0) (i32.const 0) (i32.const 2))
+            (drop (array.new $bytes (i32.const 1) (i32.and (local.get 0) (i32.const 1023))))
+            (local.set $l (array.new_elem $refs $e (i32.const 0) (i32.const 2)))
+            (array.init_elem $refs $e (local.get $l) (i32.const 0) (i32.const 1) (i32.const 1))
+            (array.set $refs (local.get $l) (i32.const 0) (array.get $refs (global.get $a) (i32.const 1)))
+            (drop (ref.eq (array.get $refs (local.get $l) (i32.const 0)) (global.get $g)))
+            (drop (ref.test (ref $leaf) (local.get $n)))
+            (block $miss (result (ref null $node))
+              (drop (br_on_cast_fail $miss (ref null $node) (ref $leaf) (local.get $n)))
+              (ref.null $node))
+            (drop)
+            (block $null (drop (ref.as_non_null (br_on_null $null (local.get $n)))))
+            (drop (i31.get_s (ref.cast (ref i31) (array.get $refs (global.get $a) (i32.const 0)))))
+            (drop (any.convert_extern (extern.convert_any (local.get $n))))
+            (table.set $t (i32.const 0) (ref.func $count))
+            (drop (call_indirect $t (type $step) (i32.const 3) (i32.const 0)))
+            (drop (call_ref $step (i32.const 3) (table.get $t (i32.const 0))))
+            (i32.add (array.len (local.get $b)) (array.get_u $bytes (local.get $b) (i32.and (local.get 0) (i32.const 7))))))
+        """);
 
     // Many small functions, for the threads that validate them to share.
     private static byte[] Many() => WasmText.ToBinary(

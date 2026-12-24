@@ -5,6 +5,9 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
 internal sealed class Account(long limit)
 {
+    /// <summary>The most it holds. Lowering it takes nothing back.</summary>
+    public long Limit { get; set; } = limit;
+
     private long _bytes;
 
     // Since the last full collection: the bytes added, and when it was.
@@ -13,41 +16,27 @@ internal sealed class Account(long limit)
 
     public long Bytes => Interlocked.Read(ref _bytes);
 
-    public long Limit => limit;
-
     /// <summary>What the limit still allows.</summary>
-    public long Room => limit - Bytes;
+    public long Room => Limit - Bytes;
+
+    /// <summary>Gives back what collected objects held; run after a collection and before refusing.</summary>
+    public Action? Census { get; set; }
 
     /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
     public bool TryAdd(long bytes)
     {
-        if (bytes > limit)
+        if (bytes > Limit)
         {
             return false;
         }
 
-        if (Interlocked.Add(ref _bytes, bytes) <= limit)
+        if (Interlocked.Add(ref _bytes, bytes) <= Limit)
         {
             _added += bytes;
             return true;
         }
 
-        // A full collection is slow and a module can ask again and again, so it is not repeated until there is
-        // new allocation that could have become garbage, or some time has passed.
-        if (_collectedAt != 0 && _added < Math.Min(limit / 16, 64 << 20)
-            && Stopwatch.GetElapsedTime(_collectedAt) < TimeSpan.FromSeconds(1))
-        {
-            Interlocked.Add(ref _bytes, -bytes);
-            return false;
-        }
-
-        // What is no longer reachable gives its charge back when it is finalized.
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        _collectedAt = Stopwatch.GetTimestamp();
-        _added = 0;
-        if (Bytes <= limit)
+        if (TryCollect() && Bytes <= Limit)
         {
             _added = bytes;
             return true;
@@ -56,6 +45,30 @@ internal sealed class Account(long limit)
         Interlocked.Add(ref _bytes, -bytes);
         return false;
     }
+
+    /// <summary>Takes back what garbage held. False, doing nothing, when the last time was too recent.</summary>
+    public bool TryCollect()
+    {
+        // A full collection is slow and a module can ask again and again, so it is not repeated until there is
+        // new allocation that could have become garbage, or some time has passed.
+        if (_collectedAt != 0 && _added < Math.Min(Limit / 16, 64 << 20)
+            && Stopwatch.GetElapsedTime(_collectedAt) < TimeSpan.FromSeconds(1))
+        {
+            return false;
+        }
+
+        // What is no longer reachable gives its charge back when it is finalized.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Census?.Invoke();
+        _collectedAt = Stopwatch.GetTimestamp();
+        _added = 0;
+        return true;
+    }
+
+    /// <summary>Lets the next refusal collect at once, after references have been dropped.</summary>
+    public void CollectAgain() => _collectedAt = 0;
 
     public void Remove(long bytes) => Interlocked.Add(ref _bytes, -bytes);
 }

@@ -16,10 +16,15 @@ public sealed class WasmMemory : WasmExtern
     private readonly Runtime.Charge? _charge;
     internal byte[] Bytes;
 
+    // The size the interpreter checks accesses against, kept here so that entering a function only loads it. A
+    // shared memory that another store grew is larger: an access past this looks again.
+    internal ulong Seen;
+
     internal WasmMemory(WasmStore store, byte[] buffer, ulong? maximum, Runtime.Charge charge)
         : base(store)
     {
         Bytes = buffer;
+        Seen = (ulong)buffer.Length;
         _maximum = maximum;
         _charge = charge;
     }
@@ -29,6 +34,7 @@ public sealed class WasmMemory : WasmExtern
     {
         Bytes = shared.Bytes;
         Shared = shared;
+        Seen = (ulong)shared.Length;
     }
 
     /// <summary>What other stores can share, or null when the memory is not shared.</summary>
@@ -81,6 +87,7 @@ public sealed class WasmMemory : WasmExtern
             long before = Shared.Grow(deltaPages, Store.Account);
             if (before >= 0)
             {
+                Seen = (ulong)Shared.Length;
                 Grown?.Invoke(this);
             }
 
@@ -106,6 +113,7 @@ public sealed class WasmMemory : WasmExtern
                 var grown = new byte[bytes];
                 Bytes.CopyTo(grown, 0);
                 Bytes = grown;
+                Seen = (ulong)bytes;
             }
             catch (OutOfMemoryException)
             {

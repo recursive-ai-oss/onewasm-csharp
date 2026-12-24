@@ -92,7 +92,7 @@ public sealed partial class WasmStore
         if (instance.Memory is { } linear)
         {
             memory = linear.Bytes;
-            limit = (ulong)linear.Length;
+            limit = linear.Seen;
         }
 
         while (true)
@@ -280,6 +280,16 @@ public sealed partial class WasmStore
                     calleeBase = fp + i.A;
                     goto Call;
 
+                case Op.CallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    goto Call;
+
+                case Op.ReturnCallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+
                 case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
                 case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
                 case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
@@ -433,15 +443,18 @@ public sealed partial class WasmStore
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;
                 case Op.RefFunc: refs[fp + i.A] = instance.Functions[i.B]; continue;
 
-                case Op.Atomic:
-                    Atomic(instance, in i, fp);
-                    continue;
-
                 default:
                     // The rest of the operations that only compute a number.
                     if (i.Op <= Op.LastProducer)
                     {
                         f[i.A] = Compute(i.Op, f[i.B], f[i.C]);
+                        continue;
+                    }
+
+                    // Making objects never replaces the stack or the memory, so nothing is loaded again.
+                    if (i.Op >= Op.StructGet)
+                    {
+                        Object(instance, in i, f, fp);
                         continue;
                     }
 
@@ -462,8 +475,10 @@ public sealed partial class WasmStore
 
         OutOfBounds:
             // Another thread may have grown a shared memory since its size was read: if so, do the instruction again.
-            if ((ulong)instance.Memory!.Length > limit)
+            WasmMemory reached = instance.Memory!;
+            if ((ulong)reached.Length > limit)
             {
+                reached.Seen = (ulong)reached.Length;
                 pc--;
                 goto Reload;
             }

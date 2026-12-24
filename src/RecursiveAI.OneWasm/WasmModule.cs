@@ -143,7 +143,7 @@ public sealed class WasmModule
 
     private WasmExternType TypeOf(ExportEntry export) => export.Kind switch
     {
-        WasmExternalKind.Function => Data.Types[Data.FunctionTypes[export.Index]],
+        WasmExternalKind.Function => Data.Types[Data.FunctionTypes[export.Index]].Function!,
         WasmExternalKind.Table => Data.Tables[export.Index],
         WasmExternalKind.Memory => Data.Memories[export.Index],
         WasmExternalKind.Tag => Data.TagType(Data.Tags[export.Index]),

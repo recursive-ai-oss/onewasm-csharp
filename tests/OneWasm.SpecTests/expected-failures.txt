@@ -2,35 +2,7 @@
 # One file per line: <release>/<path under test/core>[:<lines>], lines as 12,20-35, each the first line of a
 # command; a range covers the commands that start in it. Without lines every command is expected to fail.
 # '#' starts a comment. A run writes the current lists as expected-failures-<release>.actual.txt beside itself.
-wg-3.0/br_on_non_null.wast:1-87
-wg-3.0/br_on_null.wast:1-66
-wg-3.0/br_table.wast:3-1264
-wg-3.0/bulk-memory/table-sub.wast:1
-wg-3.0/call_ref.wast:1-165
-wg-3.0/data.wast:89-90,178-195
-wg-3.0/elem.wast:87,178-182,315,448-504,539-578,1057-1110
-wg-3.0/exceptions/tag.wast:30-48
-wg-3.0/exceptions/try_table.wast:393-441
-wg-3.0/gc/array.wast:3,37,60-290,332-343
-wg-3.0/gc/array_copy.wast:54-139
-wg-3.0/gc/array_fill.wast:38-81
-wg-3.0/gc/array_init_data.wast:31-212
-wg-3.0/gc/array_init_elem.wast:44-108
-wg-3.0/gc/array_new_data.wast
-wg-3.0/gc/array_new_elem.wast
-wg-3.0/gc/br_on_cast.wast:3-211
-wg-3.0/gc/br_on_cast_fail.wast:3-226
-wg-3.0/gc/extern.wast
-wg-3.0/gc/i31.wast:1-121,128-228
-wg-3.0/gc/ref_cast.wast
-wg-3.0/gc/ref_eq.wast:1-119
-wg-3.0/gc/ref_test.wast
-wg-3.0/gc/struct.wast:3,25,48,70-130,145-229
-wg-3.0/gc/type-subtyping.wast:3-124,151-188,229-713,901-923
-wg-3.0/global.wast:3-282,373-374,634-664
-wg-3.0/instance.wast
-wg-3.0/linking.wast:96-112,137-175,198-244,426-434,450-454
-wg-3.0/local_init.wast:3-23,66-74
+wg-3.0/instance.wast:15-104,128-170
 wg-3.0/memory64/address64.wast
 wg-3.0/memory64/align64.wast:3-25,458-869
 wg-3.0/memory64/binary_leb128_64.wast:1
@@ -96,16 +68,6 @@ wg-3.0/multi-memory/store0.wast
 wg-3.0/multi-memory/store1.wast:30-52
 wg-3.0/multi-memory/store2.wast:6-65
 wg-3.0/multi-memory/traps0.wast
-wg-3.0/ref.wast:3
-wg-3.0/ref_as_non_null.wast:1-29,41
-wg-3.0/ref_is_null.wast:1-71
-wg-3.0/ref_null.wast
-wg-3.0/return_call_ref.wast:3-213,299-334
 wg-3.0/simd/simd_memory-multi.wast
-wg-3.0/table.wast:14,19-21,86-116
-wg-3.0/type-canon.wast
-wg-3.0/type-equivalence.wast:5-49,107-308
-wg-3.0/type-rec.wast:3,39-45,71-78,137-197
-wg-3.0/unreached-valid.wast:1-58,82
 # The proposal's copy of an older suite calls these numbers malformed; 3.0 has 64-bit memories and reads them.
 threads/memory.wast:83-91
