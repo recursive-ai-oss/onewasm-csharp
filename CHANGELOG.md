@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change the API.
+
+## [0.1.0]
+
+First release.
+
+### Added
+
+- **`RecursiveAI.OneWasm`**, a WebAssembly engine in pure C# with no dependencies: WebAssembly 1.0 and 2.0 (vectors and relaxed vectors included), exception handling in both forms and tail calls, in an interpreter; the binary and text formats; a C# API for imports, exports, host functions and memory; limits on module size, call depth, memory, work and time.
+- **`RecursiveAI.OneWasm.JavaScript`**, the `WebAssembly` JavaScript API for OneEcma.
