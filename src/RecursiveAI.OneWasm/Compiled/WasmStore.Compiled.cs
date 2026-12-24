@@ -70,6 +70,11 @@ public sealed partial class WasmStore
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
 
+    private bool CompilesInBackground => CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
+
+    // Only this store's thread adds to the count, so there is still room when it asks.
+    private bool QueueIsFull => Volatile.Read(ref _requests.Waiting) >= CompileRequests.MaxWaiting;
+
     private bool Compiling =>
         RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
         && ExecutionMode != WasmExecutionMode.InterpreterOnly;
@@ -212,6 +217,16 @@ public sealed partial class WasmStore
 
         ModuleData module = instance.Module.Data;
         CompiledBody? body = unit.Body;
+
+        // Nothing is paid for code that cannot be asked for now, or is already on its way: what it could come to is
+        // many times what it takes, and held for everything a large program is waiting for, it would use up the
+        // allowance. A store that finds another's request pays when the code is there. This also keeps the calls
+        // made while waiting cheap.
+        if (body is null && (unit.Requested || (CompilesInBackground && QueueIsFull)))
+        {
+            return null;
+        }
+
         if (!paid.TryGetValue(unit, out long charged))
         {
             charged = body?.Bytes
@@ -328,13 +343,8 @@ public sealed partial class WasmStore
             return;
         }
 
-        bool background = CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
+        bool background = CompilesInBackground;
         CompileRequests requests = _requests;
-        if (background && Volatile.Read(ref requests.Waiting) >= CompileRequests.MaxWaiting)
-        {
-            return;
-        }
-
         unit.Requested = true;
         if (loop >= 0)
         {

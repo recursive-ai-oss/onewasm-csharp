@@ -271,6 +271,7 @@ public class TierTests
         store.Requests.Waiting = CompileRequests.MaxWaiting;
         Assert.Equal(7, instance.Call("f").AsInt32());
         Assert.False(instance.GetFunction("f").Code!.Tiering.Entry.Requested);
+        Assert.Equal(0, store.CompiledBytes);
     }
 
     [Fact]
