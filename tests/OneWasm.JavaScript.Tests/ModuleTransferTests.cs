@@ -139,6 +139,10 @@ public class ModuleTransferTests
         WasmJavaScript.NewModule(receiver.MainRealm, payload);
         WasmJavaScript.NewModule(receiver.MainRealm, payload);
         Assert.Throws<JsLimitException>(() => WasmJavaScript.NewModule(receiver.MainRealm, payload));
+
+        ScriptEngine gone = Engine();
+        gone.Terminate();
+        Assert.Throws<JsLimitException>(() => WasmJavaScript.NewModule(gone.MainRealm, payload));
     }
 
     [Fact]

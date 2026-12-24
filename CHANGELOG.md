@@ -8,6 +8,11 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 - `WasmJavaScript.GetModule` and `NewModule` send a `WebAssembly.Module` to another engine without compiling it again, as `postMessage` to a worker does.
 
+### Changed
+
+- `new WebAssembly.Memory` with `shared: true` throws a `TypeError` instead of making an ordinary memory.
+- A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
+
 ## [0.1.0]
 
 First release.

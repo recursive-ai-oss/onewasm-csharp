@@ -90,7 +90,8 @@ public static class WasmJavaScript
     /// <exception cref="InvalidOperationException">WebAssembly was not installed in the realm.</exception>
     /// <exception cref="WasmCompileException">The module uses what this realm does not offer.</exception>
     /// <exception cref="WasmLimitException">The module exceeds a limit of this engine's <see cref="WasmLimits"/>.</exception>
-    /// <exception cref="JsLimitException">The engine's allocation limit does not allow for it.</exception>
+    /// <exception cref="JsLimitException">The engine's allocation limit does not allow for it, or the engine was
+    /// terminated.</exception>
     public static JsObject NewModule(JsRealm realm, WasmModulePayload payload)
     {
         ArgumentNullException.ThrowIfNull(realm);
