@@ -1,0 +1,183 @@
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Runtime;
+
+namespace RecursiveAI.OneWasm;
+
+/// <content>Instantiation (specification section "Instantiation").</content>
+public sealed partial class WasmStore
+{
+    private WasmInstance Link(WasmModule module, IReadOnlyList<WasmExtern> imports)
+    {
+        ThrowIfTerminated();
+        ModuleData data = module.Data;
+        var instance = new WasmInstance(this, module, new Charge(_account));
+        for (int i = 0; i < data.Types.Length; i++)
+        {
+            instance.TypeIds[i] = TypeId(data.Types[i]);
+        }
+
+        int functions = 0;
+        int tables = 0;
+        int globals = 0;
+        for (int i = 0; i < data.Imports.Length; i++)
+        {
+            ImportEntry entry = data.Imports[i];
+            WasmExtern value = imports[i] ?? throw new WasmLinkException($"Missing import: {entry.Module}.{entry.Name}.");
+            if (value.Store != this || !Matches(value, entry.Type))
+            {
+                string reason = value.Store != this ? "belongs to another store" : "has the wrong type";
+                throw new WasmLinkException($"The import {entry.Module}.{entry.Name} {reason}.");
+            }
+
+            switch (value)
+            {
+                case WasmFunction function:
+                    instance.Functions[functions++] = function;
+                    break;
+                case WasmTable table:
+                    instance.Tables[tables++] = table;
+                    break;
+                case WasmMemory memory:
+                    instance.Memory = memory;
+                    break;
+                case WasmGlobal global:
+                    instance.Globals[globals++] = global;
+                    break;
+            }
+        }
+
+        for (; functions < instance.Functions.Length; functions++)
+        {
+            int type = data.FunctionTypes[functions];
+            instance.Functions[functions] = new WasmFunction(this, data.Types[type], functions)
+            {
+                Instance = instance,
+                TypeId = instance.TypeIds[type],
+            };
+        }
+
+        for (; globals < instance.Globals.Length; globals++)
+        {
+            GlobalEntry entry = data.Globals[globals];
+            WasmValue value = ConstantEvaluator.Evaluate(instance, entry.Initializer, entry.Type.ValueType);
+            instance.Globals[globals] = CreateGlobal(entry.Type, value);
+        }
+
+        if (data.Memories.Length > data.ImportedMemoryCount)
+        {
+            instance.Memory = CreateMemory(data.Memories[0]);
+        }
+
+        for (; tables < instance.Tables.Length; tables++)
+        {
+            WasmTableType type = data.Tables[tables];
+            instance.Tables[tables] = CreateTable(type, WasmValue.Default(type.ElementType));
+        }
+
+        instance.SetExports(Array.ConvertAll(data.Exports, export => new WasmExport(export.Name, export.Kind switch
+        {
+            WasmExternalKind.Function => instance.Functions[export.Index],
+            WasmExternalKind.Table => instance.Tables[export.Index],
+            WasmExternalKind.Memory => instance.Memory!,
+            _ => (WasmExtern)instance.Globals[export.Index],
+        })));
+
+        InitializeTables(instance);
+        InitializeMemory(instance);
+        if (data.StartFunction >= 0)
+        {
+            Invoke(instance.Functions[data.StartFunction], [], []);
+        }
+
+        return instance;
+    }
+
+    private static bool Matches(WasmExtern value, WasmExternType required) => (value.Type, required) switch
+    {
+        (WasmFunctionType actual, WasmFunctionType wanted) => actual.Equals(wanted),
+        (WasmTableType actual, WasmTableType wanted) => actual.ElementType == wanted.ElementType
+            && LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
+        (WasmMemoryType actual, WasmMemoryType wanted) =>
+            LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
+        (WasmGlobalType actual, WasmGlobalType wanted) => actual == wanted,
+        _ => false,
+    };
+
+    private static bool LimitsMatch(ulong minimum, ulong? maximum, ulong wantedMinimum, ulong? wantedMaximum) =>
+        minimum >= wantedMinimum && (wantedMaximum is null || (maximum is not null && maximum <= wantedMaximum));
+
+    // Segments are applied in order, and what an earlier one wrote stays if a later one traps.
+    private static void InitializeTables(WasmInstance instance)
+    {
+        ElementSegment[] segments = instance.Module.Data.Elements;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            ElementSegment segment = segments[i];
+            object?[] references;
+            if (segment.Functions is { } functions)
+            {
+                references = new object?[functions.Length];
+                for (int k = 0; k < functions.Length; k++)
+                {
+                    references[k] = instance.Functions[functions[k]];
+                }
+            }
+            else
+            {
+                ByteRange[] expressions = segment.Expressions!;
+                references = new object?[expressions.Length];
+                for (int k = 0; k < expressions.Length; k++)
+                {
+                    references[k] = ConstantEvaluator.Evaluate(instance, expressions[k], segment.Type).Reference;
+                }
+            }
+
+            instance.ElementSegments[i] = references;
+        }
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            ElementSegment segment = segments[i];
+            if (segment.Mode == SegmentMode.Active)
+            {
+                uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
+                Span<object?> table = instance.Tables[segment.Table].Elements;
+                object?[] references = instance.ElementSegments[i];
+                if (offset + (ulong)references.Length > (ulong)table.Length)
+                {
+                    Traps.Throw(WasmTrapKind.TableOutOfBounds);
+                }
+
+                references.CopyTo(table[(int)offset..]);
+            }
+
+            if (segment.Mode != SegmentMode.Passive)
+            {
+                instance.ElementSegments[i] = [];
+            }
+        }
+    }
+
+    private static void InitializeMemory(WasmInstance instance)
+    {
+        ModuleData data = instance.Module.Data;
+        for (int i = 0; i < data.Data.Length; i++)
+        {
+            DataSegment segment = data.Data[i];
+            if (segment.Mode != SegmentMode.Active)
+            {
+                continue;
+            }
+
+            uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
+            byte[] memory = instance.MemoryBytes;
+            if (offset + (ulong)segment.Bytes.Length > (ulong)memory.Length)
+            {
+                Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
+            }
+
+            data.Bytes.AsSpan(segment.Bytes.Offset, segment.Bytes.Length).CopyTo(memory.AsSpan((int)offset));
+            instance.DroppedData[i] = true;
+        }
+    }
+}

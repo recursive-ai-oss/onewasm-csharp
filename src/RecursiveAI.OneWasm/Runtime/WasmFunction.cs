@@ -41,6 +41,17 @@ public sealed class WasmFunction : WasmExtern
         Index = index;
     }
 
+    /// <summary>The instance that defines it, or null for a host function.</summary>
+    internal WasmInstance? Instance { get; init; }
+
+    internal WasmHostCallback? Host { get; init; }
+
+    /// <summary>The store's id of its type, which <c>call_indirect</c> compares.</summary>
+    internal int TypeId { get; init; }
+
+    /// <summary>Its translation, made at the first call.</summary>
+    internal Runtime.Interpreter.FunctionCode? Code { get; set; }
+
     /// <summary>The parameter and result types.</summary>
     public WasmFunctionType FunctionType { get; }
 
@@ -61,7 +72,12 @@ public sealed class WasmFunction : WasmExtern
     /// <exception cref="ArgumentException">The arguments do not match the type, or belong to another store.</exception>
     /// <exception cref="WasmTrapException">Execution trapped.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public WasmValue[] Invoke(params ReadOnlySpan<WasmValue> arguments) => throw new NotImplementedException();
+    public WasmValue[] Invoke(params ReadOnlySpan<WasmValue> arguments)
+    {
+        var results = new WasmValue[FunctionType.Results.Length];
+        Store.Invoke(this, arguments, results);
+        return results;
+    }
 
     /// <summary>Calls the function, writing the results into <paramref name="results"/> without allocating an array.</summary>
     /// <exception cref="ArgumentException">
@@ -69,5 +85,6 @@ public sealed class WasmFunction : WasmExtern
     /// </exception>
     /// <exception cref="WasmTrapException">Execution trapped.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public void Call(ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results) => throw new NotImplementedException();
+    public void Call(ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results) =>
+        Store.Invoke(this, arguments, results);
 }

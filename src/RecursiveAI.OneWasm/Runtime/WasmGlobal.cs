@@ -17,7 +17,25 @@ public sealed class WasmGlobal : WasmExtern
     /// <exception cref="ArgumentException">Set to a value of another type or store.</exception>
     public WasmValue Value
     {
-        get => throw new NotImplementedException();
-        set => throw new NotImplementedException();
+        get => WasmValue.FromRaw(GlobalType.ValueType, Low, High, Reference);
+        set
+        {
+            if (!GlobalType.Mutable)
+            {
+                throw new InvalidOperationException("The global is immutable.");
+            }
+
+            Store.CheckValue(value, GlobalType.ValueType, nameof(value));
+            Low = value.RawLow;
+            High = value.RawHigh;
+            Reference = value.Reference;
+        }
     }
+
+    // The value as a frame slot holds it, for code to read and write without a WasmValue in between.
+    internal ulong Low { get; set; }
+
+    internal ulong High { get; set; }
+
+    internal object? Reference { get; set; }
 }
