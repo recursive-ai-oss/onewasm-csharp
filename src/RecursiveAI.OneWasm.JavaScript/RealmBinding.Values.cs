@@ -201,13 +201,16 @@ internal sealed partial class RealmBinding
             throw Translate(error);
         }
 
-        return results.Length switch
-        {
-            0 => JsValue.Undefined,
-            1 => ToJs(results[0]),
-            _ => Array(results.Select(ToJs)),
-        };
+        return Result(results);
     }
+
+    // What a call of a function gives script.
+    private JsValue Result(WasmValue[] results) => results.Length switch
+    {
+        0 => JsValue.Undefined,
+        1 => ToJs(results[0]),
+        _ => Array(results.Select(ToJs)),
+    };
 
     private void RequireScriptTypes(WasmFunctionType type)
     {
@@ -238,6 +241,11 @@ internal sealed partial class RealmBinding
     // A function given to an import: itself if it is exported by WebAssembly, else "create a host function".
     private WasmFunction? ImportFunction(JsValue value, WasmFunctionType type, int index)
     {
+        if (Platform<SuspendingBox>(value) is { } suspending)
+        {
+            return SuspendingFunction(suspending.Function, type, index);
+        }
+
         if (!JsRealm.IsCallable(value))
         {
             return null;
@@ -249,35 +257,43 @@ internal sealed partial class RealmBinding
         }
 
         WasmFunction host = _engine.Store.CreateFunction(type, Throwing((_, arguments, results) =>
-        {
-            RequireScriptTypes(type);
-            var args = new JsValue[arguments.Length];
-            for (int i = 0; i < args.Length; i++)
-            {
-                args[i] = ToJs(arguments[i]);
-            }
-
-            JsValue returned = _realm.Call(value, JsValue.Undefined, args);
-            if (results.Length == 1)
-            {
-                results[0] = ToWasm(returned, type.Results[0]);
-            }
-            else if (results.Length > 1)
-            {
-                JsObject values = _realm.Call(_sequence, JsValue.Undefined, returned).AsObject!;
-                if (_realm.ToNumber(_realm.Get(values, "length")) != results.Length)
-                {
-                    throw TypeError($"The import must return {results.Length} results.");
-                }
-
-                for (int i = 0; i < results.Length; i++)
-                {
-                    results[i] = ToWasm(_realm.Get(values, i.ToString(System.Globalization.CultureInfo.InvariantCulture)), type.Results[i]);
-                }
-            }
-        }));
+            ReturnValues(type, CallImport(value, type, arguments), results)));
         _engine.HostFunctionNames.Add(host, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return host;
+    }
+
+    private JsValue CallImport(JsValue function, WasmFunctionType type, ReadOnlySpan<WasmValue> arguments)
+    {
+        RequireScriptTypes(type);
+        var args = new JsValue[arguments.Length];
+        for (int i = 0; i < args.Length; i++)
+        {
+            args[i] = ToJs(arguments[i]);
+        }
+
+        return _realm.Call(function, JsValue.Undefined, args);
+    }
+
+    // What an import returned, as the results of its type.
+    private void ReturnValues(WasmFunctionType type, JsValue returned, Span<WasmValue> results)
+    {
+        if (results.Length == 1)
+        {
+            results[0] = ToWasm(returned, type.Results[0]);
+        }
+        else if (results.Length > 1)
+        {
+            JsObject values = _realm.Call(_sequence, JsValue.Undefined, returned).AsObject!;
+            if (_realm.ToNumber(_realm.Get(values, "length")) != results.Length)
+            {
+                throw TypeError($"The import must return {results.Length} results.");
+            }
+
+            for (int i = 0; i < results.Length; i++)
+            {
+                results[i] = ToWasm(_realm.Get(values, i.ToString(System.Globalization.CultureInfo.InvariantCulture)), type.Results[i]);
+            }
+        }
     }
 
     private WasmGlobal? ImportGlobal(JsValue value, WasmGlobalType type)

@@ -8,12 +8,13 @@ public class DeferredTests
     // Uses every part of the namespace and says "whole", or names what is wrong.
     private const string Whole = """
         (() => {
-          const W = WebAssembly, names = ['validate', 'compile', 'instantiate', 'JSTag', 'Module', 'Instance', 'Memory',
-            'Table', 'Global', 'Tag', 'Exception', 'CompileError', 'LinkError', 'RuntimeError'];
+          const W = WebAssembly, names = ['validate', 'compile', 'instantiate', 'JSTag', 'promising', 'Module', 'Instance', 'Memory',
+            'Table', 'Global', 'Tag', 'Exception', 'Suspending',
+            'CompileError', 'LinkError', 'RuntimeError', 'SuspendError'];
           const own = Object.getOwnPropertyNames(W).join(), tags = [];
           if (own !== names.join()) return own;
-          for (const name of names.slice(4, 11)) tags.push(W[name].prototype[Symbol.toStringTag] === 'WebAssembly.' + name);
-          for (const name of names.slice(11)) {
+          for (const name of names.slice(5, 13)) tags.push(W[name].prototype[Symbol.toStringTag] === 'WebAssembly.' + name);
+          for (const name of names.slice(13)) {
             const C = W[name], e = C('m'), o = new C('n', { cause: 1 });
             tags.push(e instanceof C, e.name === name, e.message === 'm', C.length === 1, o.cause === 1, C.name === name,
               Object.getPrototypeOf(C.prototype).constructor.name === 'Error');

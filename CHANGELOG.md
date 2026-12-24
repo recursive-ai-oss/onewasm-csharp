@@ -7,6 +7,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Added
 
 - `WasmJavaScript.GetModule` and `NewModule` send a `WebAssembly.Module` to another engine without compiling it again, as `postMessage` to a worker does.
+- JavaScript Promise Integration: `new WebAssembly.Suspending`, `WebAssembly.promising` and `WebAssembly.SuspendError`. What a promising function runs is interpreted, so that it can pause. A paused call is charged to `WasmLimits.MaxStoreBytes` until it goes on or nothing can reach it.
 
 ### Changed
 

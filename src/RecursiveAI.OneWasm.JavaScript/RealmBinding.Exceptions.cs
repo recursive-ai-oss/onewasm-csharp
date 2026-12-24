@@ -201,17 +201,23 @@ internal sealed partial class RealmBinding
         }
         catch (JsException error)
         {
-            JsValue value = error.Value;
-            if (Platform<ExceptionBox>(value) is { } box)
-            {
-                throw box.Exception;
-            }
-
-            var thrown = new WasmThrownException(_engine.JsTag, ToWasm(value, WasmValueType.ExternRef));
-            _engine.ScriptExceptions.Add(thrown, error);
-            throw thrown;
+            throw Thrown(error);
         }
     };
+
+    // The exception WebAssembly sees when script throws.
+    private WasmThrownException Thrown(JsException error)
+    {
+        JsValue value = error.Value;
+        if (Platform<ExceptionBox>(value) is { } box)
+        {
+            return box.Exception;
+        }
+
+        var thrown = new WasmThrownException(_engine.JsTag, ToWasm(value, WasmValueType.ExternRef));
+        _engine.ScriptExceptions.Add(thrown, error);
+        return thrown;
+    }
 
     // What script sees of an exception no WebAssembly handler caught ("call an Exported Function").
     private JsException Escaped(WasmThrownException thrown)

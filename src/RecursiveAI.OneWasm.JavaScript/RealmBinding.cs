@@ -36,6 +36,13 @@ internal sealed partial class RealmBinding
             CompileError: errorType(),
             LinkError: errorType(),
             RuntimeError: errorType(),
+            SuspendError: errorType(),
+            resolve,
+            capability() {
+              let accept, reject;
+              const promise = new PromiseConstructor((a, b) => { accept = a; reject = b; });
+              return { __proto__: null, promise, resolve: accept, reject };
+            },
             freeze,
             // A descriptor without a prototype: nothing the page put on Object.prototype is part of it.
             classString(prototype, value) {
@@ -167,12 +174,13 @@ internal sealed partial class RealmBinding
         _table = DefineTable();
         _global = DefineGlobal();
         JsInterface[] exceptions = DefineExceptions(ns, _intrinsics);
+        _suspending = DefineSuspending(ns);
 
         JsValue setUp = realm.Evaluate(Script, "webassembly");
         JsObject helpers = realm.Call(setUp, JsValue.Undefined, _intrinsics).AsObject!;
 
         JsValue classString = realm.Get(helpers, "classString");
-        foreach (JsInterface i in (JsInterface[])[_module, _instance, _memory, _table, _global, .. exceptions])
+        foreach (JsInterface i in (JsInterface[])[_module, _instance, _memory, _table, _global, .. exceptions, _suspending])
         {
             string name = realm.Get(i.Constructor, "name").AsString;
             realm.Call(classString, JsValue.Undefined, JsValue.FromObject(i.Prototype), JsValue.FromString("WebAssembly." + name));
@@ -182,6 +190,9 @@ internal sealed partial class RealmBinding
         _compileError = DefineError(helpers, "CompileError");
         _linkError = DefineError(helpers, "LinkError");
         _runtimeError = DefineError(helpers, "RuntimeError");
+        _suspendError = DefineError(helpers, "SuspendError");
+        _resolve = realm.Get(helpers, "resolve");
+        _capability = realm.Get(helpers, "capability");
         _freeze = realm.Get(helpers, "freeze");
         _asIntN = realm.Get(helpers, "asIntN");
         _exactBigInt = realm.Get(helpers, "exactBigInt");

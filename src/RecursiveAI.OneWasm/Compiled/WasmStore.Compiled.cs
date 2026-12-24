@@ -64,9 +64,10 @@ public sealed partial class WasmStore
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
 
+    // Calls that can pause are interpreted: a compiled frame cannot be taken off the host's stack.
     private bool Compiling =>
         RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
-        && ExecutionMode != WasmExecutionMode.InterpreterOnly;
+        && ExecutionMode != WasmExecutionMode.InterpreterOnly && !_suspendable;
 
     // A call whose arguments are at fp, from compiled code.
     private void Dispatch(WasmFunction callee, WasmInstance caller, int fp)
