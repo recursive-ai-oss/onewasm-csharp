@@ -39,4 +39,7 @@ public sealed class WasmGlobal : WasmExtern
     internal ulong High;
 
     internal object? Reference;
+
+    // Held so that the bytes charged for this global are not given back while it lives.
+    internal Runtime.Charge? Charge { get; init; }
 }
