@@ -1,4 +1,5 @@
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Runtime;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
@@ -8,6 +9,10 @@ internal sealed partial class RealmBinding
     // The deterministic profile: a NaN that enters or leaves is the positive canonical one.
     private static readonly float CanonicalSingle = BitConverter.UInt32BitsToSingle(0x7FC00000);
     private static readonly double CanonicalDouble = BitConverter.UInt64BitsToDouble(0x7FF8000000000000);
+
+    // The tops of the reference hierarchies, as the binary format codes them.
+    private const byte FuncHierarchy = 0x70;
+    private const byte ExnHierarchy = 0x69;
 
     private JsValue ToJs(WasmValue value)
     {
@@ -34,20 +39,36 @@ internal sealed partial class RealmBinding
             return JsValue.FromNumber(double.IsNaN(number) ? CanonicalDouble : number);
         }
 
-        if (type == WasmValueType.ExnRef || value.AsReference() is WasmThrownException)
+        if (type.Top == ExnHierarchy || value.AsReference() is WasmThrownException)
         {
             throw TypeError("An exnref cannot cross into JavaScript.");
         }
 
-        // A function crosses whatever its static type. The only host values in this store are boxed script values;
-        // structures, arrays and i31 values have no script form here.
+        // "ToJSValue": what a reference refers to decides, whatever its static type. The only host values in this
+        // store are boxed script values.
         return value.AsReference() switch
         {
             null => JsValue.Null,
             WasmFunction function => JsValue.FromObject(ExportedFunction(function)),
+            I31 small => JsValue.FromNumber(small.Value),
+            WasmObject made => JsValue.FromObject(ExportedObject(made)),
             JsValue script => script,
             _ => throw TypeError($"A value of type {type} cannot cross between JavaScript and WebAssembly."),
         };
+    }
+
+    // "A new Exported GC Object": one for each structure or array, so that identity survives the border.
+    private JsObject ExportedObject(WasmObject made)
+    {
+        if (_engine.Objects.TryGetValue(made, out JsObject? existing))
+        {
+            return existing;
+        }
+
+        JsObject created = _realm.Call(_opaque, JsValue.Undefined).AsObject!;
+        _engine.Objects.Add(made, created);
+        _engine.ExportedObjects.Add(created, made);
+        return created;
     }
 
     private WasmValue ToWasm(JsValue value, WasmValueType type)
@@ -75,24 +96,66 @@ internal sealed partial class RealmBinding
             return WasmValue.FromDouble(double.IsNaN(number) ? CanonicalDouble : number);
         }
 
-        if (type == WasmValueType.FuncRef)
+        return TryToReference(value, type, out WasmValue reference)
+            ? reference
+            : throw TypeError($"The value is not of the type {type}.");
+    }
+
+    // "ToWebAssemblyValue" for a reference type; false where the specification throws a TypeError.
+    private bool TryToReference(JsValue value, WasmValueType type, out WasmValue result)
+    {
+        result = default;
+        byte hierarchy = type.IsReference ? type.Top : (byte)0;
+        if (hierarchy is 0 or ExnHierarchy)
         {
-            if (value.IsNull)
+            return false;
+        }
+
+        object? reference = null;
+        if (value.IsNull)
+        {
+        }
+        else if (hierarchy == FuncHierarchy)
+        {
+            if (!value.IsObject || !_engine.ExportedFunctions.TryGetValue(value.AsObject!, out WasmFunction? function))
             {
-                return WasmValue.FromFunction(null);
+                return false;
             }
 
-            return value.IsObject && _engine.ExportedFunctions.TryGetValue(value.AsObject!, out WasmFunction? function)
-                ? WasmValue.FromFunction(function)
-                : throw TypeError("The value is not null or a function exported by WebAssembly.");
+            reference = function;
         }
-
-        if (type == WasmValueType.ExternRef)
+        else
         {
-            return WasmValue.FromExternal(value.IsNull ? null : (object)value);
+            reference = HostReference(value);
         }
 
-        throw TypeError($"A value of type {type} cannot cross between JavaScript and WebAssembly.");
+        if (!Casts.Is(reference, type))
+        {
+            return false;
+        }
+
+        result = WasmValue.FromReference(type, reference);
+        return true;
+    }
+
+    // A script value as a reference of the any or extern hierarchy: a small integer is an i31, an exported
+    // object is the structure or array it stands for, and anything else stays a host value.
+    private object HostReference(JsValue value)
+    {
+        if (value.IsNumber)
+        {
+            double number = value.AsNumber;
+            if (number >= -0x4000_0000 && number < 0x4000_0000 && number == Math.Truncate(number))
+            {
+                return I31.Shared((int)number) ?? new I31((int)number);
+            }
+        }
+        else if (value.IsObject && _engine.ExportedObjects.TryGetValue(value.AsObject!, out WasmObject? made))
+        {
+            return made;
+        }
+
+        return value;
     }
 
     private static int ToInt32(double number) =>
@@ -147,12 +210,25 @@ internal sealed partial class RealmBinding
 
     private void RequireScriptTypes(WasmFunctionType type)
     {
-        if (type.Parameters.Contains(WasmValueType.ExnRef) || type.Results.Contains(WasmValueType.ExnRef))
+        foreach (WasmValueType each in type.Parameters)
+        {
+            RequireScriptType(each);
+        }
+
+        foreach (WasmValueType each in type.Results)
+        {
+            RequireScriptType(each);
+        }
+    }
+
+    private void RequireScriptType(WasmValueType type)
+    {
+        if (type.IsReference && type.Top == ExnHierarchy)
         {
             throw TypeError("A function with an exnref parameter or result cannot be called across JavaScript.");
         }
 
-        if (type.Parameters.Contains(WasmValueType.V128) || type.Results.Contains(WasmValueType.V128))
+        if (type == WasmValueType.V128)
         {
             throw TypeError("A function with a v128 parameter or result cannot be called across JavaScript.");
         }
@@ -211,15 +287,23 @@ internal sealed partial class RealmBinding
         }
 
         WasmValueType of = type.ValueType;
-        bool fits = of == WasmValueType.I64 ? value.IsBigInt
-            : of == WasmValueType.I32 || of == WasmValueType.F32 || of == WasmValueType.F64 ? value.IsNumber
-            : of != WasmValueType.V128;
-        if (!fits || (of == WasmValueType.FuncRef && !value.IsNull
-            && !(value.IsObject && _engine.ExportedFunctions.TryGetValue(value.AsObject!, out _))))
+        WasmValue initial;
+        if (of.IsReference)
+        {
+            if (!TryToReference(value, of, out initial))
+            {
+                return null;
+            }
+        }
+        else if (of == WasmValueType.I64 ? value.IsBigInt : of != WasmValueType.V128 && value.IsNumber)
+        {
+            initial = ToWasm(value, of);
+        }
+        else
         {
             return null;
         }
 
-        return _engine.Store.CreateGlobal(new WasmGlobalType(of, Mutable: false), ToWasm(value, of));
+        return _engine.Store.CreateGlobal(new WasmGlobalType(of, Mutable: false), initial);
     }
 }

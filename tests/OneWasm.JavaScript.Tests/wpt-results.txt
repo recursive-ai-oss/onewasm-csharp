@@ -72,9 +72,9 @@ wasm/jsapi/function/table.tentative.any.js: 0/1
 wasm/jsapi/function/type.tentative.any.js: 0/2
   Check empty results and parameters | WebAssembly.Function is not a constructor
   Check all types | WebAssembly.Function is not a constructor
-wasm/jsapi/gc/casts.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 13)
-wasm/jsapi/gc/exported-object.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 12)
-wasm/jsapi/gc/i31.tentative.any.js: 0/0 harness: CompileError: malformed value type (at byte 15)
+wasm/jsapi/gc/casts.tentative.any.js: 11/11
+wasm/jsapi/gc/exported-object.tentative.any.js: 19/19
+wasm/jsapi/gc/i31.tentative.any.js: 6/6
 wasm/jsapi/global/constructor.any.js: 60/60
 wasm/jsapi/global/toString.any.js: 2/2
 wasm/jsapi/global/type.tentative.any.js: 0/13
@@ -102,43 +102,9 @@ wasm/jsapi/instance/constructor.any.js: 29/29
 wasm/jsapi/instance/exports.any.js: 4/4
 wasm/jsapi/instance/toString.any.js: 2/2
 wasm/jsapi/interface.any.js: 72/72
-wasm/jsapi/js-string/basic.any.js: did not run: CompileError: malformed function type (at byte 12)
-wasm/jsapi/js-string/constants.any.js: 7/40
-  Untitled 4 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 5 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 8 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 10 | Import "" "": the imports object has no object "".
-  Untitled 11 | malformed value type (at byte 14)
-  Untitled 12 | Import "" " ": the imports object has no object "".
-  Untitled 13 | malformed value type (at byte 15)
-  Untitled 14 | Import "" "0": the imports object has no object "".
-  Untitled 15 | malformed value type (at byte 15)
-  Untitled 16 | Import "" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 17 | malformed value type (at byte 100018)
-  Untitled 18 | Import "" "😀": the imports object has no object "".
-  Untitled 19 | malformed value type (at byte 18)
-  Untitled 20 | Import "'" "": the imports object has no object "'".
-  Untitled 21 | malformed value type (at byte 15)
-  Untitled 22 | Import "'" " ": the imports object has no object "'".
-  Untitled 23 | malformed value type (at byte 16)
-  Untitled 24 | Import "'" "0": the imports object has no object "'".
-  Untitled 25 | malformed value type (at byte 16)
-  Untitled 26 | Import "'" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 27 | malformed value type (at byte 100019)
-  Untitled 28 | Import "'" "😀": the imports object has no object "'".
-  Untitled 29 | malformed value type (at byte 19)
-  Untitled 30 | Import "strings" "": the imports object has no object "strings".
-  Untitled 31 | malformed value type (at byte 21)
-  Untitled 32 | Import "strings" " ": the imports object has no object "strings".
-  Untitled 33 | malformed value type (at byte 22)
-  Untitled 34 | Import "strings" "0": the imports object has no object "strings".
-  Untitled 35 | malformed value type (at byte 22)
-  Untitled 36 | Import "strings" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 37 | malformed value type (at byte 100025)
-  Untitled 38 | Import "strings" "😀": the imports object has no object "strings".
-  Untitled 39 | malformed value type (at byte 25)
-wasm/jsapi/js-string/imports.any.js: 0/1
-  Untitled | assert_equals: expected 0 but got 2
+wasm/jsapi/js-string/basic.any.js: 5/5
+wasm/jsapi/js-string/constants.any.js: 40/40
+wasm/jsapi/js-string/imports.any.js: 1/1
 wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
   Promising function always entered | WebAssembly.promising is not a function
   Always get a Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Runtime;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
@@ -40,6 +41,12 @@ internal sealed partial class EngineState
     /// <summary>The names of host functions made for imports: the index of the import among the functions.</summary>
     public ConditionalWeakTable<WasmFunction, string> HostFunctionNames { get; } = [];
 
+    /// <summary>The one Exported GC Object of each structure or array that script has seen.</summary>
+    public ConditionalWeakTable<WasmObject, JsObject> Objects { get; } = [];
+
+    /// <summary>The reverse of <see cref="Objects"/>.</summary>
+    public ConditionalWeakTable<JsObject, WasmObject> ExportedObjects { get; } = [];
+
     public ConditionalWeakTable<WasmMemory, MemoryBox> Memories { get; } = [];
 
     public ConditionalWeakTable<WasmTable, JsObject> Tables { get; } = [];
@@ -48,7 +55,7 @@ internal sealed partial class EngineState
 }
 
 // The .NET objects behind the platform objects of the API.
-internal sealed record ModuleBox(WasmModule Module);
+internal sealed record ModuleBox(WasmModule Module, CompileOptions Options);
 
 internal sealed record InstanceBox(JsObject Exports);
 

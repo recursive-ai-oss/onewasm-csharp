@@ -5,31 +5,58 @@ namespace RecursiveAI.OneWasm.JavaScript;
 // validate, compile, instantiate, Module and Instance.
 internal sealed partial class RealmBinding
 {
-    // What script may compile. Threads need shared memories that script can make, and collected objects values
-    // that can cross to it: until then validate says no, and pages use what they have without them.
-    private const WasmFeatures ScriptFeatures = WasmFeatures.None;
+    // What script may compile. Threads need shared memories that script can make: until then validate says no,
+    // and pages use what they have without them.
+    private const WasmFeatures ScriptFeatures = WasmFeatures.Gc;
 
     private JsValue Validate(ReadOnlySpan<JsValue> args)
     {
         Require(args, 1, "WebAssembly.validate");
+        RequireBufferSource(args[0], "WebAssembly.validate");
+        CompileOptions options = ReadCompileOptions(Argument(args, 1), "WebAssembly.validate");
         byte[] bytes = CopyBytes(args[0], "WebAssembly.validate", compiles: false);
-        return JsValue.FromBoolean(WasmModule.Validate(bytes, _engine.Limits, ScriptFeatures));
+        WasmModule module;
+        try
+        {
+            module = WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures);
+        }
+        catch (WasmException error) when (error is WasmCompileException or WasmLimitException)
+        {
+            return JsValue.False;
+        }
+
+        return JsValue.FromBoolean(options.Problem(module) is null);
     }
 
     private JsValue Compile(ReadOnlySpan<JsValue> args)
     {
-        Require(args, 1, "WebAssembly.compile");
-        return CompileLater(CopyBytes(args[0], "WebAssembly.compile"));
+        const string member = "WebAssembly.compile";
+        Require(args, 1, member);
+        RequireBufferSource(args[0], member);
+        CompileOptions options = ReadCompileOptions(Argument(args, 1), member);
+        return CompileLater(CopyBytes(args[0], member), options);
+    }
+
+    // "Construct a WebAssembly module object", once the imports suit the options.
+    private JsHostObject NewModule(WasmModule module, CompileOptions options, JsObject? newTarget = null)
+    {
+        if (options.Problem(module) is { } problem)
+        {
+            throw CompileError(problem);
+        }
+
+        var box = new ModuleBox(module, options);
+        return newTarget is null ? _module.NewObject(box) : _module.NewObject(box, newTarget);
     }
 
     // "Asynchronously compile a WebAssembly module": the promise of a Module object.
-    private JsValue CompileLater(byte[] bytes)
+    private JsValue CompileLater(byte[] bytes, CompileOptions options)
     {
         return _bridge(
             _realm,
             StartCompile(bytes, _engine.Limits),
             result => result is WasmModule module
-                ? JsValue.FromObject(_module.NewObject(new ModuleBox(module)))
+                ? JsValue.FromObject(NewModule(module, options))
                 : throw CompileError(((WasmException)result).Message));
     }
 
@@ -57,16 +84,18 @@ internal sealed partial class RealmBinding
         if (Platform<ModuleBox>(source) is { } box)
         {
             // The imports are read now, the instance is made in a later job.
-            List<WasmExtern> imports = ReadImports(box.Module, importObject);
+            List<WasmExtern> imports = ReadImports(box, importObject);
             return Then(_later, default, _ => JsValue.FromObject(NewInstance(box.Module, imports, null)));
         }
 
-        JsValue compiled = CompileLater(CopyBytes(source, "WebAssembly.instantiate"));
+        RequireBufferSource(source, "WebAssembly.instantiate");
+        CompileOptions options = ReadCompileOptions(Argument(args, 2), "WebAssembly.instantiate");
+        JsValue compiled = CompileLater(CopyBytes(source, "WebAssembly.instantiate"), options);
         return Then(_chain, compiled, moduleObject =>
         {
             // Script can put a then() on Object.prototype and so choose what the module's promise is resolved with.
-            WasmModule module = RequirePlatform<ModuleBox>(moduleObject, "WebAssembly.instantiate", "Module").Module;
-            JsObject instance = NewInstance(module, ReadImports(module, importObject), null);
+            ModuleBox made = RequirePlatform<ModuleBox>(moduleObject, "WebAssembly.instantiate", "Module");
+            JsObject instance = NewInstance(made.Module, ReadImports(made, importObject), null);
             JsObject result = _realm.NewObject();
             _realm.DefineData(result, "module", moduleObject);
             _realm.DefineData(result, "instance", JsValue.FromObject(instance));
@@ -93,6 +122,8 @@ internal sealed partial class RealmBinding
         JsInterface module = Interface(ModuleBrand, 1, (args, newTarget) =>
         {
             Require(args, 1, "WebAssembly.Module");
+            RequireBufferSource(args[0], "WebAssembly.Module");
+            CompileOptions options = ReadCompileOptions(Argument(args, 1), "WebAssembly.Module");
             byte[] bytes = CopyBytes(args[0], "WebAssembly.Module");
             WasmModule compiled;
             try
@@ -104,7 +135,7 @@ internal sealed partial class RealmBinding
                 throw CompileError(error.Message);
             }
 
-            return JsValue.FromObject(_module!.NewObject(new ModuleBox(compiled), newTarget));
+            return JsValue.FromObject(NewModule(compiled, options, newTarget));
         });
 
         module.StaticOperation("exports", 1, (_, args) =>
@@ -116,8 +147,10 @@ internal sealed partial class RealmBinding
         module.StaticOperation("imports", 1, (_, args) =>
         {
             Require(args, 1, "WebAssembly.Module.imports");
-            WasmModule m = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Module.imports", "Module").Module;
-            return Array(m.Imports.Select(i => Record(("module", i.Module), ("name", i.Name), ("kind", Kind(i.Type)))));
+            ModuleBox box = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Module.imports", "Module");
+
+            // What the options supply is no import of the module as far as script can tell.
+            return Array(box.Module.Imports.Where(i => !box.Options.Supplies(i.Module, i.Name)).Select(i => Record(("module", i.Module), ("name", i.Name), ("kind", Kind(i.Type)))));
         });
         module.StaticOperation("customSections", 2, (_, args) =>
         {
@@ -157,9 +190,9 @@ internal sealed partial class RealmBinding
         JsInterface instance = Interface(InstanceBrand, 1, (args, newTarget) =>
         {
             Require(args, 1, "WebAssembly.Instance");
-            WasmModule module = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Instance", "Module").Module;
+            ModuleBox box = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Instance", "Module");
             JsValue importObject = ImportObject(Argument(args, 1), "WebAssembly.Instance");
-            return JsValue.FromObject(NewInstance(module, ReadImports(module, importObject), newTarget));
+            return JsValue.FromObject(NewInstance(box.Module, ReadImports(box, importObject), newTarget));
         });
         instance.Attribute("exports", self => JsValue.FromObject(((InstanceBox)self.Target).Exports));
         return instance;
@@ -190,18 +223,37 @@ internal sealed partial class RealmBinding
     }
 
     // "Read the imports".
-    private List<WasmExtern> ReadImports(WasmModule module, JsValue importObject)
+    private List<WasmExtern> ReadImports(ModuleBox box, JsValue importObject)
     {
-        IReadOnlyList<WasmImportDescriptor> descriptors = module.Imports;
+        IReadOnlyList<WasmImportDescriptor> descriptors = box.Module.Imports;
         if (descriptors.Count > 0 && importObject.IsUndefined)
         {
             throw TypeError("The module has imports, so an imports object is required.");
         }
 
+        CompileOptions options = box.Options;
         var imports = new List<WasmExtern>(descriptors.Count);
         int functions = 0;
         foreach ((string moduleName, string name, WasmExternType type) in descriptors)
         {
+            // A string constant is its own name; a builtin is a new function for each instance.
+            if (moduleName == options.StringModule)
+            {
+                var constant = (WasmGlobalType)type;
+                imports.Add(_engine.Store.CreateGlobal(
+                    constant, WasmValue.FromReference(constant.ValueType, JsValue.FromString(name))));
+                continue;
+            }
+
+            if (options.Builtin(moduleName, name) is { } builtin)
+            {
+                WasmFunction made = _engine.Store.CreateFunction(builtin.Type, builtin.Run);
+                _engine.HostFunctionNames.Add(
+                    made, functions++.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                imports.Add(made);
+                continue;
+            }
+
             JsValue space = _realm.Get(importObject.AsObject!, moduleName);
             if (!space.IsObject)
             {

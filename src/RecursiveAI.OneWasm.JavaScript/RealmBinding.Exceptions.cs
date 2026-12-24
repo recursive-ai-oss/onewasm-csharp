@@ -179,7 +179,7 @@ internal sealed partial class RealmBinding
 
     private void RequireScriptType(WasmValueType type, string member)
     {
-        if (type == WasmValueType.V128 || type == WasmValueType.ExnRef)
+        if (type == WasmValueType.V128 || (type.IsReference && type.Top == ExnHierarchy))
         {
             throw TypeError($"{member}: a value of type {type} cannot cross between JavaScript and WebAssembly.");
         }
@@ -207,8 +207,7 @@ internal sealed partial class RealmBinding
                 throw box.Exception;
             }
 
-            var thrown = new WasmThrownException(
-                _engine.JsTag, WasmValue.FromExternal(value.IsNull ? null : (object)value));
+            var thrown = new WasmThrownException(_engine.JsTag, ToWasm(value, WasmValueType.ExternRef));
             _engine.ScriptExceptions.Add(thrown, error);
             throw thrown;
         }

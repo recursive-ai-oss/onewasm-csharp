@@ -205,11 +205,13 @@ internal sealed partial class RealmBinding
         return index < table.Length ? index : throw RangeError($"{member}: index {index} is out of bounds.");
     }
 
-    // An optional value: when it is left out, DefaultValue (undefined for externref, null for funcref).
+    // An optional value: when it is left out, DefaultValue (undefined for externref, else the null reference,
+    // which a type that is never null does not have).
     private WasmValue ElementValue(ReadOnlySpan<JsValue> args, int position, WasmValueType type) =>
         args.Length > position ? ToWasm(args[position], type)
         : type == WasmValueType.ExternRef ? ToWasm(JsValue.Undefined, type)
-        : WasmValue.Default(type);
+        : type.IsNullable ? WasmValue.Default(type)
+        : throw TypeError($"A value of type {type} is required.");
 
     // ---- Global ----------------------------------------------------------------------------------------
 
