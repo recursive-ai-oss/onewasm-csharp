@@ -13,6 +13,7 @@ public sealed partial class WasmStore
     private static readonly ConditionalWeakTable<ModuleData, FunctionCode?[]> Translations = [];
 
     private readonly Account _account;
+    private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
     private readonly Dictionary<WasmFunctionType, int> _typeIds = [];
 
@@ -178,48 +179,60 @@ public sealed partial class WasmStore
         }
     }
 
-    // Grows the stack to hold the slots below end.
+    // Makes sure of the slots below end.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Reserve(long end)
     {
         if (end > _stack.Length)
         {
-            if (end > Math.Min(Limits.MaxStackSlots, Array.MaxLength))
-            {
-                Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
-            }
-
-            int size = (int)Math.Min(
-                Math.Max(end, Math.Max(256, _stack.Length * 2L)), Math.Min(Limits.MaxStackSlots, Array.MaxLength));
-            if (!_stackCharge.TryResize(size * 16L))
-            {
-                Traps.Limit(WasmLimitKind.Memory, "The store's memory limit is reached.");
-            }
-
-            try
-            {
-                var stack = new ulong[size];
-                var references = new object?[size];
-                _stack.CopyTo(stack, 0);
-                _references.CopyTo(references, 0);
-                _stack = stack;
-                _references = references;
-            }
-            catch (OutOfMemoryException)
-            {
-                throw new WasmLimitException(WasmLimitKind.Memory, "The value stack could not be allocated.");
-            }
+            GrowStack(end);
         }
 
-        _highWater = Math.Max(_highWater, (int)end);
+        if (end > _highWater)
+        {
+            _highWater = (int)end;
+        }
     }
 
-    // Makes the frame of a WebAssembly function whose arguments are at fp.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowStack(long end)
+    {
+        if (end > Math.Min(Limits.MaxStackSlots, Array.MaxLength))
+        {
+            Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
+        }
+
+        int size = (int)Math.Min(
+            Math.Max(end, Math.Max(256, _stack.Length * 2L)), Math.Min(Limits.MaxStackSlots, Array.MaxLength));
+        if (!_stackCharge.TryResize(size * 16L))
+        {
+            Traps.Limit(WasmLimitKind.Memory, "The store's memory limit is reached.");
+        }
+
+        try
+        {
+            var stack = new ulong[size];
+            var references = new object?[size];
+            _stack.CopyTo(stack, 0);
+            _references.CopyTo(references, 0);
+            _stack = stack;
+            _references = references;
+        }
+        catch (OutOfMemoryException)
+        {
+            throw new WasmLimitException(WasmLimitKind.Memory, "The value stack could not be allocated.");
+        }
+    }
+
+    // Makes the frame of a WebAssembly function whose arguments are at fp. Inlined, like the other steps of a
+    // call, because calls are most of what some code does.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private FunctionCode Enter(WasmFunction function, WasmInstance instance, int fp)
     {
         FunctionCode code = function.Code ?? Prepare(function, instance);
         int locals = code.LocalsEnd - code.ParameterSlots;
         Count(1 + Work.ForSlots(locals));
-        if (_depth >= Limits.MaxCallDepth)
+        if (_depth >= _maxCallDepth)
         {
             Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
         }
@@ -263,6 +276,7 @@ public sealed partial class WasmStore
         return code;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PushFrame(WasmInstance instance, Instruction[] code, int pc, int fp)
     {
         if (_frameCount == _frames.Length)
@@ -271,8 +285,25 @@ public sealed partial class WasmStore
             Array.Resize(ref _frames, Math.Max(16, _frames.Length * 2));
         }
 
-        _frames[_frameCount++] = new Frame(instance, code, pc, fp);
-        _highFrames = Math.Max(_highFrames, _frameCount);
+        // A reference is stored only where it changes, which in recursion is seldom: storing one costs more than
+        // comparing it.
+        ref Frame frame = ref _frames[_frameCount++];
+        if (frame.Instance != instance)
+        {
+            frame.Instance = instance;
+        }
+
+        if (frame.Code != code)
+        {
+            frame.Code = code;
+        }
+
+        frame.Pc = pc;
+        frame.Base = fp;
+        if (_frameCount > _highFrames)
+        {
+            _highFrames = _frameCount;
+        }
     }
 
     // Calls a host function whose arguments are at fp, where its results go.
@@ -421,12 +452,12 @@ public sealed partial class WasmStore
         _fuel = slice - owed;
     }
 
-    // Fields, so that reading them in the interpreter's loop needs no inlining.
-    private readonly struct Frame(WasmInstance instance, Instruction[] code, int pc, int fp)
+    // Fields, so that using them in the interpreter's loop needs no inlining.
+    private struct Frame
     {
-        public readonly WasmInstance Instance = instance;
-        public readonly Instruction[] Code = code;
-        public readonly int Pc = pc;
-        public readonly int Base = fp;
+        public WasmInstance Instance;
+        public Instruction[] Code;
+        public int Pc;
+        public int Base;
     }
 }

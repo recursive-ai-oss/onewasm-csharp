@@ -119,4 +119,21 @@ public class CompileTests
         Stops(Function([], [], 0x02, 0x40, 0x02, 0x40, 0x0B, 0x0B), new() { MaxNestingDepth = 1 }, WasmLimitKind.Nesting);
         Stops(Function([], [], 0x41, 0, 0x41, 0, 0x1A, 0x1A), new() { MaxStackSlots = 1 }, WasmLimitKind.CallDepth);
     }
+
+    [Fact]
+    public void LocalsPastTheLimitAreNotStored()
+    {
+        const int Groups = 200_000;
+        byte[] body = [.. Leb(Groups), .. Enumerable.Range(0, Groups).SelectMany(_ => new byte[] { 1, I32 }), 0x0B];
+        byte[] module = WithBody([], [], body);
+        var limits = new WasmLimits { MaxLocals = 8 };
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        WasmLimitException error = Assert.Throws<WasmLimitException>(() => WasmModule.Compile(module, limits));
+        Assert.Equal(WasmLimitKind.Locals, error.Kind);
+
+        // The copy of the module and little else.
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, module.Length + 100_000);
+
+        Refused(WithBody([], [], [2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, I32, 9, I32, 0x0B]), "too many locals");
+    }
 }

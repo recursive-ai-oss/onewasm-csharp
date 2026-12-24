@@ -124,13 +124,18 @@ internal sealed partial class CodeWalker(ModuleData module)
             return;
         }
 
-        if (_runCount == _runs.Length)
+        // Past the limit the body is refused, so nothing more is stored; the total is still summed, to tell
+        // "too many locals" for a module from a limit.
+        if (count + number <= _module.Limits.MaxLocals)
         {
-            Array.Resize(ref _runs, _runCount * 2);
+            if (_runCount == _runs.Length)
+            {
+                Array.Resize(ref _runs, _runCount * 2);
+            }
+
+            _runs[_runCount++] = new LocalRun((int)(count + number), (int)count, (int)slots, type);
         }
 
-        // The casts may truncate only when the total is past the limit, which is refused before any use.
-        _runs[_runCount++] = new LocalRun((int)Math.Min(count + number, int.MaxValue), (int)count, (int)slots, type);
         count += number;
         slots += (long)number * FrameLayout.Width(type);
     }
