@@ -164,14 +164,19 @@ internal static class SpecSuite
 
     /// <summary>
     /// How the results differ from what is listed: a failure nobody listed, or a listed line that now passes.
+    /// The lines of <paramref name="excused"/> may do either.
     /// </summary>
     public static IEnumerable<string> Differences(
-        FileResult file, IReadOnlyDictionary<string, LineSet> expected, IReadOnlyDictionary<string, LineSet> permanent)
+        FileResult file, IReadOnlyDictionary<string, LineSet> expected, IReadOnlyDictionary<string, LineSet> excused)
     {
         foreach (var line in file.Results.Where(r => r.Outcome != Outcome.Skipped).GroupBy(r => r.Command.Line))
         {
-            bool listed = (expected.TryGetValue(file.File, out LineSet? set) && set.Contains(line.Key))
-                || (permanent.TryGetValue(file.File, out LineSet? known) && known.Contains(line.Key));
+            if (excused.TryGetValue(file.File, out LineSet? known) && known.Contains(line.Key))
+            {
+                continue;
+            }
+
+            bool listed = expected.TryGetValue(file.File, out LineSet? set) && set.Contains(line.Key);
             var failure = line.FirstOrDefault(r => r.Outcome == Outcome.Failed);
             if (failure.Command is not null && !listed)
             {
