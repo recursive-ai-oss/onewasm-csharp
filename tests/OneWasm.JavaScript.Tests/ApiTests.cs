@@ -144,13 +144,16 @@ public class ApiTests
               const { instance } = await WebAssembly.instantiate(Grow);
               const first = instance.exports.memory.buffer;
               instance.exports.grow();
-              return first.byteLength + instance.exports.memory.buffer.byteLength;
+              globalThis.total = first.byteLength + instance.exports.memory.buffer.byteLength;
             })()
             """, cancellationToken: TestContext.Current.CancellationToken);
 
+        Assert.Equal("131072", Run(engine, "total"));
         Assert.Null(engine.RecordLog.NotReplayableReason);
         ReplayResult replay = ScriptEngine.Replay(
             engine.RecordLog, new ReplayOptions { Configure = Configure }, TestContext.Current.CancellationToken);
         Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(131072, replay.Value.AsNumber);
     }
 }

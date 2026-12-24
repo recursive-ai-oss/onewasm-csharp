@@ -13,14 +13,16 @@ internal sealed class EngineState
     // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
     private const int WorkPerStopCheck = 500_000;
 
-    public EngineState(JsRealm realm, WasmLimits limits)
+    public EngineState(ScriptEngine engine, WasmLimits limits)
     {
         Limits = limits;
         Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck };
 
         // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
         // chunk of 4,096 steps, so running that many steps makes it look now. The call is made every time, not
-        // only when a stop is pending: a replay must make the same calls as the recording.
+        // only when a stop is pending: a replay must make the same calls as the recording. The function lives in
+        // the main realm, which is never released, so the store does not keep another realm alive.
+        JsRealm realm = engine.MainRealm;
         JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
         Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
     }

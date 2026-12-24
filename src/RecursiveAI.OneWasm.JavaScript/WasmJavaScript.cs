@@ -45,7 +45,7 @@ public static class WasmJavaScript
         options ??= new WasmJavaScriptOptions();
         if (!Engines.TryGetValue(realm.Engine, out EngineState? engine))
         {
-            engine = new EngineState(realm, options.Limits);
+            engine = new EngineState(realm.Engine, options.Limits);
             Engines.Add(realm.Engine, engine);
         }
 

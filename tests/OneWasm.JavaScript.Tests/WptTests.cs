@@ -52,16 +52,22 @@ public sealed partial class WptTests
         {
             engine.Evaluate("var self = globalThis;");
 
-            // idlharness.any.js reads the IDL with fetch().
-            engine.DefineGlobalFunction("readFile", 1, (_, args) =>
-                JsValue.FromString(File.ReadAllText(Path.Combine(root, args[0].AsString.TrimStart('/')))));
-            engine.Evaluate("self.fetch = async path => { const text = readFile(path); return { ok: true, text: async () => text }; };");
+            // idlharness.any.js reads the IDL and a module with fetch().
+            string Served(ReadOnlySpan<JsValue> args) => Path.Combine(root, args[0].AsString.TrimStart('/'));
+            engine.DefineGlobalFunction("readText", 1, (_, args) => JsValue.FromString(File.ReadAllText(Served(args))));
+            engine.DefineGlobalFunction("readBytes", 1, (_, args) =>
+                JsValue.FromObject(engine.MainRealm.NewArrayBuffer(File.ReadAllBytes(Served(args)))));
+            engine.Evaluate("""
+                self.fetch = async path => ({
+                  ok: true, text: async () => readText(path), arrayBuffer: async () => readBytes(path),
+                });
+                """);
             Load(Path.Combine(root, "resources", "testharness.js"));
             engine.Evaluate("""
                 setup({ explicit_done: true, explicit_timeout: true });
                 var results = '';
                 add_completion_callback((tests, status) => {
-                  const clean = s => String(s).replace(/\s+/g, ' ').trim();
+                  const clean = s => String(s).replace(/[\s\x00-\x1f]+/g, ' ').trim();
                   const failed = tests.filter(t => t.status !== 0);
                   results = `${tests.length - failed.length}/${tests.length}`
                     + (status.status === 0 ? '' : ` harness: ${clean(status.message)}`)
