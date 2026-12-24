@@ -15,7 +15,8 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their
 /// promises settle when the host runs the engine's completions (<see cref="ScriptEngine.RunHostCompletions"/>,
 /// <see cref="ScriptEngine.RunUntilIdle"/> or an asynchronous evaluation); a host with an event loop of its own can
-/// deliver them itself with <see cref="WasmJavaScriptOptions.TaskBridge"/>.
+/// deliver them itself with <see cref="WasmJavaScriptOptions.TaskBridge"/>. <c>compileStreaming</c> and
+/// <c>instantiateStreaming</c> exist when the host gives a <see cref="WasmJavaScriptOptions.StreamingSource"/>.
 /// </para>
 /// </remarks>
 public static class WasmJavaScript

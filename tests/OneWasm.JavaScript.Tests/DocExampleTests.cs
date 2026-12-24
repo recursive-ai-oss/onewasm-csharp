@@ -168,6 +168,47 @@ public partial class DocExampleTests
         Assert.Equal("42", engine.ToDisplayString(result));
     }
 
+    private sealed class BytesBody(byte[] bytes) : IWasmStreamingBody
+    {
+        public void Read(WasmStreamingSink sink)
+        {
+            sink.Write(bytes); // once for every piece that arrives
+            sink.Complete();   // or sink.Fail(reason)
+        }
+
+        public void Cancel()
+        {
+            // Stop reading: no more bytes are wanted.
+        }
+    }
+
+    [Fact]
+    public void Streaming()
+    {
+        byte[] add = WasmText.ToBinary("""
+            (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+            """);
+        var options = new WasmJavaScriptOptions
+        {
+            StreamingSource = (realm, response) => response.IsString && response.AsString == "add.wasm"
+                ? new BytesBody(add)
+                : throw realm.NewException("TypeError", "not a response"),
+        };
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+        });
+
+        engine.Evaluate("""
+            var sum;
+            WebAssembly.instantiateStreaming('add.wasm').then(({ instance }) => { sum = instance.exports.add(2, 3); });
+            """);
+        engine.RunUntilIdle();
+        Console.WriteLine(engine.ToDisplayString(engine.Evaluate("sum"))); // 5
+
+        Assert.Equal("5", engine.ToDisplayString(engine.Evaluate("sum")));
+    }
+
     [Fact]
     public void RefusingToCompile()
     {

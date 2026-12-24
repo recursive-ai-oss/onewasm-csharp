@@ -14,7 +14,7 @@ internal static class ModuleValidator
     private const int ParallelCodeBytes = 256 << 10;
 
     // The work a thread takes at a time: enough to make taking it cheap, little enough to share evenly.
-    private const int ChunkBytes = 64 << 10;
+    public const int ChunkBytes = 64 << 10;
 
     // A module comes from a web page, which should not get the whole machine.
     private const int MaxThreads = 4;
@@ -27,10 +27,13 @@ internal static class ModuleValidator
             code += body.Length;
         }
 
-        // One processor stays free for the thread that runs the page.
-        int threads = code < ParallelCodeBytes ? 1 : Math.Clamp(Environment.ProcessorCount - 1, 1, MaxThreads);
-        Validate(module, threads, ChunkBytes, cancellationToken);
+        Validate(module, Threads(code), ChunkBytes, cancellationToken);
     }
+
+    /// <summary>How many threads this much code is worth, this one among them.</summary>
+    // One processor stays free for the thread that runs the page.
+    public static int Threads(long codeBytes) =>
+        codeBytes < ParallelCodeBytes ? 1 : Math.Clamp(Environment.ProcessorCount - 1, 1, MaxThreads);
 
     /// <summary><see cref="Validate(ModuleData, CancellationToken)"/> with the threads and chunk size given.</summary>
     internal static void Validate(ModuleData module, int threads, int chunkBytes, CancellationToken cancellationToken)

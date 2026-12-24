@@ -21,6 +21,20 @@ internal static class ModuleParser
     public static ModuleData Parse(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
     {
         var reader = new Reader(bytes, 0, bytes.Length);
+        ReadHeader(ref reader);
+        var sections = new Sections(new ModuleData { Bytes = bytes, Limits = limits, Features = features });
+        while (!reader.AtEnd)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte id = reader.Byte();
+            sections.Read(id, reader.Range(reader.U32()), bytes.Length);
+        }
+
+        return sections.Finish(bytes.Length);
+    }
+
+    public static void ReadHeader(ref Reader reader)
+    {
         if (reader.Remaining < 4 || reader.Fixed32() != Magic)
         {
             throw Reader.Error("magic header not detected", 0);
@@ -30,28 +44,26 @@ internal static class ModuleParser
         {
             throw Reader.Error("unknown binary version", 4);
         }
+    }
 
-        var module = new ModuleData { Bytes = bytes, Limits = limits, Features = features };
-        var custom = new List<CustomEntry>();
-        int lastOrder = 0;
-        int declaredFunctions = 0;
-        bool sawCode = false;
-        bool sawData = false;
-        while (!reader.AtEnd)
+    /// <summary>
+    /// What the sections read so far have said. Each one needs only itself and those before it, so a module can
+    /// be read while its bytes still arrive.
+    /// </summary>
+    internal sealed class Sections(ModuleData module)
+    {
+        private readonly List<CustomEntry> _custom = [];
+        private int _lastOrder;
+        private int _declaredFunctions;
+        private bool _sawCode;
+        private bool _sawData;
+
+        public ModuleData Module => module;
+
+        // Sections appear once, in id order, except that tags (13) come before globals (6) and the data
+        // count (12) before code (10).
+        public void Enter(byte id, int offset)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            byte id = reader.Byte();
-            ByteRange range = reader.Range(reader.U32());
-            var section = new Reader(bytes, range.Offset, range.Offset + range.Length) { Features = features };
-            if (id == 0)
-            {
-                string name = section.Name();
-                custom.Add(new CustomEntry(name, new ByteRange(section.Position, section.Remaining)));
-                continue;
-            }
-
-            // Sections appear once, in id order, except that tags (13) come before globals (6) and the data
-            // count (12) before code (10).
             int order = id switch
             {
                 <= 5 => id,
@@ -60,14 +72,38 @@ internal static class ModuleParser
                 12 => 11,
                 10 => 12,
                 11 => 13,
-                _ => throw Reader.Error("malformed section id", range.Offset),
+                _ => throw Reader.Error("malformed section id", offset),
             };
-            if (order <= lastOrder)
+            if (order <= _lastOrder)
             {
-                throw Reader.Error("unexpected content after last section", range.Offset);
+                throw Reader.Error("unexpected content after last section", offset);
             }
 
-            lastOrder = order;
+            _lastOrder = order;
+        }
+
+        /// <summary>The code section's count, and room for that many bodies.</summary>
+        public ByteRange[] ReadBodyCount(ref Reader section)
+        {
+            _sawCode = true;
+            int count = section.Count();
+            return count == _declaredFunctions
+                ? new ByteRange[count]
+                : throw section.Error("function and code section have inconsistent lengths");
+        }
+
+        /// <summary>Reads one whole section; <paramref name="moduleLength"/> is the most the module can be.</summary>
+        public void Read(byte id, ByteRange range, int moduleLength)
+        {
+            var section = new Reader(module.Bytes, range.Offset, range.Offset + range.Length) { Features = module.Features };
+            if (id == 0)
+            {
+                string name = section.Name();
+                _custom.Add(new CustomEntry(name, new ByteRange(section.Position, section.Remaining)));
+                return;
+            }
+
+            Enter(id, range.Offset);
             switch (id)
             {
                 case 1:
@@ -77,7 +113,7 @@ internal static class ModuleParser
                     ReadImports(ref section, module);
                     break;
                 case 3:
-                    declaredFunctions = ReadFunctions(ref section, module);
+                    _declaredFunctions = ReadFunctions(ref section, module);
                     break;
                 case 4:
                     ReadTables(ref section, module);
@@ -101,17 +137,16 @@ internal static class ModuleParser
                     ReadElements(ref section, module);
                     break;
                 case 10:
-                    sawCode = true;
-                    ReadCode(ref section, module, declaredFunctions);
+                    ReadCode(ref section, ReadBodyCount(ref section), module);
                     break;
                 case 11:
-                    sawData = true;
+                    _sawData = true;
                     ReadData(ref section, module);
                     break;
                 default:
                     // Each segment takes at least two bytes, so the count is checked against the whole module.
                     uint count = section.U32();
-                    if (count > (uint)bytes.Length)
+                    if (count > (uint)moduleLength)
                     {
                         throw section.Error("data count and data section have inconsistent lengths");
                     }
@@ -126,18 +161,22 @@ internal static class ModuleParser
             }
         }
 
-        if (!sawCode && declaredFunctions != 0)
+        /// <summary>The checks that need the end of the module.</summary>
+        public ModuleData Finish(int length)
         {
-            throw reader.Error("function and code section have inconsistent lengths");
-        }
+            if (!_sawCode && _declaredFunctions != 0)
+            {
+                throw Reader.Error("function and code section have inconsistent lengths", length);
+            }
 
-        if (module.DataCount >= 0 && !sawData && module.DataCount != 0)
-        {
-            throw reader.Error("data count and data section have inconsistent lengths");
-        }
+            if (module.DataCount >= 0 && !_sawData && module.DataCount != 0)
+            {
+                throw Reader.Error("data count and data section have inconsistent lengths", length);
+            }
 
-        module.CustomSections = [.. custom];
-        return module;
+            module.CustomSections = [.. _custom];
+            return module;
+        }
     }
 
     private static void ReadTypes(ref Reader section, ModuleData module)
@@ -622,16 +661,9 @@ internal static class ModuleParser
         module.Elements = segments;
     }
 
-    private static void ReadCode(ref Reader section, ModuleData module, int declared)
+    private static void ReadCode(ref Reader section, ByteRange[] bodies, ModuleData module)
     {
-        int count = section.Count();
-        if (count != declared)
-        {
-            throw section.Error("function and code section have inconsistent lengths");
-        }
-
-        var bodies = new ByteRange[count];
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < bodies.Length; i++)
         {
             bodies[i] = section.Range(section.U32());
         }

@@ -91,17 +91,21 @@ internal sealed partial class RealmBinding
         RequireBufferSource(source, "WebAssembly.instantiate");
         CompileOptions options = ReadCompileOptions(Argument(args, 2), "WebAssembly.instantiate");
         JsValue compiled = CompileLater(CopyBytes(source, "WebAssembly.instantiate"), options);
-        return Then(_chain, compiled, moduleObject =>
+        return InstantiateCompiled(compiled, importObject, "WebAssembly.instantiate");
+    }
+
+    // "Instantiate a promise of a module".
+    private JsValue InstantiateCompiled(JsValue compiled, JsValue importObject, string member) =>
+        Then(_chain, compiled, moduleObject =>
         {
             // Script can put a then() on Object.prototype and so choose what the module's promise is resolved with.
-            ModuleBox made = RequirePlatform<ModuleBox>(moduleObject, "WebAssembly.instantiate", "Module");
+            ModuleBox made = RequirePlatform<ModuleBox>(moduleObject, member, "Module");
             JsObject instance = NewInstance(made.Module, ReadImports(made, importObject), null);
             JsObject result = _realm.NewObject();
             _realm.DefineData(result, "module", moduleObject);
             _realm.DefineData(result, "instance", JsValue.FromObject(instance));
             return JsValue.FromObject(result);
         });
-    }
 
     // promise.then(next), or a resolved promise's when there is no promise yet. The reaction runs again in a
     // replay, as the members of the API do.

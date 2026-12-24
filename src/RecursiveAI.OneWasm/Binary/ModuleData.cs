@@ -3,12 +3,13 @@ using RecursiveAI.OneWasm.Types;
 namespace RecursiveAI.OneWasm.Binary;
 
 /// <summary>
-/// A decoded module: the sections as compact arrays over the one copy of its bytes. Index spaces (functions,
+/// A decoded module: the sections as compact arrays over the one copy of its bytes (replaced by a
+/// longer one while the bytes still arrive). Index spaces (functions,
 /// tables, memories, globals) list imports first. Nothing is built per function body beyond its range.
 /// </summary>
 internal sealed class ModuleData
 {
-    public required byte[] Bytes { get; init; }
+    public required byte[] Bytes { get; set; }
 
     /// <summary>The limits it was compiled with.</summary>
     public required WasmLimits Limits { get; init; }
