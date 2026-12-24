@@ -85,7 +85,10 @@ internal static class InstructionNames
 
         Run(0x00, "unreachable nop");
         Run(0x02, "block loop if else", Immediate.Structured);
+        Run(0x06, "try catch", Immediate.Structured);
         Run(0x08, "throw", Immediate.Tag);
+        Run(0x09, "rethrow", Immediate.Label);
+        Run(0x18, "delegate catch_all", Immediate.Structured);
         Run(0x0A, "throw_ref end");
         all["end"] = new Instruction(Opcode.End, Immediate.Structured);
         Run(0x0C, "br br_if", Immediate.Label);

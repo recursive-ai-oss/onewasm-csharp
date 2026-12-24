@@ -45,13 +45,16 @@ internal static class ModuleParser
                 continue;
             }
 
-            // Sections appear once, in id order, except that the data count (12) comes before code (10).
+            // Sections appear once, in id order, except that tags (13) come before globals (6) and the data
+            // count (12) before code (10).
             int order = id switch
             {
-                <= 9 => id,
-                12 => 10,
-                10 => 11,
-                11 => 12,
+                <= 5 => id,
+                13 => 6,
+                <= 9 => id + 1,
+                12 => 11,
+                10 => 12,
+                11 => 13,
                 _ => throw Reader.Error("malformed section id", range.Offset),
             };
             if (order <= lastOrder)
@@ -76,6 +79,9 @@ internal static class ModuleParser
                     break;
                 case 5:
                     ReadMemories(ref section, module);
+                    break;
+                case 13:
+                    ReadTags(ref section, module);
                     break;
                 case 6:
                     ReadGlobals(ref section, module);
@@ -185,6 +191,7 @@ internal static class ModuleParser
         var tables = new List<WasmTableType>();
         var memories = new List<WasmMemoryType>();
         var globals = new List<GlobalEntry>();
+        var tags = new List<int>();
         for (int i = 0; i < imports.Length; i++)
         {
             string from = section.Name();
@@ -213,6 +220,11 @@ internal static class ModuleParser
                     globals.Add(new GlobalEntry(global, default));
                     type = global;
                     break;
+                case 4:
+                    int tag = ReadTag(ref section, module);
+                    tags.Add(tag);
+                    type = new WasmTagType(module.Types[tag].Parameters.AsSpan());
+                    break;
                 default:
                     throw section.Error("malformed import kind");
             }
@@ -230,6 +242,32 @@ internal static class ModuleParser
         module.ImportedMemoryCount = memories.Count;
         module.Globals = [.. globals];
         module.ImportedGlobalCount = globals.Count;
+        module.Tags = [.. tags];
+        module.ImportedTagCount = tags.Count;
+    }
+
+    private static int ReadTag(ref Reader section, ModuleData module)
+    {
+        if (section.Byte() != 0)
+        {
+            throw section.Error("malformed tag attribute");
+        }
+
+        int index = ReadTypeIndex(ref section, module);
+        return module.Types[index].Results.Length == 0 ? index : throw section.Error("non-empty tag result type");
+    }
+
+    private static void ReadTags(ref Reader section, ModuleData module)
+    {
+        int count = section.Count(2);
+        int[] tags = new int[module.Tags.Length + count];
+        module.Tags.CopyTo(tags, 0);
+        for (int i = module.ImportedTagCount; i < tags.Length; i++)
+        {
+            tags[i] = ReadTag(ref section, module);
+        }
+
+        module.Tags = tags;
     }
 
     private static int ReadFunctions(ref Reader section, ModuleData module)
@@ -342,6 +380,7 @@ internal static class ModuleParser
                 1 => (module.Tables.Length, "unknown table"),
                 2 => (module.Memories.Length, "unknown memory"),
                 3 => (module.Globals.Length, "unknown global"),
+                4 => (module.Tags.Length, "unknown tag"),
                 _ => throw section.Error("malformed export kind"),
             };
             if (index >= (uint)count)
@@ -577,6 +616,26 @@ internal static class ModuleParser
         }
 
         public void EndBody(int frameSlots)
+        {
+        }
+
+        public void Try(in BlockInfo block)
+        {
+        }
+
+        public void CatchClause(in CatchInfo clause)
+        {
+        }
+
+        public void TryTable(in BlockInfo block)
+        {
+        }
+
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+        {
+        }
+
+        public void Delegate(in BlockInfo block, int targetDepth)
         {
         }
     }

@@ -60,11 +60,19 @@ public sealed partial class WasmStore
             throw new ArgumentException($"The value is {value.Type}, not {type}.", parameter);
         }
 
-        if (type == WasmValueType.FuncRef && value.Reference is WasmFunction function && function.Store != this)
+        if (IsForeign(value))
         {
-            throw new ArgumentException("The function belongs to another store.", parameter);
+            throw new ArgumentException($"The {type} belongs to another store.", parameter);
         }
     }
+
+    // Whether the value refers to something of another store.
+    private bool IsForeign(in WasmValue value) => value.Reference switch
+    {
+        WasmFunction function when value.Type == WasmValueType.FuncRef => function.Store != this,
+        WasmThrownException exception when value.Type == WasmValueType.ExnRef => exception.Tag.Store != this,
+        _ => false,
+    };
 
     /// <summary>A call from the host.</summary>
     internal void Invoke(WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results)
@@ -139,6 +147,8 @@ public sealed partial class WasmStore
                 // Nothing left over may keep objects alive.
                 Array.Clear(_references, 0, _highWater);
                 Array.Clear(_frames, 0, _highFrames);
+                Array.Clear(_caught, 0, _caughtCount);
+                _caughtCount = 0;
                 _highWater = 0;
                 _highFrames = 0;
             }
@@ -347,7 +357,7 @@ public sealed partial class WasmStore
             for (int i = 0; i < resultCount; i++)
             {
                 WasmValue result = results[i];
-                if (result.Type != type.Results[i] || (result.Type == WasmValueType.FuncRef && result.Reference is WasmFunction f && f.Store != this))
+                if (result.Type != type.Results[i] || IsForeign(result))
                 {
                     throw new InvalidOperationException(
                         $"A host function returned {result.Type} of the wrong type or store, not {type.Results[i]}.");

@@ -83,10 +83,16 @@ internal static class SpecSuite
     public static IReadOnlyList<(string Name, string Path)> Scripts(string tag)
     {
         string root = Path.Combine(Location!, tag, "test", "core");
-        return [.. Directory.EnumerateFiles(root, "*.wast", SearchOption.AllDirectories)
-            .Select(path => ($"{tag}/{Path.GetRelativePath(root, path).Replace('\\', '/')}", path))
+        // The older exception form is outside test/core; releases that have it list it under "legacy/".
+        string legacy = Path.Combine(Location!, tag, "test", "legacy", "exceptions", "core");
+        IEnumerable<(string, string)> older = Directory.Exists(legacy) ? Files(legacy, $"{tag}/legacy") : [];
+        return [.. Files(root, tag).Concat(older)
             .OrderBy(script => script.Item1, StringComparer.Ordinal)];
     }
+
+    private static IEnumerable<(string, string)> Files(string root, string prefix) =>
+        Directory.EnumerateFiles(root, "*.wast", SearchOption.AllDirectories)
+            .Select(path => ($"{prefix}/{Path.GetRelativePath(root, path).Replace('\\', '/')}", path));
 
     public static async Task<IReadOnlyList<FileResult>> RunAsync(string tag, CancellationToken cancellationToken)
     {

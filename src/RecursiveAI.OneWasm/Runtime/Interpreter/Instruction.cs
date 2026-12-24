@@ -27,7 +27,9 @@ internal sealed class FunctionCode
 
     public required bool HasReferenceLocals { get; init; }
 
-    public long Bytes => 64 + (Instructions.LongLength * 16);
+    public long HandlerBytes { get; init; }
+
+    public long Bytes => 64 + (Instructions.LongLength * 16) + HandlerBytes;
 }
 
 /// <summary>
@@ -138,6 +140,21 @@ internal enum Op
 
     /// <summary><see cref="CallIndirect"/> through the table named by the next instruction's A.</summary>
     CallIndirectTable,
+
+    /// <summary>A is where the values start, B the tag.</summary>
+    Throw,
+
+    /// <summary>A is the slot of the <c>exnref</c>.</summary>
+    ThrowRef,
+
+    /// <summary>Throws again what the handler at block depth A caught.</summary>
+    Rethrow,
+
+    /// <summary>A is where the arguments are, B the function.</summary>
+    ReturnCall,
+
+    /// <summary>As <see cref="CallIndirect"/>; the next instruction's A names the table.</summary>
+    ReturnCallIndirect,
 
     RefNull,
     RefIsNull,

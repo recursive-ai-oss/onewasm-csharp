@@ -10,6 +10,10 @@ namespace RecursiveAI.OneWasm.Validation;
 /// <c>unreachable</c>, up to the enclosing <c>else</c> or <c>end</c>) are validated but not reported, nor are
 /// blocks that begin there. <see cref="Else"/> and <see cref="End"/> of a reported block are always reported,
 /// and reporting resumes after <c>end</c>.</item>
+/// <item>Of exception handling, <c>throw</c>, <c>throw_ref</c> and <c>rethrow</c> are instructions. A <c>try_table</c>
+/// is a <see cref="CatchClause"/> per clause, then <see cref="TryTable"/>, and ends with <see cref="End"/>. A <c>try</c>
+/// is <see cref="Try"/>, a <see cref="Catch"/> per <c>catch</c> and <c>catch_all</c>, then <see cref="End"/>; or <see cref="Try"/>
+/// and <see cref="Delegate"/>.</item>
 /// <item>A block is identified by its depth on the control stack: 0 is the function body.</item>
 /// <item>An instruction is only reported once it has passed validation; a later error still throws, so a sink's
 /// output counts only when decoding returns.</item>
@@ -55,6 +59,28 @@ internal interface IBodySink
 
     /// <summary>Called once, last. <paramref name="frameSlots"/> is the most slots the body ever uses.</summary>
     void EndBody(int frameSlots);
+
+    /// <summary>The older form's <c>try</c>.</summary>
+    void Try(in BlockInfo block);
+
+    /// <summary>One clause of the <c>try_table</c> reported next.</summary>
+    void CatchClause(in CatchInfo clause);
+
+    /// <summary>A <c>try_table</c>, which branches treat as a block.</summary>
+    void TryTable(in BlockInfo block);
+
+    /// <summary>
+    /// The end of a <c>try</c>'s body or handler and the start of the next handler, whose <paramref name="values"/>
+    /// lie from <see cref="BlockInfo.BaseSlot"/>. <see cref="BlockInfo.FallsThrough"/> is about the arm that ends,
+    /// and <see cref="BlockInfo.Kind"/> is that of the new one. <paramref name="tagIndex"/> is -1 for <c>catch_all</c>.
+    /// </summary>
+    void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values);
+
+    /// <summary>
+    /// <c>delegate</c>, which ends a <c>try</c>: what is thrown inside is handled as if thrown in the block at
+    /// <paramref name="targetDepth"/> (0: by the caller).
+    /// </summary>
+    void Delegate(in BlockInfo block, int targetDepth);
 }
 
 /// <summary>A function about to be decoded.</summary>
@@ -110,7 +136,9 @@ internal readonly ref struct InstructionInfo
     /// <summary>
     /// By opcode: a constant's bits; a load or store's offset; the slot of the local for <c>local.*</c>; for
     /// <c>call</c> and <c>call_indirect</c>, the slot of the first argument, where the callee's frame begins
-    /// (the table element index of <c>call_indirect</c> is at <see cref="Top"/> - 1).
+    /// (the table element index of <c>call_indirect</c> is at <see cref="Top"/> - 1). The same for
+    /// <c>return_call</c>, <c>return_call_indirect</c> and <c>throw</c>. <c>rethrow</c> has the handler's depth in
+    /// <see cref="Index"/>, as <c>throw</c> has its tag; the <c>exnref</c> of <c>throw_ref</c> is at <see cref="Top"/> - 1.
     /// </summary>
     public ulong Value { get; init; }
 }
@@ -121,6 +149,30 @@ internal enum LabelKind : byte
     Block,
     Loop,
     If,
+
+    /// <summary>The body of the older form's <c>try</c>.</summary>
+    Try,
+
+    /// <summary>A <c>catch</c> handler.</summary>
+    Catch,
+
+    /// <summary>A <c>catch_all</c> handler.</summary>
+    CatchAll,
+
+    TryTable,
+}
+
+/// <summary>A clause of a <c>try_table</c>: what it catches, and where the values go before it branches.</summary>
+internal readonly ref struct CatchInfo
+{
+    /// <summary>The tag, or -1 to catch everything.</summary>
+    public required int TagIndex { get; init; }
+
+    /// <summary>Whether the exception itself follows the values, as an <c>exnref</c>.</summary>
+    public required bool KeepsException { get; init; }
+
+    /// <summary>The label; its source slot has no meaning, as the values are not on the stack.</summary>
+    public required BranchInfo Target { get; init; }
 }
 
 /// <summary>A block, at its start, <c>else</c> or end.</summary>

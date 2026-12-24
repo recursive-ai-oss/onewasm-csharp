@@ -32,8 +32,11 @@ public readonly struct WasmValueType : IEquatable<WasmValueType>
     /// <summary>Nullable reference to a host object.</summary>
     public static WasmValueType ExternRef => new(0x6F);
 
+    /// <summary>Nullable reference to a WebAssembly exception.</summary>
+    public static WasmValueType ExnRef => new(0x69);
+
     /// <summary>Whether this is a reference type.</summary>
-    public bool IsReference => _code is 0x70 or 0x6F;
+    public bool IsReference => _code is 0x70 or 0x6F or 0x69;
 
     internal byte Code => _code;
 
@@ -62,6 +65,7 @@ public readonly struct WasmValueType : IEquatable<WasmValueType>
         0x7B => "v128",
         0x70 => "funcref",
         0x6F => "externref",
+        0x69 => "exnref",
         _ => "none",
     };
 }

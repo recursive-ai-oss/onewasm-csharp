@@ -50,4 +50,24 @@ internal struct EmptySink : IBodySink
     public readonly void EndBody(int frameSlots)
     {
     }
+
+    public readonly void Try(in BlockInfo block)
+    {
+    }
+
+    public readonly void CatchClause(in CatchInfo clause)
+    {
+    }
+
+    public readonly void TryTable(in BlockInfo block)
+    {
+    }
+
+    public readonly void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+    {
+    }
+
+    public readonly void Delegate(in BlockInfo block, int targetDepth)
+    {
+    }
 }

@@ -1,0 +1,69 @@
+using RecursiveAI.OneWasm.Runtime;
+
+namespace RecursiveAI.OneWasm;
+
+/// <summary>
+/// A WebAssembly exception: a tag and its values. It reaches the host when no WebAssembly handler catches it, and
+/// a host function throws one to raise it in the code that called. An <c>exnref</c> refers to this object, so it
+/// keeps its identity however often it is thrown again. Only these are caught by <c>catch_all</c>: traps, limits
+/// and other .NET exceptions pass through every handler.
+/// </summary>
+#pragma warning disable CA1032 // An exception without a tag would mean nothing.
+public sealed class WasmThrownException : WasmException
+#pragma warning restore CA1032
+{
+    private readonly WasmValue[] _values;
+    private Charge? _charge;
+
+    /// <summary>Makes an exception to throw from a host function.</summary>
+    /// <param name="tag">What it is.</param>
+    /// <param name="values">What it carries, matching the tag's type.</param>
+    /// <exception cref="ArgumentException">The values do not match the tag or belong to another store.</exception>
+    public WasmThrownException(WasmTag tag, params ReadOnlySpan<WasmValue> values)
+        : this(Checked(tag, values), values.ToArray())
+    {
+    }
+
+    internal WasmThrownException(WasmTag tag, WasmValue[] values)
+        : base("A WebAssembly exception was not caught.")
+    {
+        Tag = tag;
+        _values = values;
+    }
+
+    /// <summary>What it is.</summary>
+    public WasmTag Tag { get; }
+
+    /// <summary>What it carries.</summary>
+    public IReadOnlyList<WasmValue> Values => Array.AsReadOnly(_values);
+
+    internal ReadOnlySpan<WasmValue> ValueSpan => _values;
+
+    // Charged once, when the engine makes it or first keeps it, and given back when it is collected.
+    internal void Retain(Account account)
+    {
+        if (_charge is null)
+        {
+            var charge = new Charge(account);
+            charge.Grow(192 + (_values.Length * 40L));
+            _charge = charge;
+        }
+    }
+
+    private static WasmTag Checked(WasmTag tag, ReadOnlySpan<WasmValue> values)
+    {
+        ArgumentNullException.ThrowIfNull(tag);
+        var types = tag.TagType.Parameters;
+        if (values.Length != types.Length)
+        {
+            throw new ArgumentException($"The tag takes {types.Length} values.", nameof(values));
+        }
+
+        for (int i = 0; i < values.Length; i++)
+        {
+            tag.Store.CheckValue(values[i], types[i], nameof(values));
+        }
+
+        return tag;
+    }
+}

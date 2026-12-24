@@ -49,6 +49,24 @@ internal struct Checker : IBodySink
         }
     }
 
+    public readonly void Try(in BlockInfo block)
+    {
+    }
+
+    public readonly void CatchClause(in CatchInfo clause) => Check(clause.Target);
+
+    public readonly void TryTable(in BlockInfo block)
+    {
+    }
+
+    public readonly void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+    {
+    }
+
+    public readonly void Delegate(in BlockInfo block, int targetDepth)
+    {
+    }
+
     private static void Check(in BranchInfo branch)
     {
         if (branch.TargetSlot > branch.SourceSlot)

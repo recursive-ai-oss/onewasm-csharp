@@ -19,6 +19,7 @@ public sealed partial class WasmStore
         int functions = 0;
         int tables = 0;
         int globals = 0;
+        int tags = 0;
         for (int i = 0; i < data.Imports.Length; i++)
         {
             ImportEntry entry = data.Imports[i];
@@ -43,7 +44,15 @@ public sealed partial class WasmStore
                 case WasmGlobal global:
                     instance.Globals[globals++] = global;
                     break;
+                case WasmTag tag:
+                    instance.Tags[tags++] = tag;
+                    break;
             }
+        }
+
+        for (; tags < instance.Tags.Length; tags++)
+        {
+            instance.Tags[tags] = CreateTag(new WasmTagType(data.Types[data.Tags[tags]].Parameters.AsSpan()));
         }
 
         for (; functions < instance.Functions.Length; functions++)
@@ -79,6 +88,7 @@ public sealed partial class WasmStore
             WasmExternalKind.Function => instance.Functions[export.Index],
             WasmExternalKind.Table => instance.Tables[export.Index],
             WasmExternalKind.Memory => instance.Memory!,
+            WasmExternalKind.Tag => instance.Tags[export.Index],
             _ => (WasmExtern)instance.Globals[export.Index],
         })));
 
@@ -100,6 +110,7 @@ public sealed partial class WasmStore
         (WasmMemoryType actual, WasmMemoryType wanted) =>
             LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
         (WasmGlobalType actual, WasmGlobalType wanted) => actual == wanted,
+        (WasmTagType actual, WasmTagType wanted) => actual.Equals(wanted),
         _ => false,
     };
 

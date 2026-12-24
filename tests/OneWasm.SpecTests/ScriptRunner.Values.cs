@@ -102,6 +102,8 @@ internal sealed partial class ScriptRunner
                 return WasmValue.FromFunction(null);
             case "ref.null" when node.Items.Count > 1 && node[1].Atom == "extern":
                 return WasmValue.FromExternal(null);
+            case "ref.null" when node.Items.Count > 1 && node[1].Atom == "exn":
+                return WasmValue.FromException(null);
             case "ref.extern":
                 return WasmValue.FromExternal(Reference(node[1].Atom!));
             default:
@@ -181,7 +183,8 @@ internal sealed partial class ScriptRunner
                 string? heap = expected.Items.Count > 1 ? expected[1].Atom : null;
                 return actual.Type.IsReference && actual == WasmValue.Default(actual.Type)
                     && (heap != "func" || actual.Type == WasmValueType.FuncRef)
-                    && (heap != "extern" || actual.Type == WasmValueType.ExternRef);
+                    && (heap != "extern" || actual.Type == WasmValueType.ExternRef)
+                    && (heap != "exn" || actual.Type == WasmValueType.ExnRef);
             case "ref.func":
                 return actual.Type == WasmValueType.FuncRef && actual.AsFunction() is not null;
             case "ref.extern":
