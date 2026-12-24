@@ -455,32 +455,54 @@ internal sealed partial class CodeWalker(ModuleData module)
         return index < (uint)_module.DataCount ? (int)index : throw _reader.Error("unknown data segment");
     }
 
+    private WasmValueType MemoryAddress(int memory) => _module.Memories[memory].Is64 ? WasmValueType.I64 : WasmValueType.I32;
+
+    private WasmValueType TableAddress(int table) => _module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32;
+
+    // A copy's length has the smaller of the two address types (specification section "memory.copy").
+    private static WasmValueType Smaller(WasmValueType first, WasmValueType second) =>
+        first == WasmValueType.I32 ? first : second;
+
     [MethodImpl(Optimized)]
-    private void RequireMemory()
+    private int Memory() => Index(_module.Memories.Length, "unknown memory");
+
+    // Specification section "Memory Instructions": bit 6 of the alignment field says that a memory index
+    // follows, and the offset is as wide as the memory's addresses.
+    [MethodImpl(Optimized)]
+    private ulong MemoryArgument(int naturalAlignment, out int memory, out WasmValueType address, bool atomic = false)
     {
-        if (_module.Memories.Length == 0)
+        uint alignment = _reader.U32();
+        uint index = 0;
+        if (alignment >= 0x40)
+        {
+            if (alignment >= 0x80)
+            {
+                throw _reader.Error("malformed memop flags");
+            }
+
+            alignment -= 0x40;
+            index = _reader.U32();
+        }
+
+        ulong offset = _reader.U64();
+        if (index >= (uint)_module.Memories.Length)
         {
             throw _reader.Error("unknown memory");
         }
-    }
 
-    [MethodImpl(Optimized)]
-    private void ReservedMemoryIndex()
-    {
-        if (_reader.Byte() != 0)
+        memory = (int)index;
+        bool wide = _module.Memories[memory].Is64;
+        address = wide ? WasmValueType.I64 : WasmValueType.I32;
+        if (!wide && offset > uint.MaxValue)
         {
-            throw _reader.Error("zero byte expected");
+            throw _reader.Error("offset out of range");
         }
 
-        RequireMemory();
-    }
+        if (atomic)
+        {
+            return alignment == (uint)naturalAlignment ? offset : throw _reader.Error("atomic alignment must be natural");
+        }
 
-    [MethodImpl(Optimized)]
-    private uint MemoryArgument(int naturalAlignment)
-    {
-        uint alignment = _reader.U32();
-        uint offset = _reader.U32();
-        RequireMemory();
         return alignment <= (uint)naturalAlignment
             ? offset
             : throw _reader.Error("alignment must not be larger than natural");
@@ -941,26 +963,27 @@ internal sealed partial class CodeWalker(ModuleData module)
                 valueType = _module.Tables[index].ElementType;
                 if (opcode == Opcode.TableGet)
                 {
-                    Pop(WasmValueType.I32);
+                    Pop(TableAddress(index));
                     Push(valueType);
                 }
                 else
                 {
                     Pop(valueType);
-                    Pop(WasmValueType.I32);
+                    Pop(TableAddress(index));
                 }
 
                 break;
 
             case >= Opcode.I32Load and <= Opcode.I64Load32U:
+            {
                 value = MemoryArgument(opcode switch
                 {
                     Opcode.I64Load or Opcode.F64Load => 3,
                     Opcode.I32Load or Opcode.F32Load or Opcode.I64Load32S or Opcode.I64Load32U => 2,
                     Opcode.I32Load16S or Opcode.I32Load16U or Opcode.I64Load16S or Opcode.I64Load16U => 1,
                     _ => 0,
-                });
-                Pop(WasmValueType.I32);
+                }, out index, out WasmValueType address);
+                Pop(address);
                 Push(opcode switch
                 {
                     Opcode.F32Load => WasmValueType.F32,
@@ -969,15 +992,17 @@ internal sealed partial class CodeWalker(ModuleData module)
                     _ => WasmValueType.I64,
                 });
                 break;
+            }
 
             case >= Opcode.I32Store and <= Opcode.I64Store32:
+            {
                 value = MemoryArgument(opcode switch
                 {
                     Opcode.I64Store or Opcode.F64Store => 3,
                     Opcode.I32Store or Opcode.F32Store or Opcode.I64Store32 => 2,
                     Opcode.I32Store16 or Opcode.I64Store16 => 1,
                     _ => 0,
-                });
+                }, out index, out WasmValueType address);
                 Pop(opcode switch
                 {
                     Opcode.F32Store => WasmValueType.F32,
@@ -985,18 +1010,19 @@ internal sealed partial class CodeWalker(ModuleData module)
                     Opcode.I32Store or Opcode.I32Store8 or Opcode.I32Store16 => WasmValueType.I32,
                     _ => WasmValueType.I64,
                 });
-                Pop(WasmValueType.I32);
+                Pop(address);
                 break;
+            }
 
             case Opcode.MemorySize:
-                ReservedMemoryIndex();
-                Push(WasmValueType.I32);
+                index = Memory();
+                Push(MemoryAddress(index));
                 break;
 
             case Opcode.MemoryGrow:
-                ReservedMemoryIndex();
-                Pop(WasmValueType.I32);
-                Push(WasmValueType.I32);
+                index = Memory();
+                Pop(MemoryAddress(index));
+                Push(MemoryAddress(index));
                 break;
 
             case Opcode.I32Const:
@@ -1099,8 +1125,10 @@ internal sealed partial class CodeWalker(ModuleData module)
 
             case Opcode.MemoryInit:
                 index = DataSegment();
-                ReservedMemoryIndex();
-                PopThree(WasmValueType.I32);
+                index2 = Memory();
+                Pop(WasmValueType.I32);
+                Pop(WasmValueType.I32);
+                Pop(MemoryAddress(index2));
                 break;
 
             case Opcode.DataDrop:
@@ -1108,14 +1136,18 @@ internal sealed partial class CodeWalker(ModuleData module)
                 break;
 
             case Opcode.MemoryCopy:
-                ReservedMemoryIndex();
-                ReservedMemoryIndex();
-                PopThree(WasmValueType.I32);
+                index = Memory();
+                index2 = Memory();
+                Pop(Smaller(MemoryAddress(index), MemoryAddress(index2)));
+                Pop(MemoryAddress(index2));
+                Pop(MemoryAddress(index));
                 break;
 
             case Opcode.MemoryFill:
-                ReservedMemoryIndex();
-                PopThree(WasmValueType.I32);
+                index = Memory();
+                Pop(MemoryAddress(index));
+                Pop(WasmValueType.I32);
+                Pop(MemoryAddress(index));
                 break;
 
             case Opcode.TableInit:
@@ -1127,7 +1159,9 @@ internal sealed partial class CodeWalker(ModuleData module)
                     throw _reader.Error("type mismatch");
                 }
 
-                PopThree(WasmValueType.I32);
+                Pop(WasmValueType.I32);
+                Pop(WasmValueType.I32);
+                Pop(TableAddress(index2));
                 break;
 
             case Opcode.ElemDrop:
@@ -1143,29 +1177,31 @@ internal sealed partial class CodeWalker(ModuleData module)
                     throw _reader.Error("type mismatch");
                 }
 
-                PopThree(WasmValueType.I32);
+                Pop(Smaller(TableAddress(index), TableAddress(index2)));
+                Pop(TableAddress(index2));
+                Pop(TableAddress(index));
                 break;
 
             case Opcode.TableGrow:
                 index = Table();
                 valueType = _module.Tables[index].ElementType;
-                Pop(WasmValueType.I32);
+                Pop(TableAddress(index));
                 Pop(valueType);
-                Push(WasmValueType.I32);
+                Push(TableAddress(index));
                 break;
 
             case Opcode.TableSize:
                 index = Table();
                 valueType = _module.Tables[index].ElementType;
-                Push(WasmValueType.I32);
+                Push(TableAddress(index));
                 break;
 
             case Opcode.TableFill:
                 index = Table();
                 valueType = _module.Tables[index].ElementType;
-                Pop(WasmValueType.I32);
+                Pop(TableAddress(index));
                 Pop(valueType);
-                Pop(WasmValueType.I32);
+                Pop(TableAddress(index));
                 break;
 
             default:
@@ -1290,7 +1326,7 @@ internal sealed partial class CodeWalker(ModuleData module)
                 throw _reader.Error("type mismatch");
             }
 
-            Pop(WasmValueType.I32);
+            Pop(TableAddress(table));
         }
 
         return callee;
@@ -1382,14 +1418,6 @@ internal sealed partial class CodeWalker(ModuleData module)
                 Value = value,
             });
         }
-    }
-
-    [MethodImpl(Optimized)]
-    private void PopThree(WasmValueType type)
-    {
-        Pop(type);
-        Pop(type);
-        Pop(type);
     }
 
     [MethodImpl(Optimized)]

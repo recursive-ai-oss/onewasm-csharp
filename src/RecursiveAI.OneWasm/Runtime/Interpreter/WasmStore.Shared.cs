@@ -7,11 +7,22 @@ namespace RecursiveAI.OneWasm;
 /// <content>The interpreter's plain accesses to a shared memory, away from the dispatch loop.</content>
 public sealed partial class WasmStore
 {
+    // The memory of the next access, which SharedSelect sets and the access puts back to 0.
+    private int _selectedMemory;
+
     // The operands are those of the ordinary instructions: see Op. The size is read once for each access, as
     // another thread may raise it at any time, and the span ends there.
-    private static void SharedAccess(WasmInstance instance, in Instruction instruction, Span<ulong> f)
+    private void SharedAccess(WasmInstance instance, in Instruction instruction, Span<ulong> f)
     {
-        Span<byte> memory = instance.Memory!.Span;
+        if (instruction.Op == Op.SharedSelect)
+        {
+            _selectedMemory = instruction.A;
+            return;
+        }
+
+        int index = instruction.Op == Op.SharedMemorySize ? instruction.B : _selectedMemory;
+        _selectedMemory = 0;
+        Span<byte> memory = instance.Memories[index].Span;
         int a = instruction.A;
         int b = instruction.B;
         int c = instruction.C;

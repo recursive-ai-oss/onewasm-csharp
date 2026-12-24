@@ -11,6 +11,7 @@ internal sealed partial class CodeWalker
     {
         int number = code & 0xFFFF;
         ulong value = 0;
+        int memory = 0;
         if (number == AtomicCodes.Fence)
         {
             if (_reader.Byte() != 0)
@@ -20,26 +21,19 @@ internal sealed partial class CodeWalker
         }
         else
         {
-            int width = AtomicCodes.Width(number);
-            uint alignment = _reader.U32();
-            value = _reader.U32();
-            RequireMemory();
-            if (alignment >= 4 || 1 << (int)alignment != width)
-            {
-                throw _reader.Error("atomic alignment must be natural");
-            }
-
-            AtomicOperands(number);
+            int natural = System.Numerics.BitOperations.Log2((uint)AtomicCodes.Width(number));
+            value = MemoryArgument(natural, out memory, out WasmValueType address, atomic: true);
+            AtomicOperands(number, address);
         }
 
         if (live)
         {
-            sink.Instruction(new InstructionInfo { Opcode = (Opcode)code, Offset = offset, Top = top, Value = value });
+            sink.Instruction(new InstructionInfo { Opcode = (Opcode)code, Offset = offset, Top = top, Index = memory, Value = value });
         }
     }
 
     // Pops the operands, last first, and pushes the result.
-    private void AtomicOperands(int number)
+    private void AtomicOperands(int number, WasmValueType address)
     {
         AtomicKind kind = AtomicCodes.Kind(number);
         if (kind is AtomicKind.Wait or AtomicKind.Notify)
@@ -54,7 +48,7 @@ internal sealed partial class CodeWalker
                 Pop(WasmValueType.I32);
             }
 
-            Pop(WasmValueType.I32);
+            Pop(address);
             Push(WasmValueType.I32);
             return;
         }
@@ -70,7 +64,7 @@ internal sealed partial class CodeWalker
             Pop(type);
         }
 
-        Pop(WasmValueType.I32);
+        Pop(address);
         if (kind != AtomicKind.Store)
         {
             Push(type);

@@ -85,19 +85,26 @@ public sealed record WasmFunctionType : WasmExternType
 /// <param name="Maximum">The declared maximum, or null for none.</param>
 public sealed record WasmTableType(WasmValueType ElementType, ulong Minimum, ulong? Maximum = null) : WasmExternType
 {
+    /// <summary>Whether the table is indexed with <c>i64</c> rather than <c>i32</c>. Default false.</summary>
+    public bool Is64 { get; init; }
+
     /// <inheritdoc/>
     public override WasmExternalKind Kind => WasmExternalKind.Table;
 }
 
 /// <summary>
 /// A memory's size limits, in pages of <see cref="WasmMemory.PageSize"/> bytes. Either may be as large as the
-/// specification allows, 65,536 pages. A declared maximum above what the engine can hold is accepted; only
-/// growth that reaches past the engine's ceiling is refused.
+/// specification allows: 65,536 pages, or 2^48 for a memory with 64-bit addresses. A declared maximum above what
+/// the engine can hold (just under 2 GiB) is accepted; only growth that reaches past the engine's ceiling is
+/// refused.
 /// </summary>
 /// <param name="Minimum">The initial number of pages.</param>
 /// <param name="Maximum">The declared maximum, or null for none.</param>
 public sealed record WasmMemoryType(ulong Minimum, ulong? Maximum = null) : WasmExternType
 {
+    /// <summary>Whether the memory's addresses are <c>i64</c> rather than <c>i32</c>. Default false.</summary>
+    public bool Is64 { get; init; }
+
     /// <summary>
     /// Whether several threads can use the memory (threads proposal); such a type has a maximum. Default false.
     /// </summary>

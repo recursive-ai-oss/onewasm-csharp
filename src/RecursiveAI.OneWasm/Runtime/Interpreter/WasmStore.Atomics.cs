@@ -13,10 +13,10 @@ public sealed partial class WasmStore
     private const int WaitSliceMilliseconds = 20;
 
     // A is the slot of the address and of the result, with the other operands after it; B is the number after the
-    // prefix; C is the memory offset.
+    // prefix with the memory above it; C is the memory offset.
     private void Atomic(WasmInstance instance, in Instruction instruction, int fp)
     {
-        int code = instruction.B;
+        int code = instruction.B & 0xFFFF;
         if (code == AtomicCodes.Fence)
         {
             Interlocked.MemoryBarrier();
@@ -24,13 +24,15 @@ public sealed partial class WasmStore
         }
 
         Span<ulong> slots = _stack.AsSpan(fp + instruction.A);
-        WasmMemory memory = instance.Memory!;
+        WasmMemory memory = instance.Memories[instruction.B >> 16];
         WasmSharedMemory? shared = memory.Shared;
         AtomicKind kind = AtomicCodes.Kind(code);
         int width = AtomicCodes.Width(code);
 
         // Alignment, then for a wait the kind of memory, then bounds (threads proposal, "Execution").
-        ulong effective = (ulong)(uint)slots[0] + (uint)instruction.C;
+        // A 64-bit address past every memory is cut short, keeping the low bits that the alignment trap depends on.
+        ulong start = memory.Is64 ? Math.Min(slots[0], 0xFFFF_FFF0UL | (slots[0] & 15)) : (uint)slots[0];
+        ulong effective = start + (uint)instruction.C;
         if ((effective & (uint)(width - 1)) != 0)
         {
             Traps.Throw(WasmTrapKind.UnalignedAtomic);

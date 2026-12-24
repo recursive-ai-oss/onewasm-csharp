@@ -364,7 +364,7 @@ internal static class ModuleParser
             imports[i] = new ImportEntry(from, name, type);
         }
 
-        CheckMemoryCount(memories.Count, ref section);
+        CheckMemoryCount(memories.Count);
         module.Imports = imports;
         module.FunctionTypes = [.. functions];
         module.ImportedFunctionCount = functions.Count;
@@ -419,38 +419,54 @@ internal static class ModuleParser
         return count;
     }
 
-    // Bit 0 of the flags: there is a maximum; bit 1, for memories only: shared (threads proposal, "Spec Changes").
-    private static (ulong Minimum, ulong? Maximum, bool Shared) ReadLimits(ref Reader section, bool allowShared = false)
+    // Bit 0 of the flags: a maximum follows. Bit 1, for memories only: shared (threads proposal, "Spec Changes").
+    // Bit 2: the address type is i64 (specification section "Limits").
+    private static (ulong Minimum, ulong? Maximum, bool Is64, bool Shared) ReadLimits(ref Reader section, bool allowShared = false)
     {
         byte flags = section.Byte();
-        if (flags > (allowShared ? 3 : 1))
+        if ((flags & ~(allowShared ? 7 : 5)) != 0)
         {
             throw section.Error("malformed limits flags");
         }
 
-        uint minimum = section.U32();
-        uint? maximum = (flags & 1) != 0 ? section.U32() : null;
-        return minimum > maximum ? throw section.Error("size minimum must not be greater than maximum") : (minimum, maximum, flags >= 2);
+        ulong minimum = section.U64();
+        ulong? maximum = (flags & 1) != 0 ? section.U64() : null;
+        return (minimum, maximum, (flags & 4) != 0, (flags & 2) != 0);
     }
 
     private static WasmTableType ReadTableType(ref Reader section, ModuleData module)
     {
         WasmValueType element = section.ReferenceType(module.Types);
-        (ulong minimum, ulong? maximum, _) = ReadLimits(ref section);
-        return new WasmTableType(element, minimum, maximum);
+        (ulong minimum, ulong? maximum, bool wide, _) = ReadLimits(ref section);
+        if (!wide && (minimum > uint.MaxValue || maximum > uint.MaxValue))
+        {
+            throw section.Error("table size must be at most 2^32-1");
+        }
+
+        return minimum > maximum
+            ? throw section.Error("size minimum must not be greater than maximum")
+            : new WasmTableType(element, minimum, maximum) { Is64 = wide };
     }
 
     private static WasmMemoryType ReadMemoryType(ref Reader section, ModuleData module)
     {
-        (ulong minimum, ulong? maximum, bool shared) = ReadLimits(ref section, allowShared: (module.Features & WasmFeatures.Threads) != 0);
-        if (minimum > MaxPages || maximum > MaxPages)
+        (ulong minimum, ulong? maximum, bool wide, bool shared) = ReadLimits(
+            ref section, allowShared: (module.Features & WasmFeatures.Threads) != 0);
+        ulong most = wide ? 1UL << 48 : MaxPages;
+        if (minimum > most || maximum > most)
         {
-            throw section.Error("memory size must be at most 65536 pages (4GiB)");
+            throw section.Error(wide
+                ? "memory size must be at most 2^48 pages (16EiB)" : "memory size must be at most 65536 pages (4GiB)");
+        }
+
+        if (minimum > maximum)
+        {
+            throw section.Error("size minimum must not be greater than maximum");
         }
 
         return shared && maximum is null
             ? throw section.Error("shared memory must have maximum")
-            : new WasmMemoryType(minimum, maximum) { Shared = shared };
+            : new WasmMemoryType(minimum, maximum) { Is64 = wide, Shared = shared };
     }
 
     private static WasmGlobalType ReadGlobalType(ref Reader section, ModuleData module)
@@ -460,11 +476,11 @@ internal static class ModuleParser
         return mutability <= 1 ? new WasmGlobalType(type, mutability == 1) : throw section.Error("malformed mutability");
     }
 
-    private static void CheckMemoryCount(long count, ref Reader section)
+    private static void CheckMemoryCount(long count)
     {
-        if (count > 1)
+        if (count > WasmLimits.MaxMemories)
         {
-            throw section.Error("multiple memories");
+            throw new WasmLimitException(WasmLimitKind.Memory, $"The module has more than {WasmLimits.MaxMemories} memories.");
         }
     }
 
@@ -506,11 +522,15 @@ internal static class ModuleParser
     private static void ReadMemories(ref Reader section, ModuleData module)
     {
         int count = section.Count(2);
-        CheckMemoryCount((long)module.Memories.Length + count, ref section);
-        if (count == 1)
+        CheckMemoryCount((long)module.Memories.Length + count);
+        var memories = new WasmMemoryType[module.Memories.Length + count];
+        module.Memories.CopyTo(memories, 0);
+        for (int i = module.ImportedMemoryCount; i < memories.Length; i++)
         {
-            module.Memories = [ReadMemoryType(ref section, module)];
+            memories[i] = ReadMemoryType(ref section, module);
         }
+
+        module.Memories = memories;
     }
 
     private static void ReadGlobals(ref Reader section, ModuleData module)
@@ -613,7 +633,8 @@ internal static class ModuleParser
                     throw section.Error("unknown table");
                 }
 
-                offset = ReadConstant(ref section, module, WasmValueType.I32, module.Globals.Length);
+                offset = ReadConstant(
+                    ref section, module, module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
             }
 
             // Function indices make references that are never null; the short form with expressions is funcref.
@@ -704,7 +725,8 @@ internal static class ModuleParser
                     throw section.Error("unknown memory");
                 }
 
-                offset = ReadConstant(ref section, module, WasmValueType.I32, module.Globals.Length);
+                offset = ReadConstant(
+                    ref section, module, module.Memories[memory].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
             }
 
             segments[i] = new DataSegment(mode, (int)memory, offset, section.Range(section.U32()));

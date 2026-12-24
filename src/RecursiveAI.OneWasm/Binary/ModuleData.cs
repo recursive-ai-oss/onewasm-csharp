@@ -49,6 +49,24 @@ internal sealed class ModuleData
     /// </summary>
     public bool SharesMemory { get; private set; }
 
+    // 0 until asked, then 1 for no and 2 for yes: asked for each function compiled, and tables can be many.
+    private int _severalOrWide;
+
+    /// <summary>Whether the module has several memories, or a memory or table with 64-bit addresses.</summary>
+    public bool HasSeveralOrWideAddresses
+    {
+        get
+        {
+            if (_severalOrWide == 0)
+            {
+                _severalOrWide = Memories.Length > 1 || System.Array.Exists(Memories, m => m.Is64)
+                    || System.Array.Exists(Tables, t => t.Is64) ? 2 : 1;
+            }
+
+            return _severalOrWide == 2;
+        }
+    }
+
     public int ImportedMemoryCount { get; set; }
 
     public GlobalEntry[] Globals { get; set; } = [];

@@ -26,6 +26,7 @@ public sealed class WasmSharedMemory
     private static readonly Account Reserved = new(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
 
     private readonly ulong _maximum;
+    private bool _is64;
     private readonly Lock _growing = new();
     private readonly List<(Account Account, Charge Charge)> _payers = [];
 
@@ -74,7 +75,7 @@ public sealed class WasmSharedMemory
     public long PageCount => Length / WasmMemory.PageSize;
 
     /// <summary>Its current size and declared maximum.</summary>
-    public WasmMemoryType Type => new((ulong)PageCount, _maximum) { Shared = true };
+    public WasmMemoryType Type => new((ulong)PageCount, _maximum) { Shared = true, Is64 = _is64 };
 
     internal static WasmSharedMemory Create(WasmMemoryType type, Account payer, Account reservations)
     {
@@ -117,7 +118,7 @@ public sealed class WasmSharedMemory
         }
 
         bytes.AsSpan(0, (int)initial).Clear();
-        var memory = new WasmSharedMemory(bytes, (int)initial, maximum, (mine, all));
+        var memory = new WasmSharedMemory(bytes, (int)initial, maximum, (mine, all)) { _is64 = type.Is64 };
         memory._payers.Add((payer, charge));
         return memory;
     }

@@ -85,7 +85,8 @@ internal sealed class IlCompiler
         }
 
         int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
-        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots)
+        // The compiled code knows one memory, and 32-bit addresses.
+        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots || module.HasSeveralOrWideAddresses)
         {
             return null;
         }

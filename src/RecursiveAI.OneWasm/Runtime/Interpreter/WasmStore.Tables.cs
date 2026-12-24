@@ -109,7 +109,7 @@ public sealed partial class WasmStore
                     ByteRange bytes = data.Data[index].Bytes;
                     Span<byte> segment = data.Bytes.AsSpan(bytes.Offset, instance.DroppedData[index] ? 0 : bytes.Length);
                     Span<byte> source = Range(segment, (uint)_stack[slot + 1], count);
-                    CopyInSteps(source, Range(instance.MemoryBytes, (uint)_stack[slot], count));
+                    CopyInSteps(source, Range(instance.Memories[instruction.C].Span, (uint)_stack[slot], count));
                     break;
                 }
 
@@ -119,15 +119,14 @@ public sealed partial class WasmStore
             case Op.MemoryCopy:
                 {
                     uint count = (uint)_stack[slot + 2];
-                    Span<byte> memory = instance.MemoryBytes;
-                    Span<byte> source = Range(memory, (uint)_stack[slot + 1], count);
-                    CopyInSteps(source, Range(memory, (uint)_stack[slot], count));
+                    Span<byte> source = Range(instance.Memories[instruction.C].Span, (uint)_stack[slot + 1], count);
+                    CopyInSteps(source, Range(instance.Memories[index].Span, (uint)_stack[slot], count));
                     break;
                 }
 
             case Op.MemoryFill:
                 FillInSteps(
-                    Range(instance.MemoryBytes, (uint)_stack[slot], (uint)_stack[slot + 2]), (byte)_stack[slot + 1]);
+                    Range(instance.Memories[index].Span, (uint)_stack[slot], (uint)_stack[slot + 2]), (byte)_stack[slot + 1]);
                 break;
             default:
                 throw new InvalidOperationException($"No such operation: {instruction.Op}.");

@@ -20,6 +20,7 @@ public sealed class WasmInstance
         Binary.ModuleData data = module.Data;
         Functions = new WasmFunction[data.FunctionTypes.Length];
         Tables = new WasmTable[data.Tables.Length];
+        Memories = new WasmMemory[data.Memories.Length];
         Globals = new WasmGlobal[data.Globals.Length];
         Tags = new WasmTag[data.Tags.Length];
         Types = new RuntimeType?[data.Types.Length];
@@ -36,7 +37,9 @@ public sealed class WasmInstance
 
     internal readonly WasmTag[] Tags;
 
-    /// <summary>The one memory, or null.</summary>
+    internal WasmMemory[] Memories { get; }
+
+    /// <summary>Memory 0, or null: the one that nearly every instruction uses.</summary>
     internal WasmMemory? Memory;
 
     internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;

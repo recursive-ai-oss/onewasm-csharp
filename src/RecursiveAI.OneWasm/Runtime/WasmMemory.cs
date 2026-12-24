@@ -31,6 +31,7 @@ public sealed class WasmMemory : WasmExtern
     {
         Bytes = [];
         Shared = shared;
+        Is64 = shared.Type.Is64;
     }
 
     /// <summary>What other stores can share, or null when the memory is not shared.</summary>
@@ -46,8 +47,10 @@ public sealed class WasmMemory : WasmExtern
     /// </summary>
     public event Action<WasmMemory>? Grown;
 
+    internal bool Is64 { get; init; }
+
     /// <inheritdoc/>
-    public override WasmExternType Type => Shared?.Type ?? new WasmMemoryType((ulong)PageCount, _maximum);
+    public override WasmExternType Type => Shared?.Type ?? new WasmMemoryType((ulong)PageCount, _maximum) { Is64 = Is64 };
 
     /// <summary>The size in pages.</summary>
     public long PageCount => Length / PageSize;

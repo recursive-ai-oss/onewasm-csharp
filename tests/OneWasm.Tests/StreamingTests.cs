@@ -104,6 +104,34 @@ public sealed class StreamingTests
     }
 
     [Fact]
+    public void SeveralMemoriesAndWideAddressesStreamAsTheyCompileWhole()
+    {
+        byte[] module = WasmText.ToBinary("""
+            (module
+              (import "env" "m" (memory i64 1 2 shared))
+              (memory 1)
+              (memory i64 1 0x1_0000_0000)
+              (table i64 1 funcref)
+              (elem (i64.const 0) $f)
+              (data (memory 2) (i64.const 8) "wide")
+              (func $f (i32.store 1 (i32.const 0) (i32.load 2 offset=0x1_0000_0000 (i64.const 0)))))
+            """);
+        string expected = Whole(module);
+        Assert.DoesNotContain("compile ", expected);
+        for (int cut = 0; cut <= module.Length; cut++)
+        {
+            Assert.Equal(expected, Streamed(module, [cut]).Outcome);
+        }
+
+        for (int at = 8; at < module.Length; at++)
+        {
+            byte[] changed = [.. module];
+            changed[at] ^= 0x44;
+            Assert.Equal(Whole(changed), Streamed(changed, Every(changed.Length, 3)).Outcome);
+        }
+    }
+
+    [Fact]
     public void ATruncatedModuleGetsTheSameError()
     {
         for (int length = 0; length < Everything.Length; length++)

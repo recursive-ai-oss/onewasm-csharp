@@ -25,6 +25,9 @@ public sealed record WasmLimits
     /// <summary>Most types a module may define.</summary>
     internal const int MaxTypes = 1_000_000;
 
+    // Imports and definitions together, as in the JavaScript API's limits.
+    internal const int MaxMemories = 100;
+
     /// <summary>Most fields in a structure type, and most operands of one <c>array.new_fixed</c>.</summary>
     internal const int MaxFields = 10_000;
 

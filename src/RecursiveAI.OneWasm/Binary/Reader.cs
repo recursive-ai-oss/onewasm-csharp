@@ -65,6 +65,17 @@ internal struct Reader(byte[] bytes, int position, int end)
     }
 
     [MethodImpl(Optimized)]
+    public ulong U64()
+    {
+        if (Position < End && Bytes[Position] < 0x80)
+        {
+            return Bytes[Position++];
+        }
+
+        return Unsigned(64);
+    }
+
+    [MethodImpl(Optimized)]
     public int S32()
     {
         if (Position < End && Bytes[Position] < 0x80)

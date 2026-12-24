@@ -196,6 +196,18 @@ public sealed class StreamingTests
     }
 
     [Fact]
+    public void SeveralMemoriesAndWideAddressesArrive()
+    {
+        ScriptEngine engine = Engine(new Host());
+        byte[] module = WasmText.ToBinary("""
+            (module (memory (export "a") i64 1) (memory (export "b") 2) (table (export "t") i64 3 funcref))
+            """);
+        Run(engine, $"const other = {{ bytes: new Uint8Array([{string.Join(',', module)}]) }}; 0");
+        Run(engine, "WebAssembly.instantiateStreaming(other).then(r => { const x = r.instance.exports; out = `${x.a.buffer.byteLength} ${x.b.buffer.byteLength} ${typeof x.a.grow(0n)} ${x.t.length === 3n}`; }); 0");
+        Assert.Equal("65536 131072 bigint true", Run(engine, "out"));
+    }
+
+    [Fact]
     public void PageScriptHasNoSayInTheReactions()
     {
         ScriptEngine engine = Engine(new Host());

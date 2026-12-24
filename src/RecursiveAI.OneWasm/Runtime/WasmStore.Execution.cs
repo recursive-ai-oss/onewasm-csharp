@@ -412,9 +412,10 @@ public sealed partial class WasmStore
         }
     }
 
-    private int GrowMemory(WasmInstance instance, uint delta)
+    private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
+
+    private int Grow(WasmMemory memory, uint delta)
     {
-        WasmMemory memory = instance.Memory!;
         long pages = memory.PageCount;
         if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
         {

@@ -12,7 +12,41 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Objects(), Atomics(), Many()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Objects(), Many(), Addresses(), Atomics()];
+
+    // Several memories, and memories and tables with 64-bit addresses.
+    private static byte[] Addresses() => WasmText.ToBinary(
+        """
+        (module
+          (type $t (func (param i32) (result i32)))
+          (memory $a 1 2)
+          (memory $b i64 1 0x1_0000_0000)
+          (memory $c 1)
+          (table $f i64 2 8 funcref)
+          (data (memory $b) (i64.const 8) "abcdefgh")
+          (data $p "passive")
+          (elem (table $f) (i64.const 0) func $run)
+          (func $run (export "run") (type $t) (local $l i64) (local $v v128)
+            (local.set $l (i64.extend_i32_u (local.get 0)))
+            (i32.store $b (local.get $l) (i32.load $c offset=4 (local.get 0)))
+            (i64.store32 $c offset=65532 (local.get 0) (i64.load8_s $b offset=0x1_0000_0000 (local.get $l)))
+            (local.set $v (v128.load $b (local.get $l)))
+            (v128.store $c (local.get 0) (local.get $v))
+            (local.set $v (v128.load16_lane $b 3 (local.get $l) (local.get $v)))
+            (v128.store64_lane $c 1 (local.get 0) (local.get $v))
+            (memory.copy $b $b (local.get $l) (i64.const 0) (i64.const 16))
+            (memory.copy $a $b (local.get 0) (local.get $l) (local.get 0))
+            (memory.copy $b $c (local.get $l) (local.get 0) (i32.const 4))
+            (memory.fill $b (local.get $l) (local.get 0) (local.get $l))
+            (memory.init $b $p (local.get $l) (i32.const 0) (i32.const 4))
+            (drop (memory.grow $b (local.get $l)))
+            (drop (memory.grow $c (i32.const 1)))
+            (drop (table.grow $f (ref.null func) (local.get $l)))
+            (table.copy $f $f (local.get $l) (i64.const 0) (i64.const 1))
+            (table.fill $f (local.get $l) (table.get $f (i64.const 0)) (table.size $f))
+            (drop (call_indirect $f (type $t) (i32.const 0) (local.get $l)))
+            (i32.add (memory.size $c) (i32.wrap_i64 (memory.size $b)))))
+        """);
 
     // Structures, arrays, casts, typed references and tail calls.
     private static byte[] Objects() => WasmText.ToBinary(
