@@ -140,6 +140,77 @@ public class ApiTests
     }
 
     [Fact]
+    public void ABufferIsNotChargedAgainForEveryGrowth()
+    {
+        // Over 400 buffers of up to 25 MiB, several GiB in all, in an engine allowed 64 MiB.
+        ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 64 << 20 });
+
+        Assert.Equal("26279936", Run(engine, """
+            const memory = new WebAssembly.Memory({ initial: 1 });
+            for (let i = 0; i < 400; i++) { memory.grow(1); memory.buffer; }
+            memory.buffer.byteLength
+            """));
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog,
+            new ReplayOptions { Configure = e => WasmJavaScript.Install(e.MainRealm) },
+            TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(26279936, replay.Value.AsNumber);
+    }
+
+    [Fact]
+    public void ABufferLargerThanTheAllocationLimitEndsTheRunAsAnArrayBufferWould()
+    {
+        ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 4 << 20 });
+        engine.Evaluate("const memory = new WebAssembly.Memory({ initial: 128 })", cancellationToken: TestContext.Current.CancellationToken);
+
+        JsLimitException limit = Assert.Throws<JsLimitException>(() => Run(engine, "try { memory.buffer; } catch (e) { }"));
+
+        Assert.Equal(LimitKind.Memory, limit.Kind);
+        Assert.Equal("65536", Run(engine, "new WebAssembly.Memory({ initial: 1 }).buffer.byteLength"));
+    }
+
+    [Fact]
+    public async Task APatchedThenCannotPassOffSomethingElseAsTheModule()
+    {
+        ScriptEngine engine = Engine();
+
+        JsValue result = await engine.EvaluateAsync("""
+            (async () => {
+              let patched = true;
+              Object.prototype.then = function (resolve) {
+                if (patched && this instanceof WebAssembly.Module) { patched = false; resolve(1); }
+                else { delete Object.prototype.then; resolve(this); }
+              };
+              try { await WebAssembly.instantiate(Trap); return 'instantiated'; }
+              catch (e) { return e.constructor.name; }
+              finally { delete Object.prototype.then; }
+            })()
+            """, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("TypeError", engine.ToDisplayString(result));
+    }
+
+    [Fact]
+    public void MembersAcceptObjectsOfAnotherRealm()
+    {
+        ScriptEngine engine = Engine();
+        JsRealm other = engine.CreateRealm();
+        WasmJavaScript.Install(other);
+        JsValue memory = other.Evaluate(
+            "new WebAssembly.Memory({ initial: 1 })", cancellationToken: TestContext.Current.CancellationToken);
+        engine.MainRealm.DefineData(engine.MainRealm.Global, "other", memory);
+
+        Assert.Equal("1,131072,TypeError", Run(engine, """
+            const grow = WebAssembly.Memory.prototype.grow;
+            const table = new WebAssembly.Table({ element: 'anyfunc', initial: 0 });
+            [grow.call(other, 1), other.buffer.byteLength, thrown(() => grow.call(table, 1))].join()
+            """));
+    }
+
+    [Fact]
     public async Task InstantiateFromBytesCopiesThemAndReadsImportsLater()
     {
         ScriptEngine engine = Engine();

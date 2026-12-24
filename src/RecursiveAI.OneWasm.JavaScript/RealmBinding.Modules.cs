@@ -56,7 +56,8 @@ internal sealed partial class RealmBinding
         JsValue compiled = CompileLater(CopyBytes(source, "WebAssembly.instantiate"));
         return Then(_chain, compiled, moduleObject =>
         {
-            WasmModule module = Platform<ModuleBox>(moduleObject)!.Module;
+            // Script can put a then() on Object.prototype and so choose what the module's promise is resolved with.
+            WasmModule module = RequirePlatform<ModuleBox>(moduleObject, "WebAssembly.instantiate", "Module").Module;
             JsObject instance = NewInstance(module, ReadImports(module, importObject), null);
             JsObject result = _realm.NewObject();
             _realm.DefineData(result, "module", moduleObject);
@@ -81,7 +82,7 @@ internal sealed partial class RealmBinding
 
     private JsInterface DefineModule()
     {
-        JsInterface module = Interface("Module", 1, (args, newTarget) =>
+        JsInterface module = Interface(ModuleBrand, 1, (args, newTarget) =>
         {
             Require(args, 1, "WebAssembly.Module");
             byte[] bytes = CopyBytes(args[0], "WebAssembly.Module");
@@ -144,7 +145,7 @@ internal sealed partial class RealmBinding
 
     private JsInterface DefineInstance()
     {
-        JsInterface instance = Interface("Instance", 1, (args, newTarget) =>
+        JsInterface instance = Interface(InstanceBrand, 1, (args, newTarget) =>
         {
             Require(args, 1, "WebAssembly.Instance");
             WasmModule module = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Instance", "Module").Module;

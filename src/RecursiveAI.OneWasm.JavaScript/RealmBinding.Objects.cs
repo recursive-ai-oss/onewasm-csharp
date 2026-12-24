@@ -102,7 +102,7 @@ internal sealed partial class RealmBinding
 
     private JsInterface DefineMemory()
     {
-        JsInterface memory = Interface("Memory", 1, (args, newTarget) =>
+        JsInterface memory = Interface(MemoryBrand, 1, (args, newTarget) =>
         {
             const string member = "WebAssembly.Memory";
             JsObject descriptor = Descriptor(args, member);
@@ -139,7 +139,7 @@ internal sealed partial class RealmBinding
 
     private JsInterface DefineTable()
     {
-        JsInterface table = Interface("Table", 1, (args, newTarget) =>
+        JsInterface table = Interface(TableBrand, 1, (args, newTarget) =>
         {
             const string member = "WebAssembly.Table";
             JsObject descriptor = Descriptor(args, member);
@@ -214,7 +214,7 @@ internal sealed partial class RealmBinding
 
     private JsInterface DefineGlobal()
     {
-        JsInterface global = Interface("Global", 1, (args, newTarget) =>
+        JsInterface global = Interface(GlobalBrand, 1, (args, newTarget) =>
         {
             const string member = "WebAssembly.Global";
             JsObject descriptor = Descriptor(args, member);

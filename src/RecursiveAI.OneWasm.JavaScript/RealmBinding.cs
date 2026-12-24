@@ -51,6 +51,14 @@ internal sealed partial class RealmBinding
         })
         """;
 
+    // One brand for each interface in every realm, so that a member of one realm accepts an object of another
+    // (Web IDL 3.7, "Interfaces").
+    private static readonly JsBrand ModuleBrand = new("Module");
+    private static readonly JsBrand InstanceBrand = new("Instance");
+    private static readonly JsBrand MemoryBrand = new("Memory");
+    private static readonly JsBrand TableBrand = new("Table");
+    private static readonly JsBrand GlobalBrand = new("Global");
+
     private readonly JsRealm _realm;
     private readonly EngineState _engine;
     private readonly WasmTaskBridge _bridge;
@@ -106,8 +114,8 @@ internal sealed partial class RealmBinding
         _later = realm.Get(helpers, "later");
     }
 
-    private JsInterface Interface(string name, int length, HostConstructor construct) =>
-        _realm.DefineInterface(new JsInterfaceDefinition(name, new JsBrand(name))
+    private JsInterface Interface(JsBrand brand, int length, HostConstructor construct) =>
+        _realm.DefineInterface(new JsInterfaceDefinition(brand.Name, brand)
         {
             ExposeOnGlobal = false,
             Constructor = construct,
