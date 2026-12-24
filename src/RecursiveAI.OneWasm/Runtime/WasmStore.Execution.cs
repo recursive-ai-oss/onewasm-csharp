@@ -67,7 +67,7 @@ public sealed partial class WasmStore
 
         WasmStore? owner = value.Reference switch
         {
-            WasmFunction function => function.Store,
+            WasmFunction function when type.Top == 0x70 => function.Store,
             WasmObject made => made.Type.Store,
             _ => null,
         };
