@@ -49,9 +49,9 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 ## Not there yet
 
-- **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or make tail calls, and very large ones
-  are always interpreted, as is everything under NativeAOT. Compute-heavy modules run slower than in an engine
-  that compiles to machine code.
+- **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or
+  make tail calls, and very large ones are always interpreted, as is everything under NativeAOT. Compute-heavy
+  modules run slower than in an engine that compiles to machine code.
 - **Threads:** no shared memory and no atomic instructions.
 - **64-bit memories** and more than one memory in a module.
 - **A memory holds less than 2 GiB.**
