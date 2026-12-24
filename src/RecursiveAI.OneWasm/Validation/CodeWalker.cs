@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Validation;
 
@@ -9,7 +10,7 @@ namespace RecursiveAI.OneWasm.Validation;
 /// validation algorithm in the specification's appendix: a stack of operand types and a stack of open blocks,
 /// with no recursion. <c>default(WasmValueType)</c> stands for the unknown type of unreachable code.
 /// </summary>
-internal sealed class CodeWalker(ModuleData module)
+internal sealed partial class CodeWalker(ModuleData module)
 {
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
 
@@ -433,6 +434,14 @@ internal sealed class CodeWalker(ModuleData module)
         {
             uint extended = _reader.U32();
             code = extended <= 0x11 ? (0xFC << 16) | (int)extended : throw Reader.Error("illegal opcode", offset);
+        }
+        else if (code == 0xFD)
+        {
+            uint extended = _reader.U32();
+            code = VectorTable.Find(extended) is not null
+                ? (int)Opcode.Vector | (int)extended : throw Reader.Error("illegal opcode", offset);
+            Vector(ref sink, code, offset, Live, Top);
+            return;
         }
 
         var opcode = (Opcode)code;
@@ -982,7 +991,10 @@ internal sealed class CodeWalker(ModuleData module)
     {
         var singles = new ImmutableArray<WasmValueType>[0x80];
         foreach (WasmValueType type in (ReadOnlySpan<WasmValueType>)
-            [WasmValueType.I32, WasmValueType.I64, WasmValueType.F32, WasmValueType.F64, WasmValueType.FuncRef, WasmValueType.ExternRef])
+            [
+                WasmValueType.I32, WasmValueType.I64, WasmValueType.F32, WasmValueType.F64, WasmValueType.V128,
+                WasmValueType.FuncRef, WasmValueType.ExternRef,
+            ])
         {
             singles[type.Code] = [type];
         }

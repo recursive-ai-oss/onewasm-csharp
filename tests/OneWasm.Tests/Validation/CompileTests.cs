@@ -51,7 +51,7 @@ public class CompileTests
         Refused(WithBody([], [], [0, 0x0B, 0x0B]), "section size mismatch");
         Refused(WithBody([], [], [2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, I32, 1, I32, 0x0B]), "too many locals");
         Refused(Function([], [], 0x06), "illegal opcode");
-        Refused(Function([], [], 0xFD, 0x00), "illegal opcode");
+        Refused(Function([], [], 0xFD, 0x9A, 0x01), "illegal opcode");
         Refused(Function([], [], 0x3F, 1, 0x1A), "zero byte expected");
         Refused(Function([], [], 0x41, 0xFF, 0xFF, 0xFF, 0xFF, 0x4F, 0x1A), "integer too large");
         Refused(Function([], [], 0xFC, 0x09, 0), "data count section required");

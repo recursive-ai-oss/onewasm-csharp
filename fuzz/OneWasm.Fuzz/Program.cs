@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using RecursiveAI.OneWasm;
 using RecursiveAI.OneWasm.Fuzz;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
 
 // Mutates modules and compiles them. Only WasmCompileException and WasmLimitException may come out.
@@ -47,6 +48,7 @@ while (clock.Elapsed < duration)
         for (int i = module.Data.ImportedFunctionCount; i < module.Data.FunctionTypes.Length; i++)
         {
             BodyDecoder.Decode(module.Data, i, ref sink);
+            Translator.Translate(module.Data, i);
         }
     }
     catch (WasmCompileException)

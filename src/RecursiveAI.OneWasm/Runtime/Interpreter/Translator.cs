@@ -1,5 +1,6 @@
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Validation;
+using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Runtime.Interpreter;
 
@@ -430,6 +431,10 @@ internal struct Translator : IBodySink
                 Emit(Op.MemoryFill, top - 3, 0, 0);
                 break;
 
+            case >= Opcode.Vector:
+                Vector(in instruction);
+                break;
+
             default:
                 if (TryUnary(opcode, out Op unary))
                 {
@@ -443,6 +448,25 @@ internal struct Translator : IBodySink
 
                 break;
         }
+    }
+
+    private void Vector(in InstructionInfo instruction)
+    {
+        int code = (int)instruction.Opcode - (int)Opcode.Vector;
+        int top = instruction.Top;
+        if (instruction.Opcode == Opcode.V128Const)
+        {
+            // Two constants, written where they belong.
+            Write(new Operand(true, 0, instruction.Value), top);
+            Write(new Operand(true, 0, instruction.High), top + 1);
+            return;
+        }
+
+        // Vector instructions read their operands from the operands' own slots.
+        Flush();
+        VectorInstruction vector = VectorTable.Get(code);
+        int immediate = vector.Shape == VectorShape.Shuffle ? instruction.Index : (int)(uint)instruction.Value;
+        Emit(Op.Vector, top - FrameLayout.Width(vector.Parameters), code | (instruction.Index2 << 16), immediate);
     }
 
     private static bool IsNumber(WasmValueType type) => !type.IsReference && type != WasmValueType.V128;

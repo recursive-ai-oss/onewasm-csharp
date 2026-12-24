@@ -146,4 +146,7 @@ internal enum Op
     // Operands start at slot A; B and C are the instruction's indexes.
     TableGet, TableSet, TableSize, TableGrow, TableFill, TableCopy, TableInit, ElemDrop,
     MemoryInit, DataDrop, MemoryCopy, MemoryFill,
+
+    /// <summary>A vector instruction; see <c>WasmStore.Vector</c>.</summary>
+    Vector,
 }
