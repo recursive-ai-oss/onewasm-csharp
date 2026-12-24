@@ -281,11 +281,6 @@ public sealed partial class WasmStore
                     calleeBase = fp + i.A;
                     goto TailCall;
 
-                case Op.StructGet: StructGet(f, refs, fp, in i); continue;
-                case Op.StructSet: StructSet(f, refs, fp, in i); continue;
-                case Op.ArrayGet: ArrayGet(f, refs, fp, in i); continue;
-                case Op.ArraySet: ArraySet(f, refs, fp, in i); continue;
-
                 case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
                 case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
                 case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
@@ -448,7 +443,7 @@ public sealed partial class WasmStore
                     }
 
                     // Making objects never replaces the stack or the memory, so nothing is loaded again.
-                    if (i.Op >= Op.StructNew)
+                    if (i.Op >= Op.StructGet)
                     {
                         Object(instance, in i, f, fp);
                         continue;

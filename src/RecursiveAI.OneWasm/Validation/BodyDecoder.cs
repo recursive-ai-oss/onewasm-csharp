@@ -24,6 +24,24 @@ internal static class BodyDecoder
     /// </summary>
     public static int ReadConstant<TSink>(
         ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink)
-        where TSink : struct, IBodySink =>
-        new CodeWalker(module).Constant(start, end, type, globals, ref sink);
+        where TSink : struct, IBodySink
+    {
+        // Nearly every data segment's offset is one i32.const, and there can be a great many of them: read without
+        // the stacks a walker needs.
+        if (type == WasmValueType.I32)
+        {
+            var reader = new Reader(module.Bytes, start, end);
+            if (!reader.AtEnd && reader.Byte() == (byte)Opcode.I32Const)
+            {
+                uint value = (uint)reader.S32();
+                if (!reader.AtEnd && reader.Byte() == (byte)Opcode.End)
+                {
+                    sink.Instruction(new InstructionInfo { Opcode = Opcode.I32Const, Offset = start, Top = 0, Value = value });
+                    return reader.Position;
+                }
+            }
+        }
+
+        return new CodeWalker(module).Constant(start, end, type, globals, ref sink);
+    }
 }

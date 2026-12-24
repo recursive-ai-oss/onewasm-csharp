@@ -302,6 +302,13 @@ public sealed partial class WasmStore
 
     private void Object(WasmInstance instance, in Instruction i, Span<ulong> f, int fp)
     {
+        // Reads and writes allocate nothing, so they have nothing to retry.
+        if (i.Op <= Op.ArraySet)
+        {
+            ObjectInstruction(instance, in i, f, fp);
+            return;
+        }
+
         try
         {
             ObjectInstruction(instance, in i, f, fp);
@@ -340,6 +347,18 @@ public sealed partial class WasmStore
         int slot = fp + i.A;
         switch (i.Op)
         {
+            case Op.StructGet:
+                StructGet(f, references, fp, in i);
+                break;
+            case Op.StructSet:
+                StructSet(f, references, fp, in i);
+                break;
+            case Op.ArrayGet:
+                ArrayGet(f, references, fp, in i);
+                break;
+            case Op.ArraySet:
+                ArraySet(f, references, fp, in i);
+                break;
             case Op.StructNew:
                 {
                     RuntimeType type = instance.Types[i.B]!;

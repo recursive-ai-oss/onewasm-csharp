@@ -270,8 +270,13 @@ internal sealed partial class CodeWalker(ModuleData module)
     private WasmValueType Pop(WasmValueType expected)
     {
         WasmValueType actual = Pop();
-        return actual == expected || actual == default || actual.Matches(expected) ? actual : throw _reader.Error("type mismatch");
+        return actual == expected || actual == default ? actual : Subsumed(actual, expected);
     }
+
+    // Apart, so that the usual case, the very type expected, stays small.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private WasmValueType Subsumed(WasmValueType actual, WasmValueType expected) =>
+        actual.Matches(expected) ? actual : throw _reader.Error("type mismatch");
 
     [MethodImpl(Optimized)]
     private void Pop(ReadOnlySpan<WasmValueType> types)

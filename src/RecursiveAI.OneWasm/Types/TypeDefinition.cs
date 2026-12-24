@@ -34,6 +34,8 @@ internal sealed class TypeDefinition
 
     private TypeDefinition[]? _display;
     private StructLayout? _layout;
+    private TypeForm? _nullable;
+    private TypeForm? _nonNull;
 
     private TypeDefinition()
     {
@@ -59,6 +61,24 @@ internal sealed class TypeDefinition
 
     /// <summary>A structure's fields, or an array's one element type.</summary>
     public FieldType[] Fields { get; private set; } = [];
+
+    /// <summary>The one form of a reference to this type with that nullability.</summary>
+    public TypeForm Form(bool nonNull)
+    {
+        ref TypeForm? form = ref nonNull ? ref _nonNull : ref _nullable;
+        return form ?? Interlocked.CompareExchange(ref form, MakeForm(nonNull), null) ?? form!;
+    }
+
+    private TypeForm MakeForm(bool nonNull)
+    {
+        byte code = Kind switch
+        {
+            CompositeKind.Function => 0x70,
+            CompositeKind.Struct => 0x6B,
+            _ => 0x6A,
+        };
+        return new TypeForm(code, nonNull, this);
+    }
 
     /// <summary>For a structure, whether every field has a default value.</summary>
     public bool IsDefaultable { get; private set; }
