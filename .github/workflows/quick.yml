@@ -1,9 +1,9 @@
 name: quick
 
-# One Linux check per push; ci.yml runs the full checks.
+# One Linux check for other branches; ci.yml runs the full checks.
 on:
   push:
-    branches-ignore: ['ci-check/**', 'release/**']
+    branches-ignore: [main, 'ci-check/**', 'release/**']
     paths-ignore: ['**/README.md', 'docs/**']
 
 permissions:
