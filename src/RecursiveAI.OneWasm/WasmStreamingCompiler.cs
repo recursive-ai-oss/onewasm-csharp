@@ -10,7 +10,11 @@ namespace RecursiveAI.OneWasm;
 /// module and the errors are those of <see cref="WasmModule.Compile"/> on all the bytes; errors are reported at the
 /// end, except a module larger than <see cref="WasmLimits.MaxModuleSize"/>. No thread waits for bytes.
 /// </summary>
-/// <remarks>One caller at a time may give it bytes; <see cref="Cancel"/> may be called from any thread.</remarks>
+/// <remarks>
+/// One caller at a time may give it bytes; <see cref="Cancel"/> may be called from any thread. Until the result is
+/// decided, a token that can be cancelled keeps the compiler and its bytes alive: when giving a module up under a
+/// long-lived token, call <see cref="Cancel"/> rather than dropping the compiler.
+/// </remarks>
 public sealed class WasmStreamingCompiler
 {
     private readonly Lock _gate = new();
@@ -36,6 +40,7 @@ public sealed class WasmStreamingCompiler
     private StreamingParser? _parser;
     private bool _parsing;
     private int _parsed;
+    private int _needed = 8;
     private bool _parsedAll;
     private Queue<(int Function, int Length)> _ready = new();
     private Stack<CodeWalker> _walkers = new();
@@ -93,7 +98,7 @@ public sealed class WasmStreamingCompiler
                 try
                 {
                     Store(bytes);
-                    if (!_failed && !_parsing)
+                    if (!_failed && !_parsing && _length >= _needed)
                     {
                         Start();
                     }
@@ -201,7 +206,7 @@ public sealed class WasmStreamingCompiler
             lock (_gate)
             {
                 (bytes, length, all) = (_bytes, _length, _finished);
-                if (!_closed && !_failed && !_parsing && (length != _parsed || (all && !_parsedAll)))
+                if (!_closed && !_failed && !_parsing && ((length != _parsed && length >= _needed) || (all && !_parsedAll)))
                 {
                     parse = _parsing = true;
                 }
@@ -261,7 +266,7 @@ public sealed class WasmStreamingCompiler
             {
                 if (parse)
                 {
-                    (_parsing, _parsed, _parsedAll) = (false, length, all);
+                    (_parsing, _parsed, _parsedAll, _needed) = (false, length, all, parser.Needed);
                 }
                 else if (walker is not null && !_closed)
                 {

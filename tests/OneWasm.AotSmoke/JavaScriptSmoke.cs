@@ -35,5 +35,40 @@ internal static class JavaScriptSmoke
             """);
         engine.RunUntilIdle();
         Check.Equal("42,41,65536,41,true", engine.ToDisplayString(engine.Evaluate("result")), "JavaScript API");
+        Streaming();
+    }
+
+    private static void Streaming()
+    {
+        byte[] module = WasmText.ToBinary("""
+            (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+            """);
+        var options = new WasmJavaScriptOptions { StreamingSource = (_, _) => new Pieces(module) };
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = e => WasmJavaScript.Install(e.MainRealm, options) });
+        engine.Evaluate("""
+            var result = 'pending';
+            WebAssembly.instantiateStreaming('add.wasm')
+              .then(({ instance }) => { result = String(instance.exports.add(2, 3)); })
+              .catch(e => { result = String(e); });
+            """);
+        engine.RunUntilIdle();
+        Check.Equal("5", engine.ToDisplayString(engine.Evaluate("result")), "streaming");
+    }
+
+    private sealed class Pieces(byte[] bytes) : IWasmStreamingBody
+    {
+        public void Read(WasmStreamingSink sink)
+        {
+            foreach (byte piece in bytes)
+            {
+                sink.Write([piece]);
+            }
+
+            sink.Complete();
+        }
+
+        public void Cancel()
+        {
+        }
     }
 }
