@@ -66,7 +66,8 @@ public sealed partial class WasmStore
     /// <summary>
     /// Called while code runs, at a call, loop turn or long search for an exception's handler, each time another
     /// <see cref="CheckpointInterval"/> of work is done, and every few milliseconds while a thread is blocked in a
-    /// wait; default null. For a watchdog that stops code: an exception it
+    /// wait; default null. Outside waits, the calls come at the same work in every execution mode; one instruction
+    /// that does more than an interval of work is followed by one call. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
     /// or change anything in it.
     /// </summary>
@@ -94,6 +95,7 @@ public sealed partial class WasmStore
     public void Terminate()
     {
         _terminated = true;
+        _interrupt = true;
         _attention = true;
         _requests.Stopped = true;
     }

@@ -280,7 +280,8 @@ nothing of the sender, which may go away.
 
 The receiver behaves as the sender does, compile options included. It refuses a module it could not have compiled
 itself (stricter `WasmLimits`, or a feature its realm does not offer), is charged the module's size against its
-allocation limit, and is not asked through `RefuseCompile`.
+allocation limit, and is not asked through `RefuseCompile`. Like a module compiled there, it counts against
+`WasmLimits.MaxStoreBytes` for as long as it is kept, once however often it arrives.
 
 ### Refusing to compile
 
@@ -338,6 +339,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 ### Good to know
 
 - All realms of one engine share one store, with the limits of the first `Install`.
+- A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
+  `CompileError`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.

@@ -7,12 +7,6 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// </summary>
 internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, int fp);
 
-/// <summary>What a direct method and its entry are closed over: the host stack one activation takes.</summary>
-internal sealed class FrameEstimate
-{
-    public int Bytes;
-}
-
 /// <summary>A compiled method and what it costs.</summary>
 /// <param name="Method">The code.</param>
 /// <param name="Direct">

@@ -46,6 +46,16 @@ internal sealed partial class RealmBinding
             throw CompileError(problem);
         }
 
+        // What script can keep is charged to the store, until the module is collected.
+        try
+        {
+            _engine.Store.ChargeModule(module);
+        }
+        catch (WasmLimitException error)
+        {
+            throw CompileError(error.Message);
+        }
+
         var box = new ModuleBox(module, options);
         return newTarget is null ? _module.NewObject(box) : _module.NewObject(box, newTarget);
     }
@@ -65,6 +75,8 @@ internal sealed partial class RealmBinding
             WasmModule.CompileOwned(data.Bytes, _engine.Limits, ScriptFeatures);
         }
 
+        // The host's caller is told of the limit as it is, not as a CompileError.
+        _engine.Store.ChargeModule(payload.Module);
         return NewModule(payload.Module, payload.Options);
     }
 

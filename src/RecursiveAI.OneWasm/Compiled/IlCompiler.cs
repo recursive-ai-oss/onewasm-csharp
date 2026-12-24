@@ -73,8 +73,11 @@ internal sealed class IlCompiler
     private LocalBuilder? _zero;
     private LocalBuilder? _returned;
     private Label? _exit;
-    // What a direct method and its entry are closed over.
-    private readonly FrameEstimate _estimate = new();
+    // What direct methods are closed over, and ignore.
+    private static readonly object Closure = new();
+
+    // What a direct method tells the store its frame may come to: known from emitting it once before.
+    private readonly int _stackBytes;
     private readonly Dictionary<Type, LocalBuilder> _callees = [];
     private readonly DynamicMethod _method;
     private ILGenerator _il;
@@ -100,8 +103,9 @@ internal sealed class IlCompiler
     private Label[] _table = [];
     private Label _tableDefault;
 
-    private IlCompiler(ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl)
+    private IlCompiler(ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
     {
+        _stackBytes = stackBytes;
         _module = module;
         _functionIndex = functionIndex;
         _code = code;
@@ -113,14 +117,13 @@ internal sealed class IlCompiler
         _delegateType = loop < 0 ? DirectType(_signature) : null;
 
         // A direct method takes the arguments of the function after the frame and returns its result, if it has
-        // one and no more. Its first parameter, which makes the delegate a closed one, the fast kind, carries what
-        // the frame may come to: that is known only when the method is done.
+        // one and no more. Its first parameter only makes the delegate a closed one, which is the fast kind.
         Type[] parameters = [typeof(WasmStore), typeof(WasmInstance), typeof(int)];
         Type result = typeof(void);
         if (_delegateType is not null)
         {
             _first = 1;
-            parameters = [typeof(FrameEstimate), .. parameters, .. _signature.Parameters.Select(ClrType)];
+            parameters = [typeof(object), .. parameters, .. _signature.Parameters.Select(ClrType)];
             if (_signature.Results.Length == 1)
             {
                 result = ClrType(_signature.Results[0]);
@@ -138,12 +141,6 @@ internal sealed class IlCompiler
         ReturnNothing();
         _il.MarkLabel(run);
         _memory = _hasMemory ? Declare(typeof(byte[])) : null;
-    }
-
-    private void LoadStackBytes()
-    {
-        _il.Emit(OpCodes.Ldarg_0);
-        _il.Emit(OpCodes.Ldfld, typeof(FrameEstimate).GetField(nameof(FrameEstimate.Bytes))!);
     }
 
     private void LoadStore() => _il.Emit(OpCodes.Ldarg, (short)_first);
@@ -203,7 +200,23 @@ internal sealed class IlCompiler
             return null;
         }
 
-        var compiler = new IlCompiler(module, functionIndex, code, loop, CompiledBody.MaxIl(length, code.FrameSlots));
+        int maxIl = CompiledBody.MaxIl(length, code.FrameSlots);
+        IlCompiler? compiler = Emit(module, functionIndex, code, loop, maxIl, 0);
+
+        // A direct method carries what its frame may come to as a constant, so as to keep no register for it. That
+        // is known once it has been emitted, so it is emitted again with it: the same IL but for the constant.
+        if (compiler?._delegateType is not null && compiler.FrameBytes <= MaxFrameBytes)
+        {
+            compiler = Emit(module, functionIndex, code, loop, maxIl, (int)compiler.FrameBytes);
+        }
+
+        return compiler?.Finish();
+    }
+
+    private static IlCompiler? Emit(
+        ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
+    {
+        var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes);
         var sink = new Sink(compiler);
         try
         {
@@ -217,7 +230,7 @@ internal sealed class IlCompiler
         compiler.ReturnNothing();
         compiler.EmitExit();
         compiler.EmitDueBlocks();
-        return compiler.Finish();
+        return compiler;
     }
 
     private CompiledBody? Finish()
@@ -229,7 +242,6 @@ internal sealed class IlCompiler
 
         // The method's own, before the entry's locals and calls are counted with it.
         int stackBytes = (int)FrameBytes;
-        _estimate.Bytes = stackBytes;
         if (_delegateType is null)
         {
             var alone = _method.CreateDelegate<CompiledMethod>();
@@ -244,10 +256,10 @@ internal sealed class IlCompiler
             return null;
         }
 
-        Delegate direct = _method.CreateDelegate(_delegateType, _estimate);
+        Delegate direct = _method.CreateDelegate(_delegateType, Closure);
         object?[] nothing = new object?[_signature.Parameters.Length + 3];
         direct.DynamicInvoke(nothing);
-        var method = entry.CreateDelegate<CompiledMethod>(_estimate);
+        var method = entry.CreateDelegate<CompiledMethod>(Closure);
         method(null!, null!, 0);
         return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes);
     }
@@ -299,7 +311,7 @@ internal sealed class IlCompiler
     private DynamicMethod Entry(out int bytes)
     {
         var entry = new DynamicMethod(
-            "wasm-entry", typeof(void), [typeof(FrameEstimate), typeof(WasmStore), typeof(WasmInstance), typeof(int)],
+            "wasm-entry", typeof(void), [typeof(object), typeof(WasmStore), typeof(WasmInstance), typeof(int)],
             typeof(WasmStore), skipVisibility: false);
         _il = entry.GetILGenerator();
         _first = 1;
@@ -314,7 +326,7 @@ internal sealed class IlCompiler
         LoadStore();
         _il.Emit(OpCodes.Ldc_I8, Units);
         CallStore("UndoEnter");
-        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldnull);
         LoadStore();
         LoadInstance();
         LoadFrame();
@@ -628,7 +640,7 @@ internal sealed class IlCompiler
         Int(_code.FrameSlots);
         _il.Emit(OpCodes.Add);
         _il.Emit(OpCodes.Ldc_I8, Units);
-        LoadStackBytes();
+        Int(_stackBytes);
         CallStore("EnterDirect");
         _il.Emit(OpCodes.Brtrue, body);
         for (int i = 0; i < _signature.Parameters.Length; i++)
@@ -794,7 +806,7 @@ internal sealed class IlCompiler
 
         _il.MarkLabel(exit);
         LoadStore();
-        LoadStackBytes();
+        Int(_stackBytes);
         CallStore("LeaveDirect");
         if (_returned is not null)
         {
@@ -929,7 +941,7 @@ internal sealed class IlCompiler
             bool self = !indirect && instruction.Index == _functionIndex && _delegateType is not null;
             if (self)
             {
-                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Ldnull);
             }
             else if (indirect || instruction.Index >= _module.ImportedFunctionCount)
             {

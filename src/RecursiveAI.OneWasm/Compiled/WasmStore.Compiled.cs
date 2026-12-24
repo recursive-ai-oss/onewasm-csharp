@@ -266,7 +266,7 @@ public sealed partial class WasmStore
     {
         thrown = null;
         frames = 0;
-        if (_fuel < 0 || _terminated)
+        if (_fuel < 0 || _interrupt)
         {
             Refill();
         }
@@ -274,9 +274,9 @@ public sealed partial class WasmStore
         bool compiling = Compiling;
         _attention = compiling && CompileLoopsAtOnce;
 
-        // Terminate may have set the flag just before it was cleared.
+        // Terminate or the alarm may have set the flag just before it was cleared.
         Interlocked.MemoryBarrier();
-        if (_terminated)
+        if (_interrupt)
         {
             Refill();
         }
@@ -477,9 +477,9 @@ public sealed partial class WasmStore
         Interpret(instance, Enter(callee, instance, fp), fp);
     }
 
-    // Counts a loop turn for compiled code; true when the slice is over, or the store is to stop.
+    // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TurnDue() => --_fuel < 0 || _terminated;
+    private bool TurnDue() => --_fuel < 0 || _interrupt;
 
     // Takes back what Enter counted and added to the depth, for a direct method to do again.
     private void UndoEnter(long units)
