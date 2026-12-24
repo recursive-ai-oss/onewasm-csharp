@@ -11,14 +11,13 @@ internal sealed partial class RealmBinding
     private JsObject Wrap(WasmExtern value) => value switch
     {
         WasmFunction function => ExportedFunction(function),
-        WasmMemory { Shared: null } memory => MemoryObject(memory),
+        WasmMemory memory => MemoryObject(memory),
         WasmTable table => _engine.Tables.TryGetValue(table, out JsObject? t)
             ? t
             : Remember(_engine.Tables, table, _table.NewObject(new TableBox(table))),
         WasmGlobal global => _engine.Globals.TryGetValue(global, out JsObject? g)
             ? g
             : Remember(_engine.Globals, global, _global.NewObject(new GlobalBox(global))),
-        WasmMemory => throw TypeError("A shared WebAssembly.Memory is not supported yet."),
         _ => throw TypeError("WebAssembly.Tag is not supported yet."),
     };
 
@@ -32,6 +31,11 @@ internal sealed partial class RealmBinding
 
     private JsObject MemoryObject(WasmMemory memory)
     {
+        if (memory.Shared is not null)
+        {
+            throw TypeError("A shared WebAssembly.Memory is not supported yet.");
+        }
+
         if (_engine.Memories.TryGetValue(memory, out MemoryBox? existing))
         {
             return existing.Object!;
