@@ -175,7 +175,17 @@ public sealed partial class WasmStore
 
         var charge = new Charge(_account);
         charge.Grow((long)type.Minimum * 8);
-        var table = new WasmTable(this, type, (int)type.Minimum, charge);
+        WasmTable table;
+        try
+        {
+            table = new WasmTable(this, type, (int)type.Minimum, charge);
+        }
+        catch (OutOfMemoryException)
+        {
+            charge.TryResize(0);
+            throw new WasmLimitException(WasmLimitKind.Memory, "A table could not be allocated.");
+        }
+
         if (initial.Reference is { } value)
         {
             table.Elements.Fill(value);

@@ -49,28 +49,35 @@ public sealed partial class WasmStore
                 _stack[slot] = (uint)instance.Tables[index].Length;
                 break;
             case Op.TableGrow:
-                Count();
-                _stack[slot] = (uint)instance.Tables[index].GrowElements((uint)_stack[slot + 1], _references[slot]);
-                break;
+                {
+                    uint delta = (uint)_stack[slot + 1];
+                    WasmTable table = instance.Tables[index];
+                    if (delta <= Limits.MaxTableElements - table.Length)
+                    {
+                        Count(Work.ForElements(delta));
+                    }
+
+                    _stack[slot] = (uint)table.GrowElements(delta, _references[slot]);
+                    break;
+                }
+
             case Op.TableFill:
-                Count();
-                Range(instance.Tables[index].Elements, (uint)_stack[slot], (uint)_stack[slot + 2]).Fill(_references[slot + 1]);
+                FillInSteps(
+                    Range(instance.Tables[index].Elements, (uint)_stack[slot], (uint)_stack[slot + 2]), _references[slot + 1]);
                 break;
             case Op.TableCopy:
                 {
-                    Count();
                     uint count = (uint)_stack[slot + 2];
                     Span<object?> source = Range(instance.Tables[instruction.C].Elements, (uint)_stack[slot + 1], count);
-                    source.CopyTo(Range(instance.Tables[index].Elements, (uint)_stack[slot], count));
+                    CopyInSteps(source, Range(instance.Tables[index].Elements, (uint)_stack[slot], count));
                     break;
                 }
 
             case Op.TableInit:
                 {
-                    Count();
                     uint count = (uint)_stack[slot + 2];
                     Span<object?> source = Range(instance.ElementSegments[index], (uint)_stack[slot + 1], count);
-                    source.CopyTo(Range(instance.Tables[instruction.C].Elements, (uint)_stack[slot], count));
+                    CopyInSteps(source, Range(instance.Tables[instruction.C].Elements, (uint)_stack[slot], count));
                     break;
                 }
 
@@ -79,13 +86,12 @@ public sealed partial class WasmStore
                 break;
             case Op.MemoryInit:
                 {
-                    Count();
                     uint count = (uint)_stack[slot + 2];
                     ModuleData data = instance.Module.Data;
                     ByteRange bytes = data.Data[index].Bytes;
                     Span<byte> segment = data.Bytes.AsSpan(bytes.Offset, instance.DroppedData[index] ? 0 : bytes.Length);
                     Span<byte> source = Range(segment, (uint)_stack[slot + 1], count);
-                    source.CopyTo(Range(instance.MemoryBytes.AsSpan(), (uint)_stack[slot], count));
+                    CopyInSteps(source, Range(instance.MemoryBytes.AsSpan(), (uint)_stack[slot], count));
                     break;
                 }
 
@@ -94,20 +100,47 @@ public sealed partial class WasmStore
                 break;
             case Op.MemoryCopy:
                 {
-                    Count();
                     uint count = (uint)_stack[slot + 2];
                     Span<byte> memory = instance.MemoryBytes;
                     Span<byte> source = Range(memory, (uint)_stack[slot + 1], count);
-                    source.CopyTo(Range(memory, (uint)_stack[slot], count));
+                    CopyInSteps(source, Range(memory, (uint)_stack[slot], count));
                     break;
                 }
 
             case Op.MemoryFill:
-                Count();
-                Range(instance.MemoryBytes.AsSpan(), (uint)_stack[slot], (uint)_stack[slot + 2]).Fill((byte)_stack[slot + 1]);
+                FillInSteps(
+                    Range(instance.MemoryBytes.AsSpan(), (uint)_stack[slot], (uint)_stack[slot + 2]), (byte)_stack[slot + 1]);
                 break;
             default:
                 throw new InvalidOperationException($"No such operation: {instruction.Op}.");
+        }
+    }
+
+    // Long operations go a step at a time, each charged before it is done, so that Terminate, the budget, the
+    // checkpoint and the time limit act during them. The whole range was checked first, as the specification
+    // requires; only a limit can leave it half done.
+    private void FillInSteps<T>(Span<T> target, T value)
+    {
+        int step = Work.Step<T>();
+        for (int at = 0; at < target.Length; at += step)
+        {
+            Span<T> part = target.Slice(at, Math.Min(step, target.Length - at));
+            Count(Work.For<T>(part.Length));
+            part.Fill(value);
+        }
+    }
+
+    // The ranges may overlap: the steps then go from the end that is read before it is written.
+    private void CopyInSteps<T>(ReadOnlySpan<T> source, Span<T> target)
+    {
+        int step = Work.Step<T>();
+        bool backwards = source.Overlaps(target, out int distance) && distance > 0;
+        for (int done = 0; done < source.Length; done += step)
+        {
+            int length = Math.Min(step, source.Length - done);
+            int at = backwards ? source.Length - done - length : done;
+            Count(Work.For<T>(length));
+            source.Slice(at, length).CopyTo(target[at..]);
         }
     }
 

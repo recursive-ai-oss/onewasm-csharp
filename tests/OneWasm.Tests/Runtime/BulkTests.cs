@@ -72,16 +72,72 @@ public class BulkTests
                   (block $inner (result i32 i32)
                     i32.const 50 i32.const 1 i32.const 2
                     local.get 0
-                    br_table $inner $outer 2)
+                    br_table $inner $outer $inner $outer $inner 2)
                   i32.add i32.const 3))
               (func (export "if") (param i32) (result i32 i32)
                 i32.const 9 i32.const 8 i32.const 7 local.get 0 br_if 0 drop))
             """);
         Assert.Equal([3, 3], Ints(instance, "f", 0));
         Assert.Equal([1, 2], Ints(instance, "f", 1));
-        Assert.Equal([1, 2], Ints(instance, "f", 2));
+        Assert.Equal([3, 3], Ints(instance, "f", 2));
+        Assert.Equal([1, 2], Ints(instance, "f", 3));
+        Assert.Equal([3, 3], Ints(instance, "f", 4));
+        Assert.Equal([1, 2], Ints(instance, "f", 5));
         Assert.Equal([8, 7], Ints(instance, "if", 1));
         Assert.Equal([9, 8], Ints(instance, "if", 0));
+    }
+
+    [Fact]
+    public void TargetsOfOneDepthShareTheirCode()
+    {
+        string targets = string.Join(' ', Enumerable.Repeat("0", 10_000));
+        string types = string.Join(' ', Enumerable.Repeat("i32", 100));
+        string values = string.Join(' ', Enumerable.Repeat("i32.const 1", 100));
+        WasmInstance instance = Wat.Load($"""
+            (module (func (export "f") (param i32) (result {types})
+              (block (result {types}) i32.const 0 {values} local.get 0 br_table {targets})))
+            """);
+        Assert.All(Ints(instance, "f", 3), value => Assert.Equal(1, value));
+        Assert.InRange(instance.Store.AllocatedBytes, 1, 300_000);
+    }
+
+    [Fact]
+    public void LongOperationsAreChargedBySizeAndCanBeStopped()
+    {
+        WasmInstance instance = Wat.Load("""
+            (module
+              (memory (export "mem") 32)
+              (func (export "fill") (param i32 i32) local.get 0 i32.const 7 local.get 1 memory.fill)
+              (func (export "copy") (param i32 i32 i32) local.get 0 local.get 1 local.get 2 memory.copy)
+              (func (export "grow") (result i32) i32.const 16 memory.grow))
+            """);
+        WasmStore store = instance.Store;
+        store.RemainingWork = 100_000;
+        instance.Call("fill", 0, 1 << 20);
+        Assert.Equal(100_000 - 1 - (1 << 14), store.RemainingWork);
+
+        // More than one step each way, over itself.
+        byte[] memory = instance.GetMemory("mem").Buffer;
+        for (int i = 0; i < memory.Length; i++)
+        {
+            memory[i] = (byte)(i % 251);
+        }
+
+        byte[] expected = [.. memory];
+        expected.AsSpan(0, 300_000).CopyTo(expected.AsSpan(100));
+        instance.Call("copy", 100, 0, 300_000);
+        Assert.Equal(expected, memory);
+        expected.AsSpan(70_000, 300_000).CopyTo(expected);
+        instance.Call("copy", 0, 70_000, 300_000);
+        Assert.Equal(expected, memory);
+
+        store.RemainingWork = 3000;
+        Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => instance.Call("fill", 0, 1 << 20)).Kind);
+        Assert.Equal(7, memory[0]);
+        Assert.NotEqual(7, memory[(1 << 20) - 1]);
+        store.RemainingWork = 1000;
+        Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => instance.Call("grow")).Kind);
+        Assert.Equal(32, instance.GetMemory("mem").PageCount);
     }
 
     private static int[] Ints(WasmInstance instance, string name, params WasmValue[] arguments) =>

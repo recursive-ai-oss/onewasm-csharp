@@ -207,6 +207,56 @@ public class StoreTests
     }
 
     [Fact]
+    public void AGrownHandlerMayCallBackIntoTheStore()
+    {
+        var store = new WasmStore(new WasmLimits { MaxStackSlots = 5000 });
+        WasmInstance instance = Wat.Load(
+            """
+            (module
+              (memory (export "mem") 1)
+              (func $down (export "down") (param i32)
+                local.get 0 (if (then local.get 0 i32.const 1 i32.sub call $down)))
+              (func (export "f") (result i32)
+                (local $n i32)
+                i32.const 0 memory.grow drop
+                (loop $next
+                  i32.const 0 memory.grow drop
+                  (br_if $next (i32.lt_u (local.tee $n (i32.add (local.get $n) (i32.const 1))) (i32.const 1000))))
+                i32.const 1 memory.grow))
+            """,
+            store: store);
+
+        // Deeper than the stack's first size, so that the handler replaces it.
+        instance.GetMemory("mem").Grown += _ => instance.Call("down", 1000);
+        Assert.Equal(1, instance.Call("f").AsInt32());
+    }
+
+    [Fact]
+    public void RefusedGrowthDoesNotCollectGarbageEachTime()
+    {
+        var store = new WasmStore(new WasmLimits { MaxStoreBytes = 1 << 20 });
+        WasmMemory memory = store.CreateMemory(new WasmMemoryType(1));
+        int before = GC.CollectionCount(GC.MaxGeneration);
+        for (int i = 0; i < 1000; i++)
+        {
+            Assert.Equal(-1, memory.Grow(16));
+        }
+
+        Assert.InRange(GC.CollectionCount(GC.MaxGeneration) - before, 0, 100);
+    }
+
+    [Fact]
+    public void AnExternalReferenceMayHoldAnotherStoresFunction()
+    {
+        WasmFunction other = new WasmStore().CreateFunction(() => { });
+        var store = new WasmStore();
+        WasmFunction identity = store.CreateFunction((object o) => o);
+        Assert.Same(other, identity.Invoke(WasmValue.FromExternal(other))[0].AsExternal());
+        Assert.Throws<ArgumentException>(() => store.CreateTable(
+            new WasmTableType(WasmValueType.FuncRef, 1), WasmValue.FromFunction(other)));
+    }
+
+    [Fact]
     public void ALoopOfCallsAndMemoryAccessAllocatesNothing()
     {
         var store = new WasmStore();
