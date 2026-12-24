@@ -32,6 +32,11 @@ internal sealed partial class RealmBinding
 
     private JsObject MemoryObject(WasmMemory memory)
     {
+        if (memory.Shared is not null)
+        {
+            throw TypeError("A shared WebAssembly.Memory is not supported yet.");
+        }
+
         if (_engine.Memories.TryGetValue(memory, out MemoryBox? existing))
         {
             return existing.Object!;

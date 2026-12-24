@@ -103,13 +103,13 @@ public sealed partial class WasmStore
     // The bytes an access touches, or the trap. The sum of two 32-bit numbers cannot overflow 64 bits.
     private static Span<byte> Access(WasmInstance instance, uint address, int offset, int size)
     {
-        byte[] memory = instance.MemoryBytes;
+        Span<byte> memory = instance.MemoryBytes;
         ulong start = (ulong)address + (uint)offset;
         if (start + (uint)size > (ulong)memory.Length)
         {
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
         }
 
-        return memory.AsSpan((int)start, size);
+        return memory.Slice((int)start, size);
     }
 }

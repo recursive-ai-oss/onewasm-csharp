@@ -69,3 +69,5 @@ wg-3.0/multi-memory/store1.wast:30-52
 wg-3.0/multi-memory/store2.wast:6-65
 wg-3.0/multi-memory/traps0.wast
 wg-3.0/simd/simd_memory-multi.wast
+# The proposal's copy of an older suite calls these numbers malformed; 3.0 has 64-bit memories and reads them.
+threads/memory.wast:83-91

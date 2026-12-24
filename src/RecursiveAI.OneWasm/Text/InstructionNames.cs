@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Numerics;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Vectors;
 
@@ -43,6 +44,9 @@ internal enum Immediate
     TypeElement,
     TypeType,
     Tag,
+
+    /// <summary>Nothing in text, a zero byte in binary.</summary>
+    ZeroByte,
 }
 
 /// <param name="Code">As in <see cref="Opcode"/>.</param>
@@ -58,6 +62,7 @@ internal static class InstructionNames
 {
     private const int Gc = 0xFB0000;
     private const int Misc = 0xFC0000;
+    private const int Atomics = (int)Opcode.Atomic;
 
     public static readonly FrozenDictionary<string, Instruction> ByName = Build();
 
@@ -175,6 +180,30 @@ internal static class InstructionNames
         Run(Misc + 13, "elem.drop", Immediate.Element);
         Run(Misc + 14, "table.copy", Immediate.TableCopy);
         Run(Misc + 15, "table.grow table.size table.fill", Immediate.Table);
+
+        Run(Atomics + AtomicCodes.Notify, "memory.atomic.notify memory.atomic.wait32", Immediate.MemoryArgument, 2);
+        Run(Atomics + AtomicCodes.Wait64, "memory.atomic.wait64", Immediate.MemoryArgument, 3);
+        Run(Atomics + AtomicCodes.Fence, "atomic.fence", Immediate.ZeroByte);
+
+        // The accesses: the kinds in the order of their codes, each in the same seven shapes.
+        string[] kinds = ["load", "store", "add", "sub", "and", "or", "xor", "xchg", "cmpxchg"];
+        (string Type, string Bits)[] shapes =
+            [("i32", ""), ("i64", ""), ("i32", "8"), ("i32", "16"), ("i64", "8"), ("i64", "16"), ("i64", "32")];
+        for (int kind = 0, code = AtomicCodes.FirstAccess; kind < kinds.Length; kind++)
+        {
+            foreach ((string type, string bits) in shapes)
+            {
+                string unsigned = bits.Length == 0 ? "" : "_u";
+                string name = kind switch
+                {
+                    0 => $"{type}.atomic.load{bits}{unsigned}",
+                    1 => $"{type}.atomic.store{bits}",
+                    _ => $"{type}.atomic.rmw{bits}.{kinds[kind]}{unsigned}",
+                };
+                Run(Atomics + code, name, Immediate.MemoryArgument, BitOperations.Log2((uint)AtomicCodes.Width(code)));
+                code++;
+            }
+        }
 
         foreach (VectorInstruction vector in VectorTable.All)
         {

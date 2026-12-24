@@ -33,7 +33,21 @@ internal sealed class ModuleData
     /// <summary>A defined table's initial element, or empty for null. Indexed like <see cref="Tables"/>.</summary>
     public ByteRange[] TableInitializers { get; set; } = [];
 
-    public WasmMemoryType[] Memories { get; set; } = [];
+    public WasmMemoryType[] Memories
+    {
+        get;
+        set
+        {
+            field = value;
+            SharesMemory = Array.Exists(value, m => m.Shared);
+        }
+    } = [];
+
+    /// <summary>
+    /// Whether a memory of the module, defined or imported, is shared. Such a module is only interpreted, and its
+    /// accesses are translated to ones that look up the memory's size.
+    /// </summary>
+    public bool SharesMemory { get; private set; }
 
     public int ImportedMemoryCount { get; set; }
 

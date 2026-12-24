@@ -25,6 +25,8 @@ public sealed partial class WasmStore
     {
         Limits = limits ?? WasmLimits.Default;
         _account = new Account(Limits.MaxStoreBytes);
+        _reservations = new Account(
+            Math.Min(Limits.MaxSharedMemoryReserve ?? long.MaxValue, WasmSharedMemory.MaxProcessReserve / 2));
         _stackCharge = new Charge(_account);
         _typeCharge = new Charge(_account);
         _heap = new ObjectHeap(_account, Limits.MaxStoreBytes);
@@ -63,7 +65,8 @@ public sealed partial class WasmStore
 
     /// <summary>
     /// Called while code runs, at a call, loop turn or long search for an exception's handler, each time another
-    /// <see cref="CheckpointInterval"/> of work is done; default null. For a watchdog that stops code: an exception it
+    /// <see cref="CheckpointInterval"/> of work is done, and every few milliseconds while a thread is blocked in a
+    /// wait; default null. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
     /// or change anything in it.
     /// </summary>
@@ -94,6 +97,12 @@ public sealed partial class WasmStore
         _attention = true;
         _requests.Stopped = true;
     }
+
+    /// <summary>
+    /// Whether <c>memory.atomic.wait32</c> and <c>wait64</c> may block the thread that runs the store; if not they
+    /// trap, as on a thread that must stay responsive. Default true.
+    /// </summary>
+    public bool CanWait { get; set; } = true;
 
     /// <summary>Makes a tag, to give to modules that import one or to throw from host functions.</summary>
     /// <param name="type">What its exceptions carry.</param>
@@ -152,15 +161,24 @@ public sealed partial class WasmStore
         return Link(module, imports);
     }
 
-    /// <summary>Makes a memory of zeroed pages.</summary>
+    /// <summary>
+    /// Makes a memory of zeroed pages. A shared type must declare a maximum; its bytes are a new
+    /// <see cref="WasmSharedMemory"/>.
+    /// </summary>
     /// <exception cref="ArgumentException">The type is invalid.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmMemory CreateMemory(WasmMemoryType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        if (type.Minimum > 65536 || type.Maximum > 65536 || type.Maximum < type.Minimum)
+        if (type.Minimum > 65536 || type.Maximum > 65536 || type.Maximum < type.Minimum
+            || (type.Shared && type.Maximum is null))
         {
             throw new ArgumentException("Not a memory type.", nameof(type));
+        }
+
+        if (type.Shared)
+        {
+            return new WasmMemory(this, WasmSharedMemory.Create(type, _account, _reservations));
         }
 
         long bytes = (long)type.Minimum * WasmMemory.PageSize;
@@ -179,6 +197,17 @@ public sealed partial class WasmStore
             charge.TryResize(0);
             throw new WasmLimitException(WasmLimitKind.Memory, "A memory could not be allocated.");
         }
+    }
+
+    /// <summary>
+    /// This store's view of a shared memory made by another, to import into its modules. It costs this store
+    /// nothing until it grows the memory.
+    /// </summary>
+    /// <param name="shared">The memory to share.</param>
+    public WasmMemory ImportMemory(WasmSharedMemory shared)
+    {
+        ArgumentNullException.ThrowIfNull(shared);
+        return new WasmMemory(this, shared);
     }
 
     /// <summary>Makes a table with every element set to <paramref name="initial"/>.</summary>
