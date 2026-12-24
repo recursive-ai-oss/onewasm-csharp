@@ -49,10 +49,6 @@ public sealed partial class WasmStore
         int index = instruction.B;
         switch (instruction.Op)
         {
-            case Op.Atomic:
-                Atomic(instance, in instruction, fp);
-                break;
-
             case Op.Vector:
                 Vector(instance, in instruction, fp);
                 break;

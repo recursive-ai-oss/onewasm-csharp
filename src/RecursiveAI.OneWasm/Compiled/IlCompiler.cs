@@ -1,0 +1,1044 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Reflection.Emit;
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
+using RecursiveAI.OneWasm.Validation;
+
+namespace RecursiveAI.OneWasm.Runtime.Compiled;
+
+/// <summary>
+/// Turns what the decoder reports into the IL of one <see cref="DynamicMethod"/>. Every WebAssembly local is an
+/// IL local, and so is every operand slot, one for each type it has held: the IL stack is empty between
+/// instructions, and the JIT allocates registers across them. The frame's slots are used only to take the
+/// arguments, to call, and to return.
+/// </summary>
+[RequiresDynamicCode("Emits IL.")]
+internal sealed class IlCompiler
+{
+    // Past these a function stays interpreted: the .NET compiler's time grows faster than the function, and
+    // a frame with thousands of locals would use much of the host stack.
+    private const int MaxBodyBytes = 32 * 1024;
+    private const int MaxFrameSlots = 512;
+
+    private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+
+    private static readonly Dictionary<Opcode, (MethodInfo Method, WasmValueType[] Parameters, WasmValueType Result)> Calls = MakeCalls();
+
+    private readonly ModuleData _module;
+    private readonly DynamicMethod _method;
+    private readonly ILGenerator _il;
+    private readonly int _loop;
+    private readonly int _maxIl;
+    private readonly bool _hasMemory;
+
+    // The type each operand slot holds, as of the instruction being translated.
+    private readonly WasmValueType[] _types;
+    private readonly Dictionary<(int Slot, WasmValueType Type), LocalBuilder> _operands = [];
+    private readonly LocalBuilder _stack;
+    private readonly LocalBuilder _references;
+    private readonly LocalBuilder? _memory;
+
+    private LocalBuilder[] _locals = [];
+    private WasmValueType[] _localTypes = [];
+    private int[] _localSlots = [];
+    private int _operandBase;
+    private Block[] _blocks = new Block[8];
+    private int _loops;
+    private Label _enterLoop;
+    private Label[] _table = [];
+    private Label _tableDefault;
+
+    private IlCompiler(ModuleData module, int frameSlots, int loop, int maxIl)
+    {
+        _module = module;
+        _loop = loop;
+        _maxIl = maxIl;
+        _hasMemory = module.Memories.Length != 0;
+        _types = new WasmValueType[frameSlots + 1];
+        _method = new DynamicMethod(
+            "wasm", typeof(void), [typeof(WasmStore), typeof(WasmInstance), typeof(int)], typeof(WasmStore), skipVisibility: false);
+        _il = _method.GetILGenerator();
+
+        // A call without a store does nothing: it makes the .NET compiler finish before anything waits on it.
+        Label run = _il.DefineLabel();
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Brtrue, run);
+        _il.Emit(OpCodes.Ret);
+        _il.MarkLabel(run);
+        _stack = _il.DeclareLocal(typeof(ulong[]));
+        _references = _il.DeclareLocal(typeof(object[]));
+        _memory = _hasMemory ? _il.DeclareLocal(typeof(byte[])) : null;
+    }
+
+    /// <summary>
+    /// Compiles a function, to be entered at its start (<paramref name="loop"/> -1) or at the header of that loop.
+    /// Null when the function stays interpreted: it is too large, or it uses an instruction or a type of value
+    /// that this compiler does not support yet.
+    /// </summary>
+    public static CompiledBody? Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
+    {
+        // Compiled accesses check against the array's length, which is not the size of a shared memory.
+        if (module.SharesMemory)
+        {
+            return null;
+        }
+
+        int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
+        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots)
+        {
+            return null;
+        }
+
+        var compiler = new IlCompiler(module, code.FrameSlots, loop, CompiledBody.MaxIl(length, code.FrameSlots));
+        var sink = new Sink(compiler);
+        try
+        {
+            BodyDecoder.Decode(module, functionIndex, ref sink);
+        }
+        catch (LeftInterpretedException)
+        {
+            return null;
+        }
+
+        ILGenerator il = compiler._il;
+        il.Emit(OpCodes.Ret);
+        if (il.ILOffset > compiler._maxIl)
+        {
+            return null;
+        }
+
+        var method = compiler._method.CreateDelegate<CompiledMethod>();
+        method(null!, null!, 0);
+        return new CompiledBody(method, CompiledBody.Cost(il.ILOffset), 192 + (code.FrameSlots * 24));
+    }
+
+    private void CheckSize()
+    {
+        if (_il.ILOffset > _maxIl)
+        {
+            throw new LeftInterpretedException();
+        }
+    }
+
+    private static Dictionary<Opcode, (MethodInfo, WasmValueType[], WasmValueType)> MakeCalls()
+    {
+        var calls = new Dictionary<Opcode, (MethodInfo, WasmValueType[], WasmValueType)>();
+        foreach (MethodInfo method in typeof(Operations).GetMethods(BindingFlags.Static | BindingFlags.Public))
+        {
+            if (Enum.TryParse(method.Name, out Opcode opcode))
+            {
+                ParameterInfo[] parameters = method.GetParameters();
+                // Loads and stores take the memory and the offset besides their operands.
+                bool memory = parameters[0].ParameterType == typeof(byte[]);
+                WasmValueType[] operands = memory
+                    ? [WasmValueType.I32, .. parameters.Skip(3).Select(p => TypeOf(p.ParameterType))]
+                    : [.. parameters.Select(p => TypeOf(p.ParameterType))];
+                calls.Add(opcode, (method, operands, method.ReturnType == typeof(void) ? default : TypeOf(method.ReturnType)));
+            }
+        }
+
+        return calls;
+    }
+
+    private static WasmValueType TypeOf(Type type) =>
+        type == typeof(int) ? WasmValueType.I32
+        : type == typeof(long) ? WasmValueType.I64
+        : type == typeof(float) ? WasmValueType.F32
+        : WasmValueType.F64;
+
+    private static Type ClrType(WasmValueType type) =>
+        type == WasmValueType.I32 ? typeof(int)
+        : type == WasmValueType.I64 ? typeof(long)
+        : type == WasmValueType.F32 ? typeof(float)
+        : type == WasmValueType.F64 ? typeof(double)
+        : type.IsReference ? typeof(object)
+        : throw new LeftInterpretedException();
+
+    // What has a compiled form so far. Everything a function holds or passes on is checked before any IL for it
+    // is emitted, so that a type or instruction added to the engine stays interpreted until it is added here.
+    private static bool Supports(WasmValueType type) =>
+        type == WasmValueType.I32 || type == WasmValueType.I64 || type == WasmValueType.F32
+        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef;
+
+    private static void Require(ReadOnlySpan<WasmValueType> types)
+    {
+        foreach (WasmValueType type in types)
+        {
+            if (!Supports(type))
+            {
+                throw new LeftInterpretedException();
+            }
+        }
+    }
+
+    private static MethodInfo Method(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.NonPublicMethods)]
+        Type type,
+        string name) => type.GetMethod(name, Members | BindingFlags.Static) ?? throw new MissingMethodException(type.Name, name);
+
+    private static MethodInfo Helper(string name) => Method(typeof(Operations), name);
+
+    private void CallStore(string name) => _il.Emit(OpCodes.Call, Method(typeof(WasmStore), name));
+
+    private LocalBuilder Operand(int slot, WasmValueType type)
+    {
+        if (!_operands.TryGetValue((slot, type), out LocalBuilder? local))
+        {
+            _operands.Add((slot, type), local = _il.DeclareLocal(ClrType(type)));
+        }
+
+        return local;
+    }
+
+    private void Load(int slot, WasmValueType type) => _il.Emit(OpCodes.Ldloc, Operand(slot, type));
+
+    // Pops the IL stack into an operand slot.
+    private void Push(int slot, WasmValueType type)
+    {
+        _types[slot] = type;
+        _il.Emit(OpCodes.Stloc, Operand(slot, type));
+    }
+
+    private void Int(int value) => _il.Emit(OpCodes.Ldc_I4, value);
+
+    // The address of a frame slot's element in one of the store's arrays: array, then index.
+    private void SlotAddress(LocalBuilder array, int slot)
+    {
+        _il.Emit(OpCodes.Ldloc, array);
+        _il.Emit(OpCodes.Ldarg_2);
+        Int(slot);
+        _il.Emit(OpCodes.Add);
+    }
+
+    private void ReadSlot(int slot, WasmValueType type)
+    {
+        if (type.IsReference)
+        {
+            SlotAddress(_references, slot);
+            _il.Emit(OpCodes.Ldelem_Ref);
+            return;
+        }
+
+        SlotAddress(_stack, slot);
+        _il.Emit(OpCodes.Ldelem_I8);
+        if (type == WasmValueType.I32)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+        }
+        else if (type == WasmValueType.F32)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+        }
+        else if (type == WasmValueType.F64)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+        }
+    }
+
+    private void WriteSlot(int slot, WasmValueType type, LocalBuilder value)
+    {
+        if (type.IsReference)
+        {
+            SlotAddress(_references, slot);
+            _il.Emit(OpCodes.Ldloc, value);
+            _il.Emit(OpCodes.Stelem_Ref);
+            return;
+        }
+
+        SlotAddress(_stack, slot);
+        _il.Emit(OpCodes.Ldloc, value);
+        if (type == WasmValueType.F32)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            _il.Emit(OpCodes.Conv_U8);
+        }
+        else if (type == WasmValueType.F64)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+        }
+        else if (type == WasmValueType.I32)
+        {
+            _il.Emit(OpCodes.Conv_U8);
+        }
+
+        _il.Emit(OpCodes.Stelem_I8);
+    }
+
+    // The store's arrays and the memory may all be new ones after anything that can grow them or run host code.
+    private void Reload()
+    {
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldfld, typeof(WasmStore).GetField("_stack", Members)!);
+        _il.Emit(OpCodes.Stloc, _stack);
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldfld, typeof(WasmStore).GetField("_references", Members)!);
+        _il.Emit(OpCodes.Stloc, _references);
+        ReloadMemory();
+    }
+
+    private void ReloadMemory()
+    {
+        if (_memory is not null)
+        {
+            _il.Emit(OpCodes.Ldarg_1);
+            _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.UnsharedBytes), Members)!.GetMethod!);
+            _il.Emit(OpCodes.Stloc, _memory);
+        }
+    }
+
+    // One unit of work.
+    private void Count()
+    {
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldc_I8, 1L);
+        CallStore("Count");
+    }
+
+    private void Begin(in BodyInfo body)
+    {
+        Require(body.Locals);
+        Require(body.Type.Results.AsSpan());
+        _operandBase = body.OperandBase;
+        _locals = new LocalBuilder[body.Locals.Length];
+        _localTypes = body.Locals.ToArray();
+        _localSlots = body.LocalSlots.ToArray();
+        for (int i = 0; i < _locals.Length; i++)
+        {
+            _locals[i] = _il.DeclareLocal(ClrType(_localTypes[i]));
+        }
+
+        _blocks[0] = default;
+        Reload();
+
+        // At the start only the parameters have values; at a loop header every local does.
+        int count = _loop < 0 ? body.Type.Parameters.Length : _locals.Length;
+        for (int i = 0; i < count; i++)
+        {
+            ReadSlot(_localSlots[i], _localTypes[i]);
+            _il.Emit(OpCodes.Stloc, _locals[i]);
+        }
+
+        if (_loop >= 0)
+        {
+            _enterLoop = _il.DefineLabel();
+            _il.Emit(OpCodes.Br, _enterLoop);
+        }
+    }
+
+    private void SetBlock(int depth, Block block)
+    {
+        if (depth >= _blocks.Length)
+        {
+            Array.Resize(ref _blocks, Math.Max(depth + 1, _blocks.Length * 2));
+        }
+
+        _blocks[depth] = block;
+    }
+
+    private void SetTypes(int slot, ReadOnlySpan<WasmValueType> types)
+    {
+        foreach (WasmValueType type in types)
+        {
+            _types[slot++] = type;
+        }
+    }
+
+    private void BeginBlock(in BlockInfo info)
+    {
+        Require(info.Parameters);
+        Require(info.Results);
+        SetBlock(info.Depth, new Block { Label = _il.DefineLabel() });
+    }
+
+    private void BeginLoop(in BlockInfo info)
+    {
+        Require(info.Parameters);
+        Require(info.Results);
+        var block = new Block { Label = _il.DefineLabel() };
+        SetBlock(info.Depth, block);
+        if (_loops++ == _loop)
+        {
+            // The operands live here, below the loop's parameters and in them, are read from the frame by the
+            // entry out of line.
+            _il.Emit(OpCodes.Br, block.Label);
+            _il.MarkLabel(_enterLoop);
+            int end = info.BaseSlot + FrameLayout.Width(info.Parameters);
+            for (int slot = _operandBase; slot < end; slot++)
+            {
+                ReadSlot(slot, _types[slot]);
+                _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
+            }
+        }
+
+        _il.MarkLabel(block.Label);
+    }
+
+    private void BeginIf(in BlockInfo info)
+    {
+        Require(info.Parameters);
+        Require(info.Results);
+        var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel() };
+        SetBlock(info.Depth, block);
+        Load(info.ConditionSlot, WasmValueType.I32);
+        _il.Emit(OpCodes.Brfalse, block.Else);
+    }
+
+    private void BeginElse(in BlockInfo info)
+    {
+        ref Block block = ref _blocks[info.Depth];
+        if (info.FallsThrough)
+        {
+            _il.Emit(OpCodes.Br, block.Label);
+        }
+
+        _il.MarkLabel(block.Else);
+        block.HasElse = true;
+        SetTypes(info.BaseSlot, info.Parameters);
+    }
+
+    private void EndBlock(in BlockInfo info)
+    {
+        if (info.Depth == 0)
+        {
+            if (info.FallsThrough)
+            {
+                Return(info.BaseSlot, info.Results);
+            }
+
+            return;
+        }
+
+        Block block = _blocks[info.Depth];
+        if (info.Kind == LabelKind.If && !block.HasElse)
+        {
+            _il.MarkLabel(block.Else);
+        }
+
+        if (info.Kind != LabelKind.Loop)
+        {
+            _il.MarkLabel(block.Label);
+        }
+
+        SetTypes(info.BaseSlot, info.Results);
+    }
+
+    private void Return(int source, ReadOnlySpan<WasmValueType> types)
+    {
+        int target = 0;
+        foreach (WasmValueType type in types)
+        {
+            WriteSlot(target, type, Operand(source, type));
+            source++;
+            target++;
+        }
+
+        _il.Emit(OpCodes.Ret);
+    }
+
+    private static bool Moves(in BranchInfo branch) => branch.SourceSlot != branch.TargetSlot && branch.Values.Length != 0;
+
+    private void Branch(in BranchInfo branch)
+    {
+        // A br_table has a branch for each target, and each may move hundreds of values.
+        CheckSize();
+
+        if (branch.Depth == 0)
+        {
+            Return(branch.SourceSlot, branch.Values);
+            return;
+        }
+
+        if (Moves(branch))
+        {
+            // Upwards in order is safe: a value never moves to a higher slot.
+            for (int i = 0; i < branch.Values.Length; i++)
+            {
+                WasmValueType type = branch.Values[i];
+                Load(branch.SourceSlot + i, type);
+                _il.Emit(OpCodes.Stloc, Operand(branch.TargetSlot + i, type));
+            }
+        }
+
+        if (branch.TargetKind == LabelKind.Loop)
+        {
+            Count();
+        }
+
+        _il.Emit(OpCodes.Br, _blocks[branch.Depth].Label);
+    }
+
+    private void BranchIf(int conditionSlot, in BranchInfo branch)
+    {
+        Load(conditionSlot, WasmValueType.I32);
+        if (branch.Depth != 0 && branch.TargetKind != LabelKind.Loop && !Moves(branch))
+        {
+            _il.Emit(OpCodes.Brtrue, _blocks[branch.Depth].Label);
+            return;
+        }
+
+        Label skip = _il.DefineLabel();
+        _il.Emit(OpCodes.Brfalse, skip);
+        Branch(branch);
+        _il.MarkLabel(skip);
+    }
+
+    private void BranchTable(int selectorSlot, int targetCount)
+    {
+        _table = new Label[targetCount];
+        for (int i = 0; i < targetCount; i++)
+        {
+            _table[i] = _il.DefineLabel();
+        }
+
+        _tableDefault = _il.DefineLabel();
+        Load(selectorSlot, WasmValueType.I32);
+        _il.Emit(OpCodes.Switch, _table);
+        _il.Emit(OpCodes.Br, _tableDefault);
+    }
+
+    private void BranchTableTarget(int index, in BranchInfo branch)
+    {
+        _il.MarkLabel(index < _table.Length ? _table[index] : _tableDefault);
+        Branch(branch);
+    }
+
+    private void Constant(int slot, WasmValueType type, ulong bits)
+    {
+        if (type == WasmValueType.I32)
+        {
+            Int((int)bits);
+        }
+        else if (type == WasmValueType.I64)
+        {
+            _il.Emit(OpCodes.Ldc_I8, (long)bits);
+        }
+        else if (type == WasmValueType.F32)
+        {
+            float value = BitConverter.UInt32BitsToSingle((uint)bits);
+            if (float.IsNaN(value))
+            {
+                Int((int)bits);
+                _il.Emit(OpCodes.Call, Helper(nameof(Operations.SingleFromBits)));
+            }
+            else
+            {
+                _il.Emit(OpCodes.Ldc_R4, value);
+            }
+        }
+        else
+        {
+            double value = BitConverter.UInt64BitsToDouble(bits);
+            if (double.IsNaN(value))
+            {
+                _il.Emit(OpCodes.Ldc_I8, (long)bits);
+                _il.Emit(OpCodes.Call, Helper(nameof(Operations.DoubleFromBits)));
+            }
+            else
+            {
+                _il.Emit(OpCodes.Ldc_R8, value);
+            }
+        }
+
+        Push(slot, type);
+    }
+
+    private void Call(WasmFunctionType type, int argumentSlot, in InstructionInfo instruction)
+    {
+        Require(type.Parameters.AsSpan());
+        Require(type.Results.AsSpan());
+        bool indirect = instruction.Opcode == Opcode.CallIndirect;
+        for (int i = 0; i < type.Parameters.Length; i++)
+        {
+            WriteSlot(argumentSlot + i, type.Parameters[i], Operand(argumentSlot + i, type.Parameters[i]));
+        }
+
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldarg_1);
+        if (indirect)
+        {
+            Int(instruction.Index2);
+            Load(instruction.Top - 1, WasmValueType.I32);
+        }
+
+        Int(instruction.Index);
+        _il.Emit(OpCodes.Ldarg_2);
+        Int(argumentSlot);
+        _il.Emit(OpCodes.Add);
+        CallStore(indirect ? "CallTable" : "CallDirect");
+        Reload();
+        for (int i = 0; i < type.Results.Length; i++)
+        {
+            ReadSlot(argumentSlot + i, type.Results[i]);
+            Push(argumentSlot + i, type.Results[i]);
+        }
+    }
+
+    // Table and bulk memory instructions run the interpreter's own code on the frame's slots, where their
+    // operands are written first.
+    private void Bulk(Op op, int slot, ReadOnlySpan<WasmValueType> operands, WasmValueType result, int index, int index2)
+    {
+        for (int i = 0; i < operands.Length; i++)
+        {
+            WriteSlot(slot + i, operands[i], Operand(slot + i, operands[i]));
+        }
+
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldarg_1);
+        Int((int)op);
+        Int(slot);
+        Int(index);
+        Int(index2);
+        _il.Emit(OpCodes.Ldarg_2);
+        CallStore("BulkCompiled");
+        if (result != default)
+        {
+            ReadSlot(slot, result);
+            Push(slot, result);
+        }
+    }
+
+    private static readonly FieldInfo Low = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Low), Members)!;
+    private static readonly FieldInfo Reference = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Reference), Members)!;
+
+    private void Global(int index)
+    {
+        _il.Emit(OpCodes.Ldarg_1);
+        _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Globals), Members)!);
+        Int(index);
+        _il.Emit(OpCodes.Ldelem_Ref);
+    }
+
+    private void GlobalGet(int slot, WasmValueType type, int index)
+    {
+        Global(index);
+        _il.Emit(OpCodes.Ldfld, type.IsReference ? Reference : Low);
+        if (type == WasmValueType.I32)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+        }
+        else if (type == WasmValueType.F32)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+        }
+        else if (type == WasmValueType.F64)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+        }
+
+        Push(slot, type);
+    }
+
+    private void GlobalSet(int slot, WasmValueType type, int index)
+    {
+        Global(index);
+        Load(slot, type);
+        if (type == WasmValueType.F32)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            _il.Emit(OpCodes.Conv_U8);
+        }
+        else if (type == WasmValueType.F64)
+        {
+            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+        }
+        else if (type == WasmValueType.I32)
+        {
+            _il.Emit(OpCodes.Conv_U8);
+        }
+
+        _il.Emit(OpCodes.Stfld, type.IsReference ? Reference : Low);
+    }
+
+    // Integer instructions that are one or a few IL instructions; false for any other opcode.
+    private bool Simple(Opcode opcode, int top)
+    {
+        WasmValueType operand = opcode is (>= Opcode.I64Eqz and <= Opcode.I64GeU) or (>= Opcode.I64Add and <= Opcode.I64ShrU)
+            or Opcode.I32WrapI64
+            ? WasmValueType.I64
+            : opcode is >= Opcode.F32Eq and <= Opcode.F32Ge ? WasmValueType.F32
+            : opcode is >= Opcode.F64Eq and <= Opcode.F64Ge ? WasmValueType.F64
+            : WasmValueType.I32;
+        WasmValueType result = WasmValueType.I32;
+        switch (opcode)
+        {
+            case Opcode.I32Eqz:
+                Load(top - 1, operand);
+                Int(0);
+                _il.Emit(OpCodes.Ceq);
+                Push(top - 1, result);
+                return true;
+            case Opcode.I64Eqz:
+                Load(top - 1, operand);
+                _il.Emit(OpCodes.Ldc_I8, 0L);
+                _il.Emit(OpCodes.Ceq);
+                Push(top - 1, result);
+                return true;
+            case Opcode.I32WrapI64:
+                Load(top - 1, operand);
+                _il.Emit(OpCodes.Conv_I4);
+                Push(top - 1, result);
+                return true;
+            case Opcode.I64ExtendI32S:
+            case Opcode.I64ExtendI32U:
+                Load(top - 1, operand);
+                _il.Emit(opcode == Opcode.I64ExtendI32S ? OpCodes.Conv_I8 : OpCodes.Conv_U8);
+                Push(top - 1, WasmValueType.I64);
+                return true;
+        }
+
+        (OpCode Il, bool Negate) comparison = opcode switch
+        {
+            Opcode.I32Eq or Opcode.I64Eq or Opcode.F32Eq or Opcode.F64Eq => (OpCodes.Ceq, false),
+            Opcode.I32Ne or Opcode.I64Ne or Opcode.F32Ne or Opcode.F64Ne => (OpCodes.Ceq, true),
+            Opcode.I32LtS or Opcode.I64LtS or Opcode.F32Lt or Opcode.F64Lt => (OpCodes.Clt, false),
+            Opcode.I32LtU or Opcode.I64LtU => (OpCodes.Clt_Un, false),
+            Opcode.I32GtS or Opcode.I64GtS or Opcode.F32Gt or Opcode.F64Gt => (OpCodes.Cgt, false),
+            Opcode.I32GtU or Opcode.I64GtU => (OpCodes.Cgt_Un, false),
+            Opcode.I32LeS or Opcode.I64LeS => (OpCodes.Cgt, true),
+            Opcode.I32GeS or Opcode.I64GeS => (OpCodes.Clt, true),
+
+            // The "unordered" forms make the negation false for a NaN, as the float comparisons require.
+            Opcode.I32LeU or Opcode.I64LeU or Opcode.F32Le or Opcode.F64Le => (OpCodes.Cgt_Un, true),
+            Opcode.I32GeU or Opcode.I64GeU or Opcode.F32Ge or Opcode.F64Ge => (OpCodes.Clt_Un, true),
+            _ => default,
+        };
+        if (comparison.Il != default)
+        {
+            Load(top - 2, operand);
+            Load(top - 1, operand);
+            _il.Emit(comparison.Il);
+            if (comparison.Negate)
+            {
+                Int(0);
+                _il.Emit(OpCodes.Ceq);
+            }
+
+            Push(top - 2, result);
+            return true;
+        }
+
+        OpCode arithmetic = opcode switch
+        {
+            Opcode.I32Add or Opcode.I64Add => OpCodes.Add,
+            Opcode.I32Sub or Opcode.I64Sub => OpCodes.Sub,
+            Opcode.I32Mul or Opcode.I64Mul => OpCodes.Mul,
+            Opcode.I32And or Opcode.I64And => OpCodes.And,
+            Opcode.I32Or or Opcode.I64Or => OpCodes.Or,
+            Opcode.I32Xor or Opcode.I64Xor => OpCodes.Xor,
+            Opcode.I32Shl or Opcode.I64Shl => OpCodes.Shl,
+            Opcode.I32ShrS or Opcode.I64ShrS => OpCodes.Shr,
+            _ => default,
+        };
+        if (opcode is Opcode.I32ShrU or Opcode.I64ShrU)
+        {
+            ShiftRightUnsigned(opcode == Opcode.I64ShrU, top);
+            return true;
+        }
+
+        if (arithmetic == default)
+        {
+            return false;
+        }
+
+        Load(top - 2, operand);
+        Load(top - 1, operand);
+
+        if (arithmetic == OpCodes.Shl || arithmetic == OpCodes.Shr)
+        {
+            MaskCount(operand == WasmValueType.I64);
+        }
+
+        _il.Emit(arithmetic);
+        Push(top - 2, operand);
+        return true;
+    }
+
+    // IL leaves a shift by the width or more undefined; WebAssembly takes the count modulo the width.
+    private void MaskCount(bool wide)
+    {
+        if (wide)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+        }
+
+        Int(wide ? 63 : 31);
+        _il.Emit(OpCodes.And);
+    }
+
+    // The .NET compiler reads (x << n) | (x >>> (width - n)), or the same with ^, as a rotation, and .NET 10 on
+    // x64 then tests the result for zero with flags that a rotation does not set, so a branch on it goes the
+    // wrong way. No unsigned shift of the operand's own width is emitted, which leaves it nothing to read so:
+    // an i32 is shifted as 64 bits, and an i64 is shifted with its sign and then masked.
+    private void ShiftRightUnsigned(bool wide, int top)
+    {
+        WasmValueType type = wide ? WasmValueType.I64 : WasmValueType.I32;
+        Load(top - 2, type);
+        if (!wide)
+        {
+            _il.Emit(OpCodes.Conv_U8);
+        }
+
+        Load(top - 1, type);
+        MaskCount(wide);
+        if (wide)
+        {
+            _il.Emit(OpCodes.Shr);
+            _il.Emit(OpCodes.Ldc_I8, -1L);
+            Load(top - 1, type);
+            MaskCount(wide);
+            _il.Emit(OpCodes.Shr_Un);
+            _il.Emit(OpCodes.And);
+        }
+        else
+        {
+            _il.Emit(OpCodes.Shr_Un);
+            _il.Emit(OpCodes.Conv_I4);
+        }
+
+        Push(top - 2, type);
+    }
+
+    private void Instruction(in InstructionInfo instruction)
+    {
+        CheckSize();
+
+        Opcode opcode = instruction.Opcode;
+        int top = instruction.Top;
+        int index = instruction.Index;
+        WasmValueType type = instruction.ValueType;
+        WasmValueType i32 = WasmValueType.I32;
+        // ref.func gives the function's own type, which compiled code holds as a funcref: whatever would need the
+        // exact type does not have a compiled form, and finds that out by itself.
+        if (type != default && opcode != Opcode.RefFunc && !Supports(type))
+        {
+            throw new LeftInterpretedException();
+        }
+
+        switch (opcode)
+        {
+            case Opcode.Nop:
+            case Opcode.Drop:
+                break;
+            case Opcode.Unreachable:
+                Int((int)WasmTrapKind.Unreachable);
+                _il.Emit(OpCodes.Call, Method(typeof(Traps), nameof(Traps.Throw)));
+                _il.Emit(OpCodes.Ret);
+                break;
+
+            case Opcode.Call:
+                Call(_module.Types[_module.FunctionTypes[index]].Function!, (int)instruction.Value, instruction);
+                break;
+            case Opcode.CallIndirect:
+                Call(_module.Types[index].Function!, (int)instruction.Value, instruction);
+                break;
+
+            case Opcode.Select:
+            case Opcode.SelectTyped:
+            {
+                Label keep = _il.DefineLabel();
+                Load(top - 1, i32);
+                _il.Emit(OpCodes.Brtrue, keep);
+                Load(top - 2, type);
+                _il.Emit(OpCodes.Stloc, Operand(top - 3, type));
+                _il.MarkLabel(keep);
+                _types[top - 3] = type;
+                break;
+            }
+
+            case Opcode.LocalGet:
+                _il.Emit(OpCodes.Ldloc, _locals[index]);
+                Push(top, type);
+                break;
+            case Opcode.LocalSet:
+            case Opcode.LocalTee:
+                Load(top - 1, type);
+                _il.Emit(OpCodes.Stloc, _locals[index]);
+                break;
+            case Opcode.GlobalGet:
+                GlobalGet(top, type, index);
+                break;
+            case Opcode.GlobalSet:
+                GlobalSet(top - 1, type, index);
+                break;
+
+            case Opcode.I32Const:
+                Constant(top, i32, instruction.Value);
+                break;
+            case Opcode.I64Const:
+                Constant(top, WasmValueType.I64, instruction.Value);
+                break;
+            case Opcode.F32Const:
+                Constant(top, WasmValueType.F32, instruction.Value);
+                break;
+            case Opcode.F64Const:
+                Constant(top, WasmValueType.F64, instruction.Value);
+                break;
+
+            case Opcode.MemorySize:
+                _il.Emit(OpCodes.Ldloc, _memory!);
+                _il.Emit(OpCodes.Ldlen);
+                _il.Emit(OpCodes.Conv_I4);
+                Int(WasmMemory.PageSize);
+                _il.Emit(OpCodes.Div_Un);
+                Push(top, i32);
+                break;
+            case Opcode.MemoryGrow:
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Ldarg_1);
+                Load(top - 1, i32);
+                CallStore("GrowMemory");
+                Push(top - 1, i32);
+                Reload();
+                break;
+
+            case Opcode.RefNull:
+                _il.Emit(OpCodes.Ldnull);
+                Push(top, type);
+                break;
+            case Opcode.RefIsNull:
+                Load(top - 1, type);
+                _il.Emit(OpCodes.Ldnull);
+                _il.Emit(OpCodes.Ceq);
+                Push(top - 1, i32);
+                break;
+            case Opcode.RefFunc:
+                _il.Emit(OpCodes.Ldarg_1);
+                _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Functions), Members)!);
+                Int(index);
+                _il.Emit(OpCodes.Ldelem_Ref);
+                Push(top, WasmValueType.FuncRef);
+                break;
+
+            case Opcode.TableGet:
+                Bulk(Op.TableGet, top - 1, [i32], type, index, 0);
+                break;
+            case Opcode.TableSet:
+                Bulk(Op.TableSet, top - 2, [i32, type], default, index, 0);
+                break;
+            case Opcode.TableSize:
+                Bulk(Op.TableSize, top, [], i32, index, 0);
+                break;
+            case Opcode.TableGrow:
+                Bulk(Op.TableGrow, top - 2, [type, i32], i32, index, 0);
+                break;
+            case Opcode.TableFill:
+                Bulk(Op.TableFill, top - 3, [i32, type, i32], default, index, 0);
+                break;
+            case Opcode.TableCopy:
+                Bulk(Op.TableCopy, top - 3, [i32, i32, i32], default, index, instruction.Index2);
+                break;
+            case Opcode.TableInit:
+                Bulk(Op.TableInit, top - 3, [i32, i32, i32], default, index, instruction.Index2);
+                break;
+            case Opcode.ElemDrop:
+                Bulk(Op.ElemDrop, top, [], default, index, 0);
+                break;
+            case Opcode.MemoryInit:
+                Bulk(Op.MemoryInit, top - 3, [i32, i32, i32], default, index, 0);
+                break;
+            case Opcode.DataDrop:
+                Bulk(Op.DataDrop, top, [], default, index, 0);
+                break;
+            case Opcode.MemoryCopy:
+                Bulk(Op.MemoryCopy, top - 3, [i32, i32, i32], default, 0, 0);
+                break;
+            case Opcode.MemoryFill:
+                Bulk(Op.MemoryFill, top - 3, [i32, i32, i32], default, 0, 0);
+                break;
+
+            default:
+                if (!Simple(opcode, top))
+                {
+                    if (!Calls.ContainsKey(opcode))
+                    {
+                        throw new LeftInterpretedException();
+                    }
+
+                    Called(opcode, top, instruction.Value);
+                }
+
+                break;
+        }
+    }
+
+    // Loads, stores and every other instruction with a method in Operations.
+    private void Called(Opcode opcode, int top, ulong offset)
+    {
+        (MethodInfo method, WasmValueType[] operands, WasmValueType result) = Calls[opcode];
+        bool memory = opcode is >= Opcode.I32Load and <= Opcode.I64Store32;
+        int first = top - operands.Length;
+        if (memory)
+        {
+            _il.Emit(OpCodes.Ldloc, _memory!);
+        }
+
+        for (int i = 0; i < operands.Length; i++)
+        {
+            Load(first + i, operands[i]);
+            if (memory && i == 0)
+            {
+                Int((int)(uint)offset);
+            }
+        }
+
+        _il.Emit(OpCodes.Call, method);
+        if (result != default)
+        {
+            Push(first, result);
+        }
+    }
+
+    private sealed class LeftInterpretedException : Exception;
+
+    private struct Block
+    {
+        /// <summary>A loop's header; any other block's end.</summary>
+        public Label Label;
+        public Label Else;
+        public bool HasElse;
+    }
+
+    private readonly struct Sink(IlCompiler compiler) : IBodySink
+    {
+        public void BeginBody(in BodyInfo body) => compiler.Begin(body);
+
+        public void Instruction(in InstructionInfo instruction) => compiler.Instruction(instruction);
+
+        public void Block(in BlockInfo block) => compiler.BeginBlock(block);
+
+        public void Loop(in BlockInfo block) => compiler.BeginLoop(block);
+
+        public void If(in BlockInfo block) => compiler.BeginIf(block);
+
+        public void Else(in BlockInfo block) => compiler.BeginElse(block);
+
+        public void End(in BlockInfo block) => compiler.EndBlock(block);
+
+        public void Branch(in BranchInfo branch) => compiler.Branch(branch);
+
+        public void BranchIf(int conditionSlot, in BranchInfo branch) => compiler.BranchIf(conditionSlot, branch);
+
+        public void BranchTable(int selectorSlot, int targetCount) => compiler.BranchTable(selectorSlot, targetCount);
+
+        public void BranchTableTarget(int index, in BranchInfo branch) => compiler.BranchTableTarget(index, branch);
+
+        public void EndBody(int frameSlots)
+        {
+        }
+
+        // Exception handling has no compiled form yet: a function that uses it stays interpreted.
+        public void Try(in BlockInfo block) => throw new LeftInterpretedException();
+
+        public void TryTable(in BlockInfo block) => throw new LeftInterpretedException();
+
+        public void CatchClause(in CatchInfo clause) => throw new LeftInterpretedException();
+
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) =>
+            throw new LeftInterpretedException();
+
+        public void Delegate(in BlockInfo block, int targetDepth) => throw new LeftInterpretedException();
+    }
+}

@@ -38,8 +38,10 @@ public sealed partial class WasmStore
     }
 
     // Finds the handler of what the instruction before pc raises: a throw, or a call to the host that threw
-    // `thrown`. Gives the frame to go on in, or throws to the host when no handler up to it matches.
-    private Frame Raise(WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames, WasmThrownException? thrown)
+    // `thrown`. Gives the frame to go on in, or throws to the host when no handler up to it matches. `crossed`
+    // counts compiled frames the exception has already left, which cost a step each like any frame searched.
+    private Frame Raise(
+        WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames, WasmThrownException? thrown, int crossed = 0)
     {
         WasmTag tag;
         int source = 0;
@@ -72,6 +74,11 @@ public sealed partial class WasmStore
         // What the search costs, charged as it goes: clauses times frames is far more than a call may do unseen.
         // A stop thrown from here leaves frames half unwound, which the entry from the host puts back.
         long steps = 1;
+        for (int i = 0; i < crossed; i++)
+        {
+            CountSearchStep(ref steps);
+        }
+
         while (true)
         {
             if (HandlerTable.OfCode.TryGetValue(code, out HandlerTable? table))

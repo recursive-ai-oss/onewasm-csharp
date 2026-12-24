@@ -256,10 +256,13 @@ public class StoreTests
             new WasmTableType(WasmValueType.FuncRef, 1), WasmValue.FromFunction(other)));
     }
 
-    [Fact]
-    public void ALoopOfCallsAndMemoryAccessAllocatesNothing()
+    // In each tier by itself: under Auto the call that finds code hot allocates, once, to have it compiled.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ALoopOfCallsAndMemoryAccessAllocatesNothing(WasmExecutionMode mode)
     {
-        var store = new WasmStore();
+        var store = new WasmStore { ExecutionMode = mode };
         int seen = 0;
         var imports = new WasmImports().Add("h", "f", store.CreateFunction(
             new WasmFunctionType([WasmValueType.I32], []), (_, arguments, _) => seen += arguments[0].AsInt32()));
@@ -281,9 +284,18 @@ public class StoreTests
         WasmValue[] arguments = [10];
         function.Call(arguments, []);
         arguments[0] = 100_000;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        function.Call(arguments, []);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
-        Assert.Equal(unchecked((int)(55 + 5_000_050_000L)), seen);
+
+        // The least of a few calls: a collection that another test causes can show up as allocated bytes, while an
+        // allocation of the loop's own is there every time.
+        long least = long.MaxValue;
+        for (int i = 0; i < 3; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            function.Call(arguments, []);
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Assert.Equal(0, least);
+        Assert.Equal(unchecked((int)(55 + (3 * 5_000_050_000L))), seen);
     }
 }

@@ -26,11 +26,11 @@ public class ApiTests
         const thrown = f => { try { f(); return 'nothing'; } catch (e) { return e.constructor.name; } };
         """;
 
-    private static ScriptEngine Engine(EngineLimits? limits = null)
+    private static ScriptEngine Engine(EngineLimits? limits = null, WasmExecutionMode mode = WasmExecutionMode.Auto)
     {
         var engine = new ScriptEngine(new ScriptEngineOptions
         {
-            Configure = e => WasmJavaScript.Install(e.MainRealm),
+            Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { ExecutionMode = mode }),
             Limits = limits ?? new EngineLimits(),
         });
         engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
@@ -136,17 +136,15 @@ public class ApiTests
     [InlineData("(module (func (param anyref)))")]
     [InlineData("(module (type $f (func)) (func (param (ref null $f))))")]
     [InlineData("(module (func (drop (ref.i31 (i32.const 0)))))")]
-    [InlineData("(module (func (drop (ref.eq (ref.null func) (ref.null func)))))")]
+    [InlineData("(module (func (drop (ref.eq (ref.null eq) (ref.null eq)))))")]
     [InlineData("(module (func (drop (ref.as_non_null (ref.null func)))))")]
-    public void CollectedObjectsAreNotOfferedToScript(string text)
+    public void CollectedObjectsAreOfferedToScript(string text)
     {
         byte[] module = WasmText.ToBinary(text);
         string bytes = string.Join(',', module);
         ScriptEngine engine = Engine();
-        Assert.Equal("false", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
-        Assert.Equal(
-            "CompileError",
-            Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
+        Assert.Equal("true", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
+        Assert.Equal("object", Run(engine, $"typeof new WebAssembly.Module(new Uint8Array([{bytes}]))"));
     }
 
     [Fact]
@@ -178,10 +176,12 @@ public class ApiTests
             out.join()
             """));
 
-    [Fact]
-    public void EndlessLoopIsStoppedByTheWatchdogAndTheRealmStaysUsable()
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void EndlessLoopIsStoppedByTheWatchdogAndTheRealmStaysUsable(WasmExecutionMode mode)
     {
-        ScriptEngine engine = Engine();
+        ScriptEngine engine = Engine(mode: mode);
         engine.Evaluate("const x = instance(Spin).exports, t = instance(Trap).exports", cancellationToken: TestContext.Current.CancellationToken);
         using var watchdog = new Timer(_ => engine.Interrupt(), null, 200, Timeout.Infinite);
 
@@ -190,10 +190,12 @@ public class ApiTests
         Assert.Equal("undefined,RuntimeError", Run(engine, "[typeof caught, thrown(t.run)].join()"));
     }
 
-    [Fact]
-    public void EndlessLoopIsStoppedByTheWallClock()
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode)
     {
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
+        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 }, mode);
 
         Assert.Throws<JsLimitException>(() => Run(engine, "instance(Spin).exports.spin()"));
     }

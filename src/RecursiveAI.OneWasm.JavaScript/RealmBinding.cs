@@ -12,7 +12,7 @@ internal sealed partial class RealmBinding
     private const string Script = """
         (function (construct, from, asIntN, iterator, PromiseConstructor, promiseResolve, then, apply,
                    ErrorConstructor, TypeErrorConstructor, freeze,
-                   defineProperty, toStringTag) {
+                   defineProperty, toStringTag, ProxyConstructor, preventExtensions) {
           'use strict';
           const resolve = v => apply(promiseResolve, PromiseConstructor, [v]);
           const errorType = () => {
@@ -22,7 +22,17 @@ internal sealed partial class RealmBinding
             };
             return C;
           };
+          // An Exported GC Object: no properties and no prototype, and every change refused. A proxy over one
+          // empty object that cannot be extended has exactly the internal methods the specification lists.
+          const refuse = () => { throw new TypeErrorConstructor('a WebAssembly object cannot be changed'); };
+          const no = () => false;
+          const traps = freeze({
+            __proto__: null, set: refuse, deleteProperty: refuse,
+            defineProperty: no, preventExtensions: no, setPrototypeOf: no,
+          });
+          const empty = preventExtensions({ __proto__: null });
           return {
+            opaque: () => new ProxyConstructor(empty, traps),
             CompileError: errorType(),
             LinkError: errorType(),
             RuntimeError: errorType(),
@@ -66,6 +76,7 @@ internal sealed partial class RealmBinding
     private JsValue _sequence;
     private JsValue _chain;
     private JsValue _later;
+    private JsValue _opaque;
 
     private JsInterface _module = null!;
     private JsInterface _instance = null!;
@@ -78,7 +89,8 @@ internal sealed partial class RealmBinding
     [
         ["Reflect", "construct"], ["Array", "from"], ["BigInt", "asIntN"], ["Symbol", "iterator"], ["Promise"],
         ["Promise", "resolve"], ["Promise", "prototype", "then"], ["Reflect", "apply"], ["Error"], ["TypeError"],
-        ["Object", "freeze"], ["Object", "defineProperty"], ["Symbol", "toStringTag"],
+        ["Object", "freeze"], ["Object", "defineProperty"], ["Symbol", "toStringTag"], ["Proxy"],
+        ["Object", "preventExtensions"],
     ];
 
     /// <summary>The built-ins the namespace uses, read while the realm's globals are still its own.</summary>
@@ -158,6 +170,7 @@ internal sealed partial class RealmBinding
         _sequence = realm.Get(helpers, "sequence");
         _chain = realm.Get(helpers, "chain");
         _later = realm.Get(helpers, "later");
+        _opaque = realm.Get(helpers, "opaque");
         _built = true;
     }
 
@@ -237,14 +250,19 @@ internal sealed partial class RealmBinding
         where T : class =>
         Platform<T>(value) ?? throw TypeError($"{member}: the argument is not a WebAssembly.{type} object.");
 
-    /// <summary>"Get a copy of the bytes held by the buffer source" (Web IDL); a shared buffer is not allowed.</summary>
-    private byte[] CopyBytes(JsValue value, string member, bool compiles = true)
+    // Web IDL converts the arguments in order, so this comes before an options argument is read.
+    private void RequireBufferSource(JsValue value, string member)
     {
         if (!value.IsObject || !JsRealm.IsBufferSource(value.AsObject!))
         {
             throw TypeError($"{member}: the argument must be an ArrayBuffer or a view on one.");
         }
+    }
 
+    /// <summary>"Get a copy of the bytes held by the buffer source" (Web IDL); a shared buffer is not allowed.</summary>
+    private byte[] CopyBytes(JsValue value, string member, bool compiles = true)
+    {
+        RequireBufferSource(value, member);
         JsObject source = value.AsObject!;
         JsObject buffer = JsRealm.IsTypedArray(source) || JsRealm.IsDataView(source)
             ? JsRealm.GetViewInfo(source).Buffer

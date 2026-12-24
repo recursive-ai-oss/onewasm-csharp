@@ -13,6 +13,9 @@ public sealed partial class WasmStore
     // Translations hold indexes, not objects, so every store can share those of a module.
     private static readonly ConditionalWeakTable<ModuleData, FunctionCode?[]> Translations = [];
 
+    // The interpreter's frames hold instructions; this gives the function they are of.
+    private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
+
     private readonly Account _account;
 
     // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
@@ -105,6 +108,7 @@ public sealed partial class WasmStore
         int depth = _depth;
         int frames = _frameCount;
         int top = _stackTop;
+        int hostStack = _hostStack;
         if (_entries++ == 0)
         {
             StartClock();
@@ -124,7 +128,16 @@ public sealed partial class WasmStore
 
             if (function.Instance is { } instance)
             {
-                Run(instance, Enter(function, instance, top), top);
+                FunctionCode code = Enter(function, instance, top);
+                if (!TryCallCompiled(function, instance, code, top, out WasmThrownException? thrown, out int crossed))
+                {
+                    Run(instance, code, top);
+                }
+                else if (thrown is not null)
+                {
+                    Count(crossed);
+                    throw thrown;
+                }
             }
             else
             {
@@ -143,6 +156,7 @@ public sealed partial class WasmStore
             _depth = depth;
             _frameCount = frames;
             _stackTop = top;
+            _hostStack = hostStack;
             if (--_entries == 0)
             {
                 // Nothing left over may keep objects alive.
@@ -290,6 +304,7 @@ public sealed partial class WasmStore
             try
             {
                 code = Translator.Translate(data, function.Index);
+                ByInstructions.AddOrUpdate(code.Instructions, code);
             }
             catch (OutOfMemoryException)
             {
@@ -477,6 +492,13 @@ public sealed partial class WasmStore
         if (timed)
         {
             slice = Math.Min(slice, 1000);
+        }
+
+        if (Compiling)
+        {
+            // The next loop turn looks for a hot loop, and slices stay short enough for that to be often.
+            slice = Math.Min(slice, SliceWhenCompiling);
+            _attention = true;
         }
 
         slice = Math.Min(_reserve, Math.Max(owed, slice));

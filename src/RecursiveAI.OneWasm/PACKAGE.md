@@ -27,9 +27,10 @@ int sum = instance.GetFunction("add").Invoke(2, 3)[0].AsInt32();
 Console.WriteLine(sum); // 5
 ```
 
-It runs WebAssembly 1.0 and 2.0 (vectors included), exception handling and tail calls. Code is interpreted.
-Threads, garbage-collected objects, 64-bit memories and multiple memories are not supported yet. This is a 0.x
-release: the API can still change.
+It runs WebAssembly 1.0 and 2.0 (vectors included), exception handling, tail calls, typed function references
+and garbage-collected objects. Code is interpreted, and hot functions are compiled to IL where .NET allows it.
+Threads, 64-bit memories and multiple memories are not supported yet. This is a 0.x release: the API can still
+change.
 
 The `WebAssembly` JavaScript API for OneEcma is in
 [RecursiveAI.OneWasm.JavaScript](https://www.nuget.org/packages/RecursiveAI.OneWasm.JavaScript).

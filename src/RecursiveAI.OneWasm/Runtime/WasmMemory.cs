@@ -14,17 +14,14 @@ public sealed class WasmMemory : WasmExtern
 
     private readonly ulong? _maximum;
     private readonly Runtime.Charge? _charge;
+    // The array of an ordinary memory, whose length is its size. Empty for a shared one, so that code written
+    // for ordinary memories reaches nothing of it: its array is longer than it is.
     internal byte[] Bytes;
-
-    // The size the interpreter checks accesses against, kept here so that entering a function only loads it. A
-    // shared memory that another store grew is larger: an access past this looks again.
-    internal ulong Seen;
 
     internal WasmMemory(WasmStore store, byte[] buffer, ulong? maximum, Runtime.Charge charge)
         : base(store)
     {
         Bytes = buffer;
-        Seen = (ulong)buffer.Length;
         _maximum = maximum;
         _charge = charge;
     }
@@ -32,9 +29,8 @@ public sealed class WasmMemory : WasmExtern
     internal WasmMemory(WasmStore store, WasmSharedMemory shared)
         : base(store)
     {
-        Bytes = shared.Bytes;
+        Bytes = [];
         Shared = shared;
-        Seen = (ulong)shared.Length;
     }
 
     /// <summary>What other stores can share, or null when the memory is not shared.</summary>
@@ -71,7 +67,7 @@ public sealed class WasmMemory : WasmExtern
     /// The bytes as they are now, for a shared memory too. Growth is not seen by a span already taken, and accesses
     /// to a shared memory here are not atomic.
     /// </summary>
-    public Span<byte> Span => Bytes.AsSpan(0, Length);
+    public Span<byte> Span => Shared is null ? Bytes : Shared.Bytes.AsSpan(0, Shared.Length);
 
     /// <summary>
     /// Adds zeroed pages. Just under 2 GiB is the most a memory can hold, whatever maximum it declares; a shared
@@ -87,7 +83,6 @@ public sealed class WasmMemory : WasmExtern
             long before = Shared.Grow(deltaPages, Store.Account);
             if (before >= 0)
             {
-                Seen = (ulong)Shared.Length;
                 Grown?.Invoke(this);
             }
 
@@ -113,7 +108,6 @@ public sealed class WasmMemory : WasmExtern
                 var grown = new byte[bytes];
                 Bytes.CopyTo(grown, 0);
                 Bytes = grown;
-                Seen = (ulong)bytes;
             }
             catch (OutOfMemoryException)
             {

@@ -7,8 +7,9 @@ with limits on memory, call depth and work. It needs no native library, browser 
 under NativeAOT and trimming. A second package adds the `WebAssembly` JavaScript API to
 [OneEcma](https://github.com/recursive-ai-oss/oneecma-csharp), the JavaScript engine for .NET.
 
-It is managed code throughout, so there is nothing native to ship for each platform. It runs modules in an
-interpreter. A work limit you set, counted at calls and loop turns, stops a module that would run forever.
+It is managed code throughout, so there is nothing native to ship for each platform. It interprets modules, and
+hot functions are compiled to IL where .NET allows it. A work limit you set, counted at calls and loop turns,
+stops a module that would run forever.
 
 ```sh
 dotnet add package RecursiveAI.OneWasm              # the engine
@@ -40,22 +41,24 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 - WebAssembly 1.0 and the additions of 2.0, including 128-bit vectors and relaxed vectors.
 - Exception handling, including the older form that many existing modules use, and tail calls.
+- Garbage-collected objects and typed function references.
 - The binary format and the text format.
-- In OneEcma, the `WebAssembly` object, with exceptions that cross between script and WebAssembly.
+- In OneEcma, the `WebAssembly` object, with exceptions and collected objects that cross between script and
+  WebAssembly, and the JS string builtins.
 - The same results on every machine, down to the bits of a NaN.
 
 ## Not there yet
 
-- **No compiled tier:** all code is interpreted, so compute-heavy modules run far slower than in an engine
-  that compiles to machine code.
+- **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or
+  make tail calls, and very large ones are always interpreted, as is everything under NativeAOT. Compute-heavy
+  modules run slower than in an engine that compiles to machine code.
 - **Threads:** no shared memory and no atomic instructions.
-- **Garbage-collected objects** and typed function references.
 - **64-bit memories** and more than one memory in a module.
 - **A memory holds less than 2 GiB.**
 - **JavaScript API:** no `compileStreaming` or `instantiateStreaming`, and no `import` of a `.wasm` file.
 - WASI and the component model are not supported.
 
-A module that uses threads, garbage-collected objects or those memory features is refused when it is compiled.
+A module that uses threads or those memory features is refused when it is compiled.
 
 ## Building
 

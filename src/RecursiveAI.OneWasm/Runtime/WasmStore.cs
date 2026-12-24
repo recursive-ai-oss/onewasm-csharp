@@ -58,7 +58,7 @@ public sealed partial class WasmStore
     }
 
     /// <summary>
-    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>. The charge for something no
+    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>, compiled code not among them. The charge for something no
     /// longer reachable is given back some time after it is garbage collected.
     /// </summary>
     public long AllocatedBytes => _account.Bytes;
@@ -91,7 +91,12 @@ public sealed partial class WasmStore
     /// Stops running code at its next call or loop turn with a <see cref="WasmLimitException"/>, and refuses
     /// later calls. May be called from any thread; it cannot be undone.
     /// </summary>
-    public void Terminate() => _terminated = true;
+    public void Terminate()
+    {
+        _terminated = true;
+        _attention = true;
+        _requests.Stopped = true;
+    }
 
     /// <summary>
     /// Whether <c>memory.atomic.wait32</c> and <c>wait64</c> may block the thread that runs the store; if not they

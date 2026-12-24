@@ -27,9 +27,17 @@ internal sealed class FunctionCode
 
     public required bool HasReferenceLocals { get; init; }
 
+    /// <summary>Its index in the module's function index space.</summary>
+    public required int FunctionIndex { get; init; }
+
+    /// <summary>The first instruction of each loop, in the order the decoder reports the loops.</summary>
+    public required int[] LoopStarts { get; init; }
+
+    public Compiled.Tiering Tiering { get; } = new();
+
     public long HandlerBytes { get; init; }
 
-    public long Bytes => 64 + (Instructions.LongLength * 16) + HandlerBytes;
+    public long Bytes => 64 + (Instructions.LongLength * 16) + (LoopStarts.Length * 4L) + HandlerBytes;
 }
 
 /// <summary>
@@ -167,9 +175,6 @@ internal enum Op
     /// <summary>A vector instruction; see <c>WasmStore.Vector</c>.</summary>
     Vector,
 
-    /// <summary>An atomic instruction; see <c>WasmStore.Atomic</c>.</summary>
-    Atomic,
-
     /// <summary>A is where the callee's frame begins, C the slot of the function reference.</summary>
     CallRef,
 
@@ -208,4 +213,15 @@ internal enum Op
     RefI31,
     I31GetS,
     I31GetU,
+
+    // What follows belongs to the threads proposal. It comes last so that the values above, which the dispatch
+    // loop switches on, are the same with or without it; WasmStore.Object hands these on.
+
+    /// <summary>An atomic instruction; see <c>WasmStore.Atomic</c>.</summary>
+    Atomic,
+
+    // The loads, the stores and memory.size of a module whose memory is shared, with the operands of the
+    // ordinary ones; see <c>WasmStore.SharedAccess</c>. Kept together: they are told apart as a range.
+    SharedLoad8S, SharedLoad8U, SharedLoad16S, SharedLoad16U, SharedLoad32, SharedLoad32S, SharedLoad64,
+    SharedStore8, SharedStore16, SharedStore32, SharedStore64, SharedMemorySize,
 }

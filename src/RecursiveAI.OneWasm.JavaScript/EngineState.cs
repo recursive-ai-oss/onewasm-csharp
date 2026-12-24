@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Runtime;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
@@ -13,10 +14,10 @@ internal sealed partial class EngineState
     // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
     private const int WorkPerStopCheck = 500_000;
 
-    public EngineState(ScriptEngine engine, WasmLimits limits)
+    public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
     {
         Limits = limits;
-        Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck };
+        Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck, ExecutionMode = executionMode };
 
         // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
         // chunk of 4,096 steps, so running that many steps makes it look now. The call is made every time, not
@@ -25,9 +26,27 @@ internal sealed partial class EngineState
         JsRealm realm = engine.MainRealm;
         JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
         Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
+        MaxStringLength = (int)realm.Call(realm.Evaluate(LongestString, "webassembly"), JsValue.Undefined).AsNumber;
     }
 
+    // The host cannot read the engine's limit on string length, so it is measured: a concatenation is refused
+    // exactly when it would be longer, and until something reads its characters it costs a few bytes, whatever
+    // its length. Powers of two first, then the largest sum of them that is accepted. Plain objects
+    // without a prototype hold them: nothing the page changed is asked.
+    private const string LongestString = """
+        (() => {
+          let powers = null;
+          try { for (let p = 'a';; p = p + p) powers = { __proto__: null, p, rest: powers }; } catch {}
+          let all = '';
+          for (; powers !== null; powers = powers.rest) { try { all = all + powers.p; } catch {} }
+          return all.length;
+        })
+        """;
+
     public WasmLimits Limits { get; }
+
+    /// <summary>The longest string script can make, which the string builtins keep to.</summary>
+    public int MaxStringLength { get; }
 
     public WasmStore Store { get; }
 
@@ -40,6 +59,12 @@ internal sealed partial class EngineState
     /// <summary>The names of host functions made for imports: the index of the import among the functions.</summary>
     public ConditionalWeakTable<WasmFunction, string> HostFunctionNames { get; } = [];
 
+    /// <summary>The one Exported GC Object of each structure or array that script has seen.</summary>
+    public ConditionalWeakTable<WasmObject, JsObject> Objects { get; } = [];
+
+    /// <summary>The reverse of <see cref="Objects"/>.</summary>
+    public ConditionalWeakTable<JsObject, WasmObject> ExportedObjects { get; } = [];
+
     public ConditionalWeakTable<WasmMemory, MemoryBox> Memories { get; } = [];
 
     public ConditionalWeakTable<WasmTable, JsObject> Tables { get; } = [];
@@ -48,7 +73,7 @@ internal sealed partial class EngineState
 }
 
 // The .NET objects behind the platform objects of the API.
-internal sealed record ModuleBox(WasmModule Module);
+internal sealed record ModuleBox(WasmModule Module, CompileOptions Options);
 
 internal sealed record InstanceBox(JsObject Exports);
 

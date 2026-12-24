@@ -41,6 +41,9 @@ public sealed class WasmInstance
 
     internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;
 
+    /// <summary>The array of an ordinary memory, for compiled code; empty when the memory is shared.</summary>
+    internal byte[] UnsharedBytes => Memory?.Bytes ?? [];
+
     /// <summary>For each structure and array type of the module, what its objects carry.</summary>
     internal RuntimeType?[] Types { get; }
 
@@ -51,6 +54,12 @@ public sealed class WasmInstance
 
     /// <summary>What the instance, its functions and globals and their translations are charged to.</summary>
     internal Charge CodeCharge { get; }
+
+    /// <summary>What it has paid for each way into compiled code that it uses or has asked for.</summary>
+    internal Dictionary<Runtime.Compiled.CompiledUnit, long> CompiledCharges { get; } = [];
+
+    /// <summary>The sum of those, made with the first.</summary>
+    internal Charge? CompiledCharge { get; set; }
 
     internal void SetExports(WasmExport[] exports)
     {

@@ -302,6 +302,22 @@ public sealed partial class WasmStore
 
     private void Object(WasmInstance instance, in Instruction i, Span<ulong> f, int fp)
     {
+        // The threads proposal's operations come last in Op and are handed on from here, which leaves the dispatch
+        // loop as it was. None of them replaces the stack or an ordinary memory.
+        if (i.Op >= Op.Atomic)
+        {
+            if (i.Op == Op.Atomic)
+            {
+                Atomic(instance, in i, fp);
+            }
+            else
+            {
+                SharedAccess(instance, in i, f);
+            }
+
+            return;
+        }
+
         // Reads and writes allocate nothing, so they have nothing to retry.
         if (i.Op <= Op.ArraySet)
         {

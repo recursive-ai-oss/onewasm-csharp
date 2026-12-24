@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace RecursiveAI.OneWasm.Runtime;
 
 /// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
-internal sealed class Account(long limit)
+internal sealed class Account(long limit, bool collects = true)
 {
     /// <summary>The most it holds. Lowering it takes nothing back.</summary>
     public long Limit { get; set; } = limit;
@@ -36,7 +36,7 @@ internal sealed class Account(long limit)
             return true;
         }
 
-        if (TryCollect() && Bytes <= Limit)
+        if (collects && TryCollect() && Bytes <= Limit)
         {
             _added = bytes;
             return true;
@@ -96,6 +96,7 @@ internal sealed class Charge(Account account)
         return true;
     }
 
+    /// <summary>Adds to the charge, or with a negative number gives some back; false past the limit.</summary>
     public bool TryGrow(long bytes) => TryResize(_bytes + bytes);
 
     public void Grow(long bytes)

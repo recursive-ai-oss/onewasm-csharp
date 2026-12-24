@@ -35,6 +35,7 @@ internal partial struct Translator : IBodySink
     private Label[] _labels;
     // br_table targets that need more than one instruction, by depth.
     private Dictionary<int, Stub>? _stubs;
+    private List<int>? _loopStarts;
     private int _tableTargets;
 
     private int _parameterSlots;
@@ -74,6 +75,8 @@ internal partial struct Translator : IBodySink
             ParameterSlots = translator._parameterSlots,
             LocalsEnd = translator._operandBase,
             HasReferenceLocals = translator._hasReferenceLocals,
+            FunctionIndex = functionIndex,
+            LoopStarts = translator._loopStarts?.ToArray() ?? [],
         };
     }
 
@@ -103,6 +106,7 @@ internal partial struct Translator : IBodySink
     {
         Flush();
         PushLabel(block.Depth, new Label { LoopStart = _count });
+        (_loopStarts ??= []).Add(_count);
         _barrier = _count;
     }
 
@@ -436,7 +440,7 @@ internal partial struct Translator : IBodySink
                 break;
 
             case Opcode.MemorySize:
-                Emit(Op.MemorySize, top, 0, 0);
+                Emit(_module.SharesMemory ? Op.SharedMemorySize : Op.MemorySize, top, 0, 0);
                 break;
             case Opcode.MemoryGrow:
                 Emit(Op.MemoryGrow, top - 1, Register(Consume(top - 1), top - 1), 0);
@@ -684,7 +688,7 @@ internal partial struct Translator : IBodySink
     {
         int slot = top - 1;
         int address = Register(Consume(slot), slot);
-        Emit(op, slot, address, (int)(uint)offset);
+        Emit(_module.SharesMemory ? Shared(op) : op, slot, address, (int)(uint)offset);
     }
 
     private void Store(Op op, int top, ulong offset)
@@ -692,15 +696,32 @@ internal partial struct Translator : IBodySink
         Operand value = Consume(top - 1);
         Operand address = Consume(top - 2);
         int addressRegister = Register(address, top - 2);
-        if (value.IsConstant && op is Op.Store8 or Op.Store32)
+        if (value.IsConstant && op is Op.Store8 or Op.Store32 && !_module.SharesMemory)
         {
             Emit(op == Op.Store8 ? Op.Store8Imm : Op.Store32Imm, addressRegister, (int)value.Constant, (int)(uint)offset);
         }
         else
         {
-            Emit(op, addressRegister, Register(value, top - 1), (int)(uint)offset);
+            Emit(_module.SharesMemory ? Shared(op) : op, addressRegister, Register(value, top - 1), (int)(uint)offset);
         }
     }
+
+    // Which accesses are to a shared memory is known from the module, so those of an ordinary one cost nothing more.
+    private static Op Shared(Op op) => op switch
+    {
+        Op.Load8S => Op.SharedLoad8S,
+        Op.Load8U => Op.SharedLoad8U,
+        Op.Load16S => Op.SharedLoad16S,
+        Op.Load16U => Op.SharedLoad16U,
+        Op.Load32 => Op.SharedLoad32,
+        Op.Load32S => Op.SharedLoad32S,
+        Op.Load64 => Op.SharedLoad64,
+        Op.Store8 => Op.SharedStore8,
+        Op.Store16 => Op.SharedStore16,
+        Op.Store32 => Op.SharedStore32,
+        Op.Store64 => Op.SharedStore64,
+        _ => throw new InvalidOperationException($"Not an access: {op}."),
+    };
 
     private void Select(int top, WasmValueType type)
     {
