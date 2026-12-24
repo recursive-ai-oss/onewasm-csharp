@@ -24,7 +24,8 @@ internal struct Translator : IBodySink
     private int _pendingCount;
 
     private Label[] _labels;
-    private List<Stub>? _stubs;
+    // br_table targets that need more than one instruction, by depth.
+    private Dictionary<int, Stub>? _stubs;
     private int _tableTargets;
 
     private int _parameterSlots;
@@ -125,12 +126,7 @@ internal struct Translator : IBodySink
         ref Label label = ref _labels[block.Depth];
         if (block.Kind != LabelKind.Loop)
         {
-            for (int at = label.PatchHead; at >= 0;)
-            {
-                int next = _code[at].C;
-                _code[at].C = _count;
-                at = next;
-            }
+            Patch(label.PatchHead, _count);
 
             if (label.IfJump >= 0)
             {
@@ -194,25 +190,35 @@ internal struct Translator : IBodySink
 
     public void BranchTableTarget(int index, in BranchInfo branch)
     {
-        bool moves = branch.SourceSlot != branch.TargetSlot && branch.Values.Length != 0;
-        bool single = branch.Values.Length == 1 && IsNumber(branch.Values[0]);
-        if (branch.Depth == 0 && (branch.Values.Length == 0 || single))
+        // Every target of one depth moves the same values the same way, so they share the instructions.
+        if (_stubs is not null && _stubs.TryGetValue(branch.Depth, out Stub shared))
         {
-            EmitReturn(branch.SourceSlot, branch.Values);
-        }
-        else if (branch.Depth != 0 && !moves)
-        {
-            EmitJump(branch.Depth, branch.TargetKind);
-        }
-        else if (branch.Depth != 0 && single)
-        {
-            Link(Emit(Op.MoveJump, branch.TargetSlot, branch.SourceSlot, 0), branch.Depth, branch.TargetKind);
+            _stubs[branch.Depth] = shared with { Jumps = Emit(Op.Jump, 0, 0, shared.Jumps) };
         }
         else
         {
-            // More than one instruction: it goes after the table.
-            (_stubs ??= []).Add(new Stub(
-                Emit(Op.Jump, 0, 0, 0), branch.Depth, branch.TargetKind, branch.SourceSlot, branch.TargetSlot, branch.Values.ToArray()));
+            bool moves = branch.SourceSlot != branch.TargetSlot && branch.Values.Length != 0;
+            bool single = branch.Values.Length == 1 && IsNumber(branch.Values[0]);
+            if (branch.Depth == 0 && (branch.Values.Length == 0 || single))
+            {
+                EmitReturn(branch.SourceSlot, branch.Values);
+            }
+            else if (branch.Depth != 0 && !moves)
+            {
+                EmitJump(branch.Depth, branch.TargetKind);
+            }
+            else if (branch.Depth != 0 && single)
+            {
+                Link(Emit(Op.MoveJump, branch.TargetSlot, branch.SourceSlot, 0), branch.Depth, branch.TargetKind);
+            }
+            else
+            {
+                // It goes after the table.
+                (_stubs ??= []).Add(branch.Depth, new Stub(
+                    Emit(Op.Jump, 0, 0, -1), branch.TargetKind, branch.SourceSlot,
+                    branch.Depth == 0 ? 0 : branch.TargetSlot, FrameLayout.Width(branch.Values),
+                    branch.Values[0].IsReference));
+            }
         }
 
         if (--_tableTargets == 0)
@@ -734,10 +740,18 @@ internal struct Translator : IBodySink
         Emit(Op.Return, 0, 0, 0);
     }
 
-    // One instruction however many values, so that a branch costs the same code whatever its type.
     private void EmitMoves(int source, int target, ReadOnlySpan<WasmValueType> types)
     {
-        int width = FrameLayout.Width(types);
+        if (source != target && types.Length != 0)
+        {
+            EmitMoves(source, target, FrameLayout.Width(types), types[0].IsReference);
+        }
+    }
+
+    // One instruction however many values, so that a branch costs the same code whatever its type. Whether the
+    // first is a reference matters only when it is the one value.
+    private void EmitMoves(int source, int target, int width, bool reference)
+    {
         if (source == target || width == 0)
         {
             return;
@@ -745,11 +759,22 @@ internal struct Translator : IBodySink
 
         if (width == 1)
         {
-            Emit(types[0].IsReference ? Op.CopyReference : Op.Copy, target, source, 0);
+            Emit(reference ? Op.CopyReference : Op.Copy, target, source, 0);
         }
         else
         {
             Emit(Op.CopyMany, target, source, width);
+        }
+    }
+
+    // Points every jump of a chain, linked through the targets, at one place.
+    private readonly void Patch(int chain, int target)
+    {
+        while (chain >= 0)
+        {
+            int next = _code[chain].C;
+            _code[chain].C = target;
+            chain = next;
         }
     }
 
@@ -777,18 +802,17 @@ internal struct Translator : IBodySink
             return;
         }
 
-        foreach (Stub stub in _stubs)
+        foreach ((int depth, Stub stub) in _stubs)
         {
-            _code[stub.Entry].C = _count;
-            if (stub.Depth == 0)
+            Patch(stub.Jumps, _count);
+            EmitMoves(stub.Source, stub.Target, stub.Width, stub.Reference);
+            if (depth == 0)
             {
-                EmitMoves(stub.Source, 0, stub.Types);
                 Emit(Op.Return, 0, 0, 0);
             }
             else
             {
-                EmitMoves(stub.Source, stub.Target, stub.Types);
-                EmitJump(stub.Depth, stub.Kind);
+                EmitJump(depth, stub.Kind);
             }
         }
 
@@ -895,7 +919,7 @@ internal struct Translator : IBodySink
 
     private readonly record struct Operand(bool IsConstant, int Slot, ulong Constant);
 
-    private readonly record struct Stub(int Entry, int Depth, LabelKind Kind, int Source, int Target, WasmValueType[] Types);
+    private readonly record struct Stub(int Jumps, LabelKind Kind, int Source, int Target, int Width, bool Reference);
 
     private struct Label
     {
