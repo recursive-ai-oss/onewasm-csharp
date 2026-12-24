@@ -1,4 +1,5 @@
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Binary;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
@@ -49,6 +50,33 @@ internal sealed partial class RealmBinding
         return newTarget is null ? _module.NewObject(box) : _module.NewObject(box, newTarget);
     }
 
+    // A module another realm compiled. The host's RefuseCompile is about compiling from bytes, which this is not.
+    public JsObject NewModule(WasmModulePayload payload)
+    {
+        ModuleData data = payload.Module.Data;
+
+        // Kept alive by this engine from now on, so charged to it, as CopyBytes charges a compile. The engine
+        // adopts the array, which nothing writes to, and script never sees the buffer.
+        _realm.NewArrayBuffer(data.Bytes);
+
+        // What was allowed where it was compiled is allowed here, or else only validating it again can tell.
+        if ((data.Features & ~ScriptFeatures) != 0 || !CompilesAllThat(_engine.Limits, data.Limits))
+        {
+            WasmModule.CompileOwned(data.Bytes, _engine.Limits, ScriptFeatures);
+        }
+
+        return NewModule(payload.Module, payload.Options);
+    }
+
+    // Whether every module within the other limits is within these, as far as compiling goes.
+    private static bool CompilesAllThat(WasmLimits these, WasmLimits other) =>
+        these.MaxModuleSize >= other.MaxModuleSize
+        && these.MaxFunctions >= other.MaxFunctions
+        && these.MaxLocals >= other.MaxLocals
+        && these.MaxParameters >= other.MaxParameters
+        && these.MaxNestingDepth >= other.MaxNestingDepth
+        && these.MaxStackSlots >= other.MaxStackSlots;
+
     // "Asynchronously compile a WebAssembly module": the promise of a Module object.
     private JsValue CompileLater(byte[] bytes, CompileOptions options)
     {
@@ -91,17 +119,21 @@ internal sealed partial class RealmBinding
         RequireBufferSource(source, "WebAssembly.instantiate");
         CompileOptions options = ReadCompileOptions(Argument(args, 2), "WebAssembly.instantiate");
         JsValue compiled = CompileLater(CopyBytes(source, "WebAssembly.instantiate"), options);
-        return Then(_chain, compiled, moduleObject =>
+        return InstantiateCompiled(compiled, importObject, "WebAssembly.instantiate");
+    }
+
+    // "Instantiate a promise of a module".
+    private JsValue InstantiateCompiled(JsValue compiled, JsValue importObject, string member) =>
+        Then(_chain, compiled, moduleObject =>
         {
             // Script can put a then() on Object.prototype and so choose what the module's promise is resolved with.
-            ModuleBox made = RequirePlatform<ModuleBox>(moduleObject, "WebAssembly.instantiate", "Module");
+            ModuleBox made = RequirePlatform<ModuleBox>(moduleObject, member, "Module");
             JsObject instance = NewInstance(made.Module, ReadImports(made, importObject), null);
             JsObject result = _realm.NewObject();
             _realm.DefineData(result, "module", moduleObject);
             _realm.DefineData(result, "instance", JsValue.FromObject(instance));
             return JsValue.FromObject(result);
         });
-    }
 
     // promise.then(next), or a resolved promise's when there is no promise yet. The reaction runs again in a
     // replay, as the members of the API do.

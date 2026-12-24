@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Validation;
 
@@ -30,7 +31,7 @@ public sealed class WasmModule
     private ReadOnlyCollection<WasmExportDescriptor>? _exports;
     private ReadOnlyCollection<WasmCustomSection>? _customSections;
 
-    private WasmModule(ModuleData data) => Data = data;
+    internal WasmModule(ModuleData data) => Data = data;
 
     /// <summary>The imports, in module order.</summary>
     public IReadOnlyList<WasmImportDescriptor> Imports => _imports ??=
@@ -86,6 +87,82 @@ public sealed class WasmModule
         return Task.Run(() => Build(copy, bounds, WasmFeatures.All, cancellationToken), cancellationToken);
     }
 
+    /// <summary>
+    /// Compiles a module while it is being read from <paramref name="stream"/>, to its end; see
+    /// <see cref="WasmStreamingCompiler"/>. The result and the errors are those of <see cref="Compile"/>. The
+    /// stream is not closed, and nothing more is read from it once the module is larger than
+    /// <see cref="WasmLimits.MaxModuleSize"/>.
+    /// </summary>
+    /// <param name="stream">The module in the binary format.</param>
+    /// <param name="limits">Bounds on the module; <see cref="WasmLimits.Default"/> when null.</param>
+    /// <param name="cancellationToken">Stops the reading and the compiling.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is null.</exception>
+    /// <exception cref="WasmCompileException">The module is malformed or invalid.</exception>
+    /// <exception cref="WasmLimitException">The module exceeds a limit.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    /// <remarks>What the stream throws comes through unchanged.</remarks>
+    public static Task<WasmModule> CompileAsync(
+        Stream stream, WasmLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        return CompileAsync(Pieces(stream, cancellationToken), limits, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="CompileAsync(Stream, WasmLimits?, CancellationToken)"/> for a module that arrives in pieces of
+    /// any size. A piece is copied before the next one is asked for, so the source may reuse its buffer.
+    /// </summary>
+    /// <param name="pieces">The module in the binary format, in order.</param>
+    /// <param name="limits">Bounds on the module; <see cref="WasmLimits.Default"/> when null.</param>
+    /// <param name="cancellationToken">Stops the compiling, and is given to the source.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="pieces"/> is null.</exception>
+    /// <exception cref="WasmCompileException">The module is malformed or invalid.</exception>
+    /// <exception cref="WasmLimitException">The module exceeds a limit.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    /// <remarks>What the source throws comes through unchanged.</remarks>
+    public static Task<WasmModule> CompileAsync(
+        IAsyncEnumerable<ReadOnlyMemory<byte>> pieces,
+        WasmLimits? limits = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pieces);
+        return Read(pieces, new WasmStreamingCompiler(limits, cancellationToken), cancellationToken);
+
+        static async Task<WasmModule> Read(
+            IAsyncEnumerable<ReadOnlyMemory<byte>> pieces, WasmStreamingCompiler compiler, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (ReadOnlyMemory<byte> piece in pieces.WithCancellation(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!compiler.Append(piece.Span))
+                    {
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                compiler.Cancel();
+                throw;
+            }
+
+            return await compiler.FinishAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async IAsyncEnumerable<ReadOnlyMemory<byte>> Pieces(
+        Stream stream, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[64 << 10];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            yield return buffer.AsMemory(0, read);
+        }
+    }
+
     /// <summary>Whether <see cref="Compile"/> would succeed.</summary>
     public static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits = null) =>
         Validate(bytes, limits, WasmFeatures.All);
@@ -125,9 +202,9 @@ public sealed class WasmModule
         }
     }
 
-    private static WasmLimitException OutOfMemory() => new(WasmLimitKind.Memory, "Not enough memory to compile the module.");
+    internal static WasmLimitException OutOfMemory() => new(WasmLimitKind.Memory, "Not enough memory to compile the module.");
 
-    private static WasmModule Build(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
+    internal static WasmModule Build(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
     {
         try
         {

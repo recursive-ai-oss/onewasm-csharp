@@ -24,9 +24,9 @@ internal sealed partial class ScriptRunner
             {
                 value = Spectest(import.Name);
             }
-            else if (_registered.TryGetValue(import.Module, out WasmInstance? instance))
+            else if (_registered.TryGetValue(import.Module, out Func<string, WasmExtern?>? exports))
             {
-                instance.TryGetExport(import.Name, out value);
+                value = exports(import.Name);
             }
 
             imports.Add(value ?? throw new WasmLinkException($"unknown import {import.Module}.{import.Name}"));
@@ -58,7 +58,7 @@ internal sealed partial class ScriptRunner
             "print_f64" => _store.CreateFunction<double>(_ => { }),
             "print_i32_f32" => _store.CreateFunction<int, float>((_, _) => { }),
             "print_f64_f64" => _store.CreateFunction<double, double>((_, _) => { }),
-            "table64" => throw new UnsupportedException("64-bit tables cannot be made through the API"),
+            "table64" => _store.CreateTable(new(WasmValueType.FuncRef, 10, 20) { Is64 = true }, WasmValue.FromFunction(null)),
             _ => null,
         };
         if (made is not null)

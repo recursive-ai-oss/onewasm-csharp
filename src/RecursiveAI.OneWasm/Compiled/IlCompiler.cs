@@ -89,8 +89,15 @@ internal sealed class IlCompiler
     /// </summary>
     public static CompiledBody? Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
     {
+        // Compiled accesses check against the array's length, which is not the size of a shared memory.
+        if (module.SharesMemory)
+        {
+            return null;
+        }
+
         int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
-        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots)
+        // The compiled code knows one memory, and 32-bit addresses.
+        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots || module.HasSeveralOrWideAddresses)
         {
             return null;
         }
@@ -305,7 +312,7 @@ internal sealed class IlCompiler
         if (_memory is not null)
         {
             _il.Emit(OpCodes.Ldarg_1);
-            EmitCall(typeof(WasmInstance).GetProperty(nameof(WasmInstance.MemoryBytes), Members)!.GetMethod!);
+            EmitCall(typeof(WasmInstance).GetProperty(nameof(WasmInstance.UnsharedBytes), Members)!.GetMethod!);
             _il.Emit(OpCodes.Stloc, _memory);
         }
     }

@@ -15,14 +15,15 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their
 /// promises settle when the host runs the engine's completions (<see cref="ScriptEngine.RunHostCompletions"/>,
 /// <see cref="ScriptEngine.RunUntilIdle"/> or an asynchronous evaluation); a host with an event loop of its own can
-/// deliver them itself with <see cref="WasmJavaScriptOptions.TaskBridge"/>.
+/// deliver them itself with <see cref="WasmJavaScriptOptions.TaskBridge"/>. <c>compileStreaming</c> and
+/// <c>instantiateStreaming</c> exist when the host gives a <see cref="WasmJavaScriptOptions.StreamingSource"/>.
 /// </para>
 /// </remarks>
 public static class WasmJavaScript
 {
     private static readonly ConditionalWeakTable<ScriptEngine, WasmJavaScriptOptions> FirstOptions = [];
     private static readonly ConditionalWeakTable<ScriptEngine, EngineState> Engines = [];
-    private static readonly ConditionalWeakTable<JsRealm, object> Installed = [];
+    private static readonly ConditionalWeakTable<JsRealm, Installation> Installed = [];
     private static readonly ConditionalWeakTable<JsRealm, RealmBinding> Bindings = [];
 
     /// <summary>
@@ -58,8 +59,52 @@ public static class WasmJavaScript
             realm.DefineData(realm.Global, "WebAssembly", JsValue.FromObject(binding.Namespace), JsAttributes.Method);
         }
 
-        Installed.Add(realm, options);
+        Installed.Add(realm, new Installation(options, intrinsics));
     }
+
+    /// <summary>
+    /// What to send of a <c>WebAssembly.Module</c> object so that another realm or engine has the module without
+    /// compiling it again; null for any other value. Call it on the engine's thread.
+    /// </summary>
+    /// <param name="value">Any value of script's.</param>
+    public static WasmModulePayload? GetModule(JsValue value) =>
+        value.IsObject && value.AsObject is JsHostObject { Target: ModuleBox box }
+            ? new WasmModulePayload(box.Module, box.Options)
+            : null;
+
+    /// <summary>
+    /// Makes a <c>WebAssembly.Module</c> object in a realm of a module taken by <see cref="GetModule"/>. Its imports,
+    /// exports, custom sections and instances are those of the original, compile options included. Call it on the
+    /// engine's thread.
+    /// <para>
+    /// The module's size is charged to the engine's allocation limit each time, as for compiling those bytes, though
+    /// they are shared and not copied. <see cref="WasmJavaScriptOptions.RefuseCompile"/> is not asked. A module is
+    /// refused if this engine could not have compiled it; where the sender allowed more than this engine does, that
+    /// is checked by validating the module again.
+    /// </para>
+    /// </summary>
+    /// <param name="realm">A realm that <see cref="Install"/> was called for.</param>
+    /// <param name="payload">The module.</param>
+    /// <returns>A new object each time.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="InvalidOperationException">WebAssembly was not installed in the realm.</exception>
+    /// <exception cref="WasmCompileException">The module uses what this realm does not offer.</exception>
+    /// <exception cref="WasmLimitException">The module exceeds a limit of this engine's <see cref="WasmLimits"/>.</exception>
+    /// <exception cref="JsLimitException">The engine's allocation limit does not allow for it, or the engine was
+    /// terminated.</exception>
+    public static JsObject NewModule(JsRealm realm, WasmModulePayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(realm);
+        ArgumentNullException.ThrowIfNull(payload);
+        if (!Installed.TryGetValue(realm, out Installation? installed))
+        {
+            throw new InvalidOperationException("WebAssembly was not installed in the realm.");
+        }
+
+        return Build(realm, installed.Options, installed.Intrinsics).NewModule(payload);
+    }
+
+    private sealed record Installation(WasmJavaScriptOptions Options, JsValue[] Intrinsics);
 
     // One binding for each realm, kept when its build is cut off so that the next attempt completes it.
     private static RealmBinding Build(JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics)
