@@ -46,12 +46,10 @@ wasm/jsapi/esm-integration/v128-tdz.tentative.any.js: 0/1
   v128 global exports should cause TDZ errors | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/mutable-global-export.wasm'"
 wasm/jsapi/esm-integration/wasm-import-wasm-export.tentative.any.js: 0/1
   Check import and export between WebAssembly modules | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/wasm-import-from-wasm.wasm'"
-wasm/jsapi/exception/basic.tentative.any.js: 0/5
-  Wasm function throws argument | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 25)"
-  Wasm function throws null | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 24)"
-  Wasm function throws integer | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 24)"
-  Imported JS function throws | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 43)"
-  Imported JS function throws, Wasm catches and rethrows | promise_test: Unhandled rejection with value: object "CompileError: illegal opcode (at byte 65)"
+wasm/jsapi/exception/basic.tentative.any.js: 2/5
+  Wasm function throws argument | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
+  Wasm function throws null | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
+  Wasm function throws integer | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
 wasm/jsapi/exception/constructor.tentative.any.js: 2/6
   name | Cannot convert undefined or null to object
   length | Cannot convert undefined or null to object
@@ -92,9 +90,45 @@ wasm/jsapi/function/table.tentative.any.js: 0/1
 wasm/jsapi/function/type.tentative.any.js: 0/2
   Check empty results and parameters | WebAssembly.Function is not a constructor
   Check all types | WebAssembly.Function is not a constructor
-wasm/jsapi/gc/casts.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 13)
-wasm/jsapi/gc/exported-object.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 12)
-wasm/jsapi/gc/i31.tentative.any.js: 0/0 harness: CompileError: malformed value type (at byte 15)
+wasm/jsapi/gc/casts.tentative.any.js: 0/11
+  anyref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
+  eqref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
+  structref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
+  arrayref casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
+  i31ref casts | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
+  funcref casts | A value of type (ref func) cannot cross between JavaScript and WebAssembly.
+  externref casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
+  null casts | A value of type nullref cannot cross between JavaScript and WebAssembly.
+  concrete struct casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
+  concrete array casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
+  concrete func casts | A value of type (ref #21) cannot cross between JavaScript and WebAssembly.
+wasm/jsapi/gc/exported-object.tentative.any.js: 0/19
+  property access | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  property assignment (strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  property assignment (non-strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  ownPropertyNames | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  defineProperty | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  delete (strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  delete (non-strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  getPrototypeOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  setPrototypeOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  isExtensible | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  preventExtensions | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  sealing | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  typeof | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  toString | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  valueOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  GC objects as map keys | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  GC objects as set element | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  GC objects as weak map keys | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+  GC objects as weak set element | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
+wasm/jsapi/gc/i31.tentative.any.js: 0/6
+  i31ref conversion to Number | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
+  Number conversion to i31ref | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
+  Check i31ref argument type | A value of type i31ref cannot cross between JavaScript and WebAssembly.
+  Numbers in i31 range are i31ref, not hostref | A value of type (ref any) cannot cross between JavaScript and WebAssembly.
+  i31ref global | A value of type i31ref cannot cross between JavaScript and WebAssembly.
+  i31ref table | A value of type i31ref cannot cross between JavaScript and WebAssembly.
 wasm/jsapi/global/constructor.any.js: 60/60
 wasm/jsapi/global/toString.any.js: 2/2
 wasm/jsapi/global/type.tentative.any.js: 0/13
@@ -138,41 +172,48 @@ wasm/jsapi/instance/constructor.any.js: 29/29
 wasm/jsapi/instance/exports.any.js: 4/4
 wasm/jsapi/instance/toString.any.js: 2/2
 wasm/jsapi/interface.any.js: 72/72
-wasm/jsapi/js-string/basic.any.js: did not run: CompileError: malformed function type (at byte 12)
-wasm/jsapi/js-string/constants.any.js: 7/40
+wasm/jsapi/js-string/basic.any.js: 0/0 harness: TypeError: Import "wasm:js-string" "test": the imports object has no object "wasm:js-string".
+wasm/jsapi/js-string/constants.any.js: 0/40
+  Untitled | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 1 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 2 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 3 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 4 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 5 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 6 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 7 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 8 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+  Untitled 9 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 10 | Import "" "": the imports object has no object "".
-  Untitled 11 | malformed value type (at byte 14)
+  Untitled 11 | Import "" "": the imports object has no object "".
   Untitled 12 | Import "" " ": the imports object has no object "".
-  Untitled 13 | malformed value type (at byte 15)
+  Untitled 13 | Import "" " ": the imports object has no object "".
   Untitled 14 | Import "" "0": the imports object has no object "".
-  Untitled 15 | malformed value type (at byte 15)
+  Untitled 15 | Import "" "0": the imports object has no object "".
   Untitled 16 | Import "" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 17 | malformed value type (at byte 100018)
+  Untitled 17 | Import "" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
   Untitled 18 | Import "" "😀": the imports object has no object "".
-  Untitled 19 | malformed value type (at byte 18)
+  Untitled 19 | Import "" "😀": the imports object has no object "".
   Untitled 20 | Import "'" "": the imports object has no object "'".
-  Untitled 21 | malformed value type (at byte 15)
+  Untitled 21 | Import "'" "": the imports object has no object "'".
   Untitled 22 | Import "'" " ": the imports object has no object "'".
-  Untitled 23 | malformed value type (at byte 16)
+  Untitled 23 | Import "'" " ": the imports object has no object "'".
   Untitled 24 | Import "'" "0": the imports object has no object "'".
-  Untitled 25 | malformed value type (at byte 16)
+  Untitled 25 | Import "'" "0": the imports object has no object "'".
   Untitled 26 | Import "'" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 27 | malformed value type (at byte 100019)
+  Untitled 27 | Import "'" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
   Untitled 28 | Import "'" "😀": the imports object has no object "'".
-  Untitled 29 | malformed value type (at byte 19)
+  Untitled 29 | Import "'" "😀": the imports object has no object "'".
   Untitled 30 | Import "strings" "": the imports object has no object "strings".
-  Untitled 31 | malformed value type (at byte 21)
+  Untitled 31 | Import "strings" "": the imports object has no object "strings".
   Untitled 32 | Import "strings" " ": the imports object has no object "strings".
-  Untitled 33 | malformed value type (at byte 22)
+  Untitled 33 | Import "strings" " ": the imports object has no object "strings".
   Untitled 34 | Import "strings" "0": the imports object has no object "strings".
-  Untitled 35 | malformed value type (at byte 22)
+  Untitled 35 | Import "strings" "0": the imports object has no object "strings".
   Untitled 36 | Import "strings" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 37 | malformed value type (at byte 100025)
+  Untitled 37 | Import "strings" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
   Untitled 38 | Import "strings" "😀": the imports object has no object "strings".
-  Untitled 39 | malformed value type (at byte 25)
+  Untitled 39 | Import "strings" "😀": the imports object has no object "strings".
 wasm/jsapi/js-string/imports.any.js: 0/1
   Untitled | assert_equals: expected 0 but got 2
 wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
