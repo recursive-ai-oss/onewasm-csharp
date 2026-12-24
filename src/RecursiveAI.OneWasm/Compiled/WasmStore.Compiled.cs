@@ -455,6 +455,10 @@ public sealed partial class WasmStore
         Interpret(instance, Enter(callee, instance, fp), fp);
     }
 
+    // Counts a loop turn for compiled code; true when the slice is over, or the store is to stop.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TurnDue() => --_fuel < 0 || _terminated;
+
     // Takes back what Enter counted and added to the depth, for a direct method to do again.
     private void UndoEnter(long units)
     {

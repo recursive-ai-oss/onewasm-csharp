@@ -11,7 +11,7 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// Turns what the decoder reports into the IL of one <see cref="DynamicMethod"/>. Every WebAssembly local is an
 /// IL local, and so is every operand slot, one for each type it has held: the IL stack is empty between
 /// instructions, and the JIT allocates registers across them. The frame's slots are used only to take the
-/// arguments, to call, and to return.
+/// arguments, to call, to return, and to hold what a loop has while the store does its own work.
 /// </summary>
 [RequiresDynamicCode("Emits IL.")]
 internal sealed class IlCompiler
@@ -20,6 +20,11 @@ internal sealed class IlCompiler
     // a frame with thousands of locals would use much of the host stack.
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
+
+    // The most values a loop moves around the store's own work (see EmitDueBlocks), which a loop with more would
+    // gain little from, and the most IL one of them takes to move.
+    private const int MaxMovedAroundRefill = 24;
+    private const int MovedBytes = 64;
 
     // What the delegate types of .NET hold besides the store, the instance and the frame.
     private const int MaxDirectParameters = 13;
@@ -74,6 +79,7 @@ internal sealed class IlCompiler
     private int _operandBase;
     private Block[] _blocks = new Block[8];
     private int _loops;
+    private readonly List<LoopHeader> _turning = [];
     private Label _enterLoop;
     private Label[] _table = [];
     private Label _tableDefault;
@@ -180,6 +186,7 @@ internal sealed class IlCompiler
         }
 
         compiler.ReturnNothing();
+        compiler.EmitDueBlocks();
         return compiler.Finish();
     }
 
@@ -427,12 +434,65 @@ internal sealed class IlCompiler
         }
     }
 
-    // One unit of work.
-    private void Count()
+    // Counts a loop turn and goes back to the header, by way of the loop's own block out of line when the turn
+    // makes work of the store's due.
+    private void Turn(LoopHeader loop)
     {
         LoadStore();
-        _il.Emit(OpCodes.Ldc_I8, 1L);
-        CallStore("Count");
+        CallStore("TurnDue");
+        _il.Emit(OpCodes.Brtrue, loop.Due);
+        _il.Emit(OpCodes.Br, loop.Header);
+        if (!loop.Turns)
+        {
+            loop.Turns = true;
+            _turning.Add(loop);
+        }
+    }
+
+    // What a loop does when work comes due, after the body. It is a call, and a value that lives across a call
+    // is one the .NET compiler keeps in memory for the whole loop, however rare the call. So every value the
+    // header holds goes to its frame slot before it and comes back after it, and none lives across. Where the
+    // method has no IL to spare for that, the values stay where they are.
+    private void EmitDueBlocks()
+    {
+        foreach (LoopHeader loop in _turning)
+        {
+            int values = _locals.Length + loop.Operands.Length;
+            bool move = values <= MaxMovedAroundRefill && _il.ILOffset + (values * MovedBytes) <= _maxIl;
+            _il.MarkLabel(loop.Due);
+            if (move)
+            {
+                for (int i = 0; i < _locals.Length; i++)
+                {
+                    WriteSlot(_localSlots[i], _localTypes[i], _locals[i]);
+                }
+
+                foreach ((int slot, WasmValueType type) in loop.Operands)
+                {
+                    WriteSlot(slot, type, Operand(slot, type));
+                }
+            }
+
+            LoadStore();
+            CallStore("Refill");
+            if (move)
+            {
+                for (int i = 0; i < _locals.Length; i++)
+                {
+                    ReadSlot(_localSlots[i], _localTypes[i]);
+                    _il.Emit(OpCodes.Stloc, _locals[i]);
+                }
+
+                foreach ((int slot, WasmValueType type) in loop.Operands)
+                {
+                    ReadSlot(slot, type);
+                    _il.Emit(OpCodes.Stloc, Operand(slot, type));
+                }
+            }
+
+            ReloadMemory();
+            _il.Emit(OpCodes.Br, loop.Header);
+        }
     }
 
     private void Begin(in BodyInfo body)
@@ -542,6 +602,14 @@ internal sealed class IlCompiler
         Require(info.Parameters);
         Require(info.Results);
         var block = new Block { Label = _il.DefineLabel() };
+        var operands = new (int, WasmValueType)[info.BaseSlot + info.Parameters.Length - _operandBase];
+        for (int i = 0; i < operands.Length; i++)
+        {
+            int slot = _operandBase + i;
+            operands[i] = (slot, slot < info.BaseSlot ? _types[slot] : info.Parameters[slot - info.BaseSlot]);
+        }
+
+        block.Loop = new LoopHeader(block.Label, _il.DefineLabel(), operands);
         SetBlock(info.Depth, block);
         if (_loops++ == _loop)
         {
@@ -656,12 +724,14 @@ internal sealed class IlCompiler
             }
         }
 
-        if (branch.TargetKind == LabelKind.Loop)
+        if (_blocks[branch.Depth].Loop is { } loop)
         {
-            Count();
+            Turn(loop);
         }
-
-        _il.Emit(OpCodes.Br, _blocks[branch.Depth].Label);
+        else
+        {
+            _il.Emit(OpCodes.Br, _blocks[branch.Depth].Label);
+        }
     }
 
     private void BranchIf(int conditionSlot, in BranchInfo branch)
@@ -1275,10 +1345,24 @@ internal sealed class IlCompiler
 
     private sealed class LeftInterpretedException : Exception;
 
+    // A loop: where a turn goes, where it goes when work is due, and the operands its header holds.
+    private sealed class LoopHeader(Label header, Label due, (int Slot, WasmValueType Type)[] operands)
+    {
+        public Label Header { get; } = header;
+
+        public Label Due { get; } = due;
+
+        public (int Slot, WasmValueType Type)[] Operands { get; } = operands;
+
+        /// <summary>A branch goes back to it, so it has a block out of line.</summary>
+        public bool Turns { get; set; }
+    }
+
     private struct Block
     {
         /// <summary>A loop's header; any other block's end.</summary>
         public Label Label;
+        public LoopHeader? Loop;
         public Label Else;
         public bool HasElse;
     }

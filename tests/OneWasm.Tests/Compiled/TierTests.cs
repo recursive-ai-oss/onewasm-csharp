@@ -119,6 +119,61 @@ public class TierTests
         Assert.NotNull(atLoops ? code.Loops![1]?.Body ?? code.Loops[0]?.Body : code.Entry.Body);
     }
 
+    // Long enough that the store's work comes due many times inside the loop, where compiled code puts every value
+    // in the frame around the call: locals of each type, operands below the loop and the loop's parameter. With
+    // many locals it calls without doing so.
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 40)]
+    [InlineData(true, 40)]
+    public void LoopValuesSurviveTheWorkThatComesDueInTheLoop(bool atLoops, int more)
+    {
+        string text = $$"""
+            (module
+              (memory 1)
+              (elem declare func $f)
+              (func $f (export "f") (param $n i32) (result i64)
+                (local $i i32) (local $l i64) (local $s f32) (local $d f64) (local $r funcref) {{string.Concat(Enumerable.Repeat("(local i32)", more))}}
+                (local.set $r (ref.func $f))
+                i64.const 7
+                f64.const 0.5
+                i32.const 0
+                (loop $next (param i32) (result i32)
+                  (local.set $l (i64.add (local.get $l) (i64.const 0x100000001)))
+                  (local.set $s (f32.add (local.get $s) (f32.const 1)))
+                  (local.set $d (f64.add (local.get $d) (f64.const 0.25)))
+                  (i32.store (i32.const 0) (i32.add (i32.load (i32.const 0)) (i32.const 3)))
+                  i32.const 2 i32.add
+                  (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))
+                i64.extend_i32_u
+                local.set $l_total
+                i64.trunc_f64_s local.get $l_total i64.add i64.add
+                local.get $l i64.add
+                (i64.trunc_f32_s (local.get $s)) i64.add
+                (i64.trunc_f64_s (local.get $d)) i64.add
+                (i64.extend_i32_u (i32.load (i32.const 0))) i64.add
+                (i64.extend_i32_u (ref.is_null (local.get $r))) i64.add))
+            """.Replace("(local $r funcref)", "(local $r funcref) (local $l_total i64)");
+        WasmStore interpreter = Store(WasmExecutionMode.InterpreterOnly);
+        WasmStore compiled = atLoops ? AtLoops() : Store(WasmExecutionMode.Eager);
+        WasmInstance expected = Wat.Load(text, store: interpreter);
+        WasmInstance actual = Wat.Load(text, store: compiled);
+
+        Assert.Equal(expected.Call("f", 100_000), actual.Call("f", 100_000));
+        Assert.Equal(interpreter.RemainingWork, compiled.RemainingWork);
+        var code = actual.GetFunction("f").Code!.Tiering;
+        Assert.NotNull(atLoops ? code.Loops![0]?.Body : code.Entry.Body);
+
+        // Running out stops both at the same turn.
+        interpreter.RemainingWork = compiled.RemainingWork = 54_321;
+        Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => expected.Call("f", 100_000)).Kind);
+        Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => actual.Call("f", 100_000)).Kind);
+        Assert.Equal(interpreter.RemainingWork, compiled.RemainingWork);
+        interpreter.RemainingWork = compiled.RemainingWork = 1000;
+        Assert.Equal(expected.Call("f", 0), actual.Call("f", 0));
+    }
+
     [Fact]
     public void DeepRecursionContinuesInTheInterpreter()
     {

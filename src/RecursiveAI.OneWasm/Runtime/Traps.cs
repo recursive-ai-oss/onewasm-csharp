@@ -5,8 +5,13 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// <summary>Throwing is kept out of line, so that the code around a check stays small.</summary>
 internal static class Traps
 {
+    // The .NET compiler learns that a method never returns by looking at it for inlining, which it does only to
+    // small ones; [DoesNotReturn] alone says nothing to it. Where it does not know, every value live across a
+    // bounds check is kept in memory for the sake of a way back that does not exist.
     [DoesNotReturn]
-    public static void Throw(WasmTrapKind kind) => throw new WasmTrapException(kind, kind switch
+    public static void Throw(WasmTrapKind kind) => throw Exception(kind);
+
+    private static WasmTrapException Exception(WasmTrapKind kind) => new(kind, kind switch
     {
         WasmTrapKind.Unreachable => "unreachable",
         WasmTrapKind.MemoryOutOfBounds => "out of bounds memory access",
