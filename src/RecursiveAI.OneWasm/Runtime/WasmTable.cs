@@ -23,7 +23,7 @@ public sealed class WasmTable : WasmExtern
     internal Span<object?> Elements => _elements.AsSpan(0, _count);
 
     /// <inheritdoc/>
-    public override WasmExternType Type => new WasmTableType(ElementType, (ulong)_count, _type.Maximum);
+    public override WasmExternType Type => _type with { Minimum = (ulong)_count };
 
     /// <summary>The number of elements.</summary>
     public long Length => _count;

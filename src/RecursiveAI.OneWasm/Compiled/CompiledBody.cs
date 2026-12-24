@@ -15,7 +15,7 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 /// function does. Null for a loop's header, and for a function with too many parameters.
 /// </param>
 /// <param name="Bytes">What a store is charged for using it: an estimate of the machine code and metadata.</param>
-/// <param name="StackBytes">An estimate of the host stack one activation takes, with the call that made it.</param>
+/// <param name="StackBytes">The most host stack one activation takes, with the call that made it.</param>
 internal sealed record CompiledBody(CompiledMethod Method, Delegate? Direct, int Bytes, int StackBytes)
 {
     private const int MaxIlBytes = 256 * 1024;

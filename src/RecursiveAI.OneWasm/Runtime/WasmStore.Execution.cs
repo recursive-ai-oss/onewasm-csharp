@@ -17,6 +17,9 @@ public sealed partial class WasmStore
     private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
 
     private readonly Account _account;
+
+    // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
+    private readonly Account _reservations;
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
 
@@ -49,7 +52,11 @@ public sealed partial class WasmStore
     private long _reserve;
     private long _sinceCheckpoint;
     private long _deadline;
+    private Timer? _alarm;
     private volatile bool _terminated;
+
+    // Set when running code must stop: the store was terminated, or the time is up.
+    private volatile bool _interrupt;
 
     internal void CheckValue(in WasmValue value, WasmValueType type, string parameter)
     {
@@ -201,6 +208,56 @@ public sealed partial class WasmStore
 
             // The clock is read when a slice ends, so this work must not inherit a longer one.
             EndSlice();
+            Continue();
+
+            // A loop turn can take any time, so slices alone would see the deadline late.
+            _alarm ??= new Timer(
+                static state =>
+                {
+                    if (((WeakReference<WasmStore>)state!).TryGetTarget(out WasmStore? store))
+                    {
+                        store.Alarm();
+                    }
+                },
+                new WeakReference<WasmStore>(this),
+                Timeout.Infinite,
+                Timeout.Infinite);
+            SetAlarm(deadline: _deadline, now);
+        }
+    }
+
+    private void SetAlarm(long deadline, long now)
+    {
+        // Rounded up, and no further ahead than a timer can be set; it looks again when it fires.
+        double milliseconds = Math.Ceiling((deadline - now) * 1000.0 / Stopwatch.Frequency);
+        _alarm!.Change((long)Math.Clamp(milliseconds, 1, int.MaxValue), Timeout.Infinite);
+    }
+
+    // On a thread of the pool.
+    private void Alarm()
+    {
+        long deadline = Volatile.Read(ref _deadline);
+        long now = Stopwatch.GetTimestamp();
+        if (now < deadline)
+        {
+            SetAlarm(deadline, now);
+            return;
+        }
+
+        _interrupt = true;
+        _attention = true;
+    }
+
+    // Takes back a request to stop that was for an earlier deadline.
+    private void Continue()
+    {
+        _interrupt = false;
+
+        // Terminate may have set the flag just before it was cleared.
+        Interlocked.MemoryBarrier();
+        if (_terminated)
+        {
+            _interrupt = true;
         }
     }
 
@@ -414,14 +471,16 @@ public sealed partial class WasmStore
         }
     }
 
-    private int GrowMemory(WasmInstance instance, uint delta)
+    private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
+
+    private int Grow(WasmMemory memory, uint delta)
     {
-        WasmMemory memory = instance.Memory!;
         long pages = memory.PageCount;
         if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
         {
-            // The new array is zeroed and the old bytes copied: charged before either happens.
-            Count(Work.ForBytes((pages + delta) * WasmMemory.PageSize));
+            // The new array is zeroed and the old bytes copied: charged before either happens. A shared memory
+            // stays where it is, and only what is added is zeroed.
+            Count(Work.ForBytes((memory.Shared is null ? pages + delta : delta) * WasmMemory.PageSize));
         }
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
@@ -457,7 +516,7 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Count(long units = 1)
     {
-        if ((_fuel -= units) < 0 || _terminated)
+        if ((_fuel -= units) < 0 || _interrupt)
         {
             Refill();
         }
@@ -465,31 +524,48 @@ public sealed partial class WasmStore
 
     private void Refill()
     {
-        // The units the last slice did not cover.
-        long owed = Math.Max(0, -_fuel);
-        _fuel = 0;
         ThrowIfTerminated();
-        _sinceCheckpoint += _slice;
-        _slice = 0;
-        if (_sinceCheckpoint >= CheckpointInterval)
+        bool timed = Limits.MaxExecutionTime is not null;
+        if (_fuel >= 0)
         {
-            _sinceCheckpoint = 0;
+            // Only the alarm asked. The accounts stay as they are, so that checkpoints do not move.
+            if (timed && Stopwatch.GetTimestamp() >= _deadline)
+            {
+                Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
+            }
+
+            Continue();
+            return;
+        }
+
+        // The units the last slice did not cover.
+        long owed = -_fuel;
+        _sinceCheckpoint += _slice + owed;
+        _fuel = 0;
+        _slice = 0;
+        bool spent = owed > _reserve;
+        _reserve = spent ? 0 : _reserve - owed;
+
+        // A checkpoint is due with the unit that goes past a multiple of the interval, however the work was cut
+        // into slices: the same calls in every execution mode. One call for all the multiples one charge passes.
+        if (_sinceCheckpoint > CheckpointInterval)
+        {
+            _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
             Checkpoint?.Invoke();
         }
 
-        bool timed = Limits.MaxExecutionTime is not null;
         if (timed && Stopwatch.GetTimestamp() >= _deadline)
         {
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
         }
 
-        if (_reserve <= 0 || owed > _reserve)
+        if (spent)
         {
-            _reserve = 0;
             Traps.Limit(WasmLimitKind.Work, "The work budget ran out.");
         }
 
-        long slice = Math.Max(1, CheckpointInterval - _sinceCheckpoint);
+        // Never past the next checkpoint.
+        long slice = Math.Max(0, CheckpointInterval - _sinceCheckpoint);
         if (timed)
         {
             slice = Math.Min(slice, 1000);
@@ -502,10 +578,10 @@ public sealed partial class WasmStore
             _attention = true;
         }
 
-        slice = Math.Min(_reserve, Math.Max(owed, slice));
+        slice = Math.Min(_reserve, slice);
         _slice = slice;
         _reserve -= slice;
-        _fuel = slice - owed;
+        _fuel = slice;
     }
 
     // Fields, so that using them in the interpreter's loop needs no inlining.

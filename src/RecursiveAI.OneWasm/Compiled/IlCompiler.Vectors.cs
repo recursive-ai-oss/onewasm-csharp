@@ -13,10 +13,7 @@ internal sealed partial class IlCompiler
 {
     private static MethodInfo VectorHelper(string name) => Method(typeof(VectorOperations), name);
 
-    // Every call a vector instruction makes is emitted here.
-    private void EmitVectorCall(MethodInfo method) => _il.Emit(OpCodes.Call, method);
-
-    private void CallVector(string name) => EmitVectorCall(VectorHelper(name));
+    private void CallVector(string name) => EmitCall(VectorHelper(name));
 
     private void ReadVectorSlot(int slot)
     {
@@ -74,11 +71,11 @@ internal sealed partial class IlCompiler
     {
         if (type == WasmValueType.F32)
         {
-            EmitVectorCall(Helper(nameof(Operations.I32ReinterpretF32)));
+            EmitCall(Helper(nameof(Operations.I32ReinterpretF32)));
         }
         else if (type == WasmValueType.F64)
         {
-            EmitVectorCall(Helper(nameof(Operations.I64ReinterpretF64)));
+            EmitCall(Helper(nameof(Operations.I64ReinterpretF64)));
         }
 
         CallVector(type == WasmValueType.I32 || type == WasmValueType.F32
@@ -96,11 +93,11 @@ internal sealed partial class IlCompiler
         else if (type == WasmValueType.F32)
         {
             _il.Emit(OpCodes.Conv_I4);
-            EmitVectorCall(Helper(nameof(Operations.F32ReinterpretI32)));
+            EmitCall(Helper(nameof(Operations.F32ReinterpretI32)));
         }
         else if (type == WasmValueType.F64)
         {
-            EmitVectorCall(Helper(nameof(Operations.F64ReinterpretI64)));
+            EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
     }
 
@@ -123,7 +120,7 @@ internal sealed partial class IlCompiler
         {
             case VectorShape.Load:
                 CallVector($"Load{size}");
-                EmitVectorCall(vector.Operation!.Method);
+                EmitCall(vector.Operation!.Method);
                 break;
             case VectorShape.Store:
                 Load(first + 1, WasmValueType.V128);
@@ -149,12 +146,12 @@ internal sealed partial class IlCompiler
             case VectorShape.Splat:
                 Load(first, vector.Scalar);
                 ToBits(vector.Scalar);
-                EmitVectorCall(vector.Operation!.Method);
+                EmitCall(vector.Operation!.Method);
                 break;
             case VectorShape.Extract:
                 Load(first, WasmValueType.V128);
                 Int(lane);
-                EmitVectorCall(vector.Operation!.Method);
+                EmitCall(vector.Operation!.Method);
                 FromBits(vector.Scalar);
                 break;
             case VectorShape.Replace:
@@ -162,7 +159,7 @@ internal sealed partial class IlCompiler
                 Int(lane);
                 Load(first + 2, vector.Scalar);
                 ToBits(vector.Scalar);
-                EmitVectorCall(vector.Operation!.Method);
+                EmitCall(vector.Operation!.Method);
                 break;
             default:
                 int slot = first;
@@ -172,7 +169,7 @@ internal sealed partial class IlCompiler
                     slot += FrameLayout.Width(type);
                 }
 
-                EmitVectorCall(vector.Operation!.Method);
+                EmitCall(vector.Operation!.Method);
                 break;
         }
 

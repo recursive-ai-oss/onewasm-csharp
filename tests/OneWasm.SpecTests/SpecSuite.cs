@@ -71,6 +71,9 @@ internal static class SpecSuite
     /// <summary>Set to 1 for scripts written in the syntax of release 1.0.</summary>
     public const string LegacyVariable = "ONEWASM_SPEC_LEGACY";
 
+    /// <summary>The folder of the threads proposal's tests, listed like a release.</summary>
+    public const string Threads = "threads";
+
     private static readonly TimeSpan FileTimeout = TimeSpan.FromSeconds(60);
 
     /// <summary>The suite folder, or null when it has not been fetched.</summary>
@@ -86,7 +89,16 @@ internal static class SpecSuite
         // The older exception form is outside test/core; releases that have it list it under "legacy/".
         string legacy = Path.Combine(Location!, tag, "test", "legacy", "exceptions", "core");
         IEnumerable<(string, string)> older = Directory.Exists(legacy) ? Files(legacy, $"{tag}/legacy") : [];
-        return [.. Files(root, tag).Concat(older)
+        IEnumerable<(string, string)> scripts = Files(root, tag);
+        if (tag == Threads)
+        {
+            // The proposal's repository also holds an old copy of the whole core suite, which the releases cover.
+            // Of it, only the two files with shared memories are the proposal's own.
+            scripts = scripts.Where(script => script.Item1.StartsWith($"{tag}/threads/", StringComparison.Ordinal)
+                || script.Item1 == $"{tag}/memory.wast" || script.Item1 == $"{tag}/exports.wast");
+        }
+
+        return [.. scripts.Concat(older)
             .OrderBy(script => script.Item1, StringComparer.Ordinal)];
     }
 
