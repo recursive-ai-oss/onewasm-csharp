@@ -26,6 +26,7 @@ public sealed partial class WasmStore
         _account = new Account(Limits.MaxStoreBytes);
         _stackCharge = new Charge(_account);
         _reserve = Math.Max(0, Limits.MaxWork);
+        _maxCallDepth = Limits.MaxCallDepth;
     }
 
     /// <summary>The store's bounds.</summary>
