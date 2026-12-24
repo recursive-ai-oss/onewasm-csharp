@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.Intrinsics;
 using System.Text;
 
 namespace RecursiveAI.OneWasm.Fuzz;
@@ -160,7 +161,9 @@ internal static class TierFuzzer
                 t == WasmValueType.I32 ? (WasmValue)(int)ModuleGenerator.Interesting(random)
                 : t == WasmValueType.I64 ? (WasmValue)ModuleGenerator.Interesting(random)
                 : t == WasmValueType.F32 ? (WasmValue)BitConverter.Int32BitsToSingle((int)ModuleGenerator.FloatBits(random, false))
-                : BitConverter.Int64BitsToDouble(ModuleGenerator.FloatBits(random, true))),
+                : t == WasmValueType.F64 ? BitConverter.Int64BitsToDouble(ModuleGenerator.FloatBits(random, true))
+                : WasmValue.FromVector128(Vector128.Create(
+                    ModuleGenerator.Interesting(random), ModuleGenerator.FloatBits(random, true)).AsByte())),
         ];
         string end;
         string text;

@@ -77,9 +77,8 @@ public class TierTests
     }
 
     [Theory]
-    [InlineData("(param v128)")]
-    [InlineData("(local v128)")]
-    [InlineData("v128.const i64x2 0 0 drop")]
+    [InlineData("(local anyref)")]
+    [InlineData("i32.const 0 ref.i31 drop")]
     public void WhatCannotBeCompiledYetStaysInterpreted(string body)
     {
         WasmStore store = Store(WasmExecutionMode.Eager);

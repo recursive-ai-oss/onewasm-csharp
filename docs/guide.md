@@ -16,8 +16,8 @@ whether compiling would succeed. A function is translated for the interpreter at
 Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under
 NativeAOT). Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses:
 `Auto` (the default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first
-call and so starts slowly. Functions that use vectors, exceptions, typed references or collected objects, or
-make tail calls, and very large ones are always interpreted. Compiled code has an allowance of its own, an
+call and so starts slowly. Functions that use exceptions, typed references or collected objects, or make tail
+calls, and very large ones are always interpreted. Compiled code has an allowance of its own, an
 eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 
