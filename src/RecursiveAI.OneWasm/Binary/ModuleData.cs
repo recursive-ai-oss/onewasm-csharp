@@ -11,43 +11,53 @@ internal sealed class ModuleData
     /// <summary>The limits it was compiled with.</summary>
     public required WasmLimits Limits { get; init; }
 
-    public WasmFunctionType[] Types { get; init; } = [];
+    public WasmFunctionType[] Types { get; set; } = [];
 
-    public ImportEntry[] Imports { get; init; } = [];
+    public ImportEntry[] Imports { get; set; } = [];
 
     /// <summary>Index into <see cref="Types"/> for every function.</summary>
-    public int[] FunctionTypes { get; init; } = [];
+    public int[] FunctionTypes { get; set; } = [];
 
-    public int ImportedFunctionCount { get; init; }
+    public int ImportedFunctionCount { get; set; }
 
-    public WasmTableType[] Tables { get; init; } = [];
+    public WasmTableType[] Tables { get; set; } = [];
 
-    public int ImportedTableCount { get; init; }
+    public int ImportedTableCount { get; set; }
 
-    public WasmMemoryType[] Memories { get; init; } = [];
+    public WasmMemoryType[] Memories { get; set; } = [];
 
-    public int ImportedMemoryCount { get; init; }
+    public int ImportedMemoryCount { get; set; }
 
-    public GlobalEntry[] Globals { get; init; } = [];
+    public GlobalEntry[] Globals { get; set; } = [];
 
-    public int ImportedGlobalCount { get; init; }
+    public int ImportedGlobalCount { get; set; }
 
-    public ExportEntry[] Exports { get; init; } = [];
+    public ExportEntry[] Exports { get; set; } = [];
 
     /// <summary>The start function's index, or -1.</summary>
-    public int StartFunction { get; init; } = -1;
+    public int StartFunction { get; set; } = -1;
 
-    public ElementSegment[] Elements { get; init; } = [];
+    public ElementSegment[] Elements { get; set; } = [];
 
-    public DataSegment[] Data { get; init; } = [];
+    public DataSegment[] Data { get; set; } = [];
 
     /// <summary>
     /// One per defined function (index minus <see cref="ImportedFunctionCount"/>): the code entry without its
     /// size prefix, so local declarations first, then the expression.
     /// </summary>
-    public ByteRange[] Bodies { get; init; } = [];
+    public ByteRange[] Bodies { get; set; } = [];
 
-    public CustomEntry[] CustomSections { get; init; } = [];
+    public CustomEntry[] CustomSections { get; set; } = [];
+
+    /// <summary>The data count section's value, or -1 without one.</summary>
+    public int DataCount { get; set; } = -1;
+
+    private bool[]? _declared;
+
+    /// <summary>Whether <c>ref.func</c> in a body may name this function: it appears outside the bodies.</summary>
+    public bool IsDeclaredFunction(int index) => _declared is not null && _declared[index];
+
+    public void DeclareFunction(int index) => (_declared ??= new bool[FunctionTypes.Length])[index] = true;
 }
 
 internal readonly record struct ImportEntry(string Module, string Name, WasmExternType Type);
