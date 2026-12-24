@@ -11,12 +11,12 @@ public sealed class WasmMemory : WasmExtern
 
     private readonly ulong? _maximum;
     private readonly Runtime.Charge _charge;
-    private byte[] _buffer;
+    internal byte[] Bytes;
 
     internal WasmMemory(WasmStore store, byte[] buffer, ulong? maximum, Runtime.Charge charge)
         : base(store)
     {
-        _buffer = buffer;
+        Bytes = buffer;
         _maximum = maximum;
         _charge = charge;
     }
@@ -37,7 +37,7 @@ public sealed class WasmMemory : WasmExtern
     /// The bytes themselves, not a copy; its length is the memory's size. Growing replaces the array, so do not
     /// keep it across a call into WebAssembly or out to a host function.
     /// </summary>
-    public byte[] Buffer => _buffer;
+    public byte[] Buffer => Bytes;
 
     /// <summary>
     /// Adds zeroed pages. Just under 2 GiB is the most a memory can hold, whatever maximum it declares.
@@ -64,12 +64,12 @@ public sealed class WasmMemory : WasmExtern
             try
             {
                 var grown = new byte[bytes];
-                _buffer.CopyTo(grown, 0);
-                _buffer = grown;
+                Bytes.CopyTo(grown, 0);
+                Bytes = grown;
             }
             catch (OutOfMemoryException)
             {
-                _charge.TryResize(_buffer.Length);
+                _charge.TryResize(Bytes.Length);
                 return -1;
             }
         }

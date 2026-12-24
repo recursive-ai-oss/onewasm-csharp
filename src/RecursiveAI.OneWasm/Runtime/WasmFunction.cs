@@ -42,7 +42,7 @@ public sealed class WasmFunction : WasmExtern
     }
 
     /// <summary>The instance that defines it, or null for a host function.</summary>
-    internal WasmInstance? Instance { get; init; }
+    internal WasmInstance? Instance;
 
     internal WasmHostCallback? Host { get; init; }
 

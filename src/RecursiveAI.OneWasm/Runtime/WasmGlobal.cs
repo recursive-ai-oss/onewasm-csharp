@@ -33,9 +33,10 @@ public sealed class WasmGlobal : WasmExtern
     }
 
     // The value as a frame slot holds it, for code to read and write without a WasmValue in between.
-    internal ulong Low { get; set; }
+    // Fields: the compiler may leave a property's accessor as a call in a method as large as the interpreter's.
+    internal ulong Low;
 
-    internal ulong High { get; set; }
+    internal ulong High;
 
-    internal object? Reference { get; set; }
+    internal object? Reference;
 }

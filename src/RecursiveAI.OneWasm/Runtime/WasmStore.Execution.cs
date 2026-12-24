@@ -421,5 +421,12 @@ public sealed partial class WasmStore
         _fuel = slice - owed;
     }
 
-    private readonly record struct Frame(WasmInstance Instance, Instruction[] Code, int Pc, int Base);
+    // Fields, so that reading them in the interpreter's loop needs no inlining.
+    private readonly struct Frame(WasmInstance instance, Instruction[] code, int pc, int fp)
+    {
+        public readonly WasmInstance Instance = instance;
+        public readonly Instruction[] Code = code;
+        public readonly int Pc = pc;
+        public readonly int Base = fp;
+    }
 }
