@@ -21,16 +21,18 @@ internal sealed partial class CodeWalker
             case Opcode.StructNewDefault:
             {
                 TypeDefinition type = CompositeType(CompositeKind.Struct, out index);
-                for (int i = type.Fields.Length - 1; i >= 0; i--)
+                if (opcode == Opcode.StructNew)
                 {
-                    if (opcode == Opcode.StructNew)
+                    // Once unreachable code has no operands left the rest match too: an instruction of a few bytes
+                    // must not cost as much as its type has fields.
+                    for (int i = type.Fields.Length - 1; i >= 0 && !OutOfOperands; i--)
                     {
                         Pop(type.Fields[i].Type);
                     }
-                    else if (!type.Fields[i].Type.IsDefaultable)
-                    {
-                        throw Reader.Error("type mismatch: a field has no default", offset);
-                    }
+                }
+                else if (!type.IsDefaultable)
+                {
+                    throw Reader.Error("type mismatch: a field has no default", offset);
                 }
 
                 Push(new WasmValueType(type, true));
@@ -98,7 +100,7 @@ internal sealed partial class CodeWalker
                         WasmLimitKind.Types, $"An array.new_fixed takes more than {WasmLimits.MaxFields} operands.");
                 }
 
-                for (uint i = 0; i < count; i++)
+                for (uint i = 0; i < count && !OutOfOperands; i++)
                 {
                     Pop(valueType);
                 }
@@ -242,7 +244,8 @@ internal sealed partial class CodeWalker
                 bool toAny = opcode == Opcode.AnyConvertExtern;
                 WasmValueType from = Pop(toAny ? WasmValueType.ExternRef : WasmValueType.AnyRef);
                 valueType = toAny ? WasmValueType.AnyRef : WasmValueType.ExternRef;
-                if (from != default && !from.IsNullable)
+                // An unknown operand of unreachable code may be taken as non-null, which fits more uses.
+                if (!from.IsNullable)
                 {
                     valueType = valueType.AsNonNull();
                 }

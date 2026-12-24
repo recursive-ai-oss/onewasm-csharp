@@ -160,3 +160,53 @@ public class ObjectTests
             Assert.Throws<WasmLimitException>(() => WasmModule.Compile(WasmText.ToBinary(text))).Kind;
     }
 }
+
+/// <summary>Cases the official scripts leave out.</summary>
+public class ObjectEdgeTests
+{
+    [Fact]
+    public void ReturnedFramesDoNotHoldObjectsAgainstTheLimit()
+    {
+        WasmInstance instance = Wat.Load(
+            """
+            (module
+              (type $bytes (array (mut i8)))
+              (func $big (local i32 i32 i32 i32 i32 i32 i32 i32) (local $held (ref null $bytes))
+                (local.set $held (array.new_default $bytes (i32.const 700000))))
+              (func (export "run") (result i32)
+                (call $big)
+                (array.len (array.new_default $bytes (i32.const 700000)))))
+            """,
+            store: new WasmStore(new WasmLimits { MaxStoreBytes = 1 << 20 }));
+
+        Assert.Equal(700000, instance.Call("run").AsInt32());
+    }
+
+    [Theory]
+    [InlineData("funcref")]
+    [InlineData("exnref")]
+    public void AHostObjectIsNotAFunctionOrAnException(string type)
+    {
+        WasmInstance instance = Wat.Load($"(module (func (export \"take\") (param {type})))");
+        WasmValueType wanted = type == "funcref" ? WasmValueType.FuncRef : WasmValueType.ExnRef;
+
+        Assert.Throws<ArgumentException>(() => instance.Call("take", WasmValue.FromReference(wanted, "text")));
+    }
+
+    [Fact]
+    public void AConversionInUnreachableCodeMayBeNonNull() => Wat.Load(
+        """
+        (module
+          (func (result (ref any)) (unreachable) (any.convert_extern))
+          (func (result (ref extern)) (unreachable) (extern.convert_any)))
+        """);
+
+    [Fact]
+    public void StructuresInUnreachableCodeNeedNoOperands() => Wat.Load(
+        """
+        (module
+          (type $pair (struct (field i32) (field i64)))
+          (func (result (ref $pair)) (unreachable) (struct.new $pair))
+          (func (result (ref $pair)) (unreachable) (i64.const 1) (struct.new $pair)))
+        """);
+}

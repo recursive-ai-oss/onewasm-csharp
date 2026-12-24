@@ -3,7 +3,8 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// <summary>
 /// What work costs, for every way of running code. A call and a loop turn are one unit each. What a single
 /// instruction does in proportion to a number is charged by size on top: a unit for every 64 bytes it
-/// allocates, clears or copies (a table element or a value slot counts as 8), rounded down.
+/// allocates, clears or copies (a table element or a value slot counts as 8), rounded down. The search for an
+/// exception's handler is a unit for each frame, <c>try</c> and clause it looks at.
 /// </summary>
 internal static class Work
 {
@@ -11,6 +12,9 @@ internal static class Work
 
     // The most a bulk operation does between two looks at the budget.
     private const int StepBytes = 64 << 10;
+
+    /// <summary>The most a search for a handler looks at between two looks at the budget.</summary>
+    public const int SearchSteps = 1024;
 
     public static long ForBytes(long bytes) => bytes / BytesPerUnit;
 

@@ -132,7 +132,7 @@ internal abstract class WasmArray(RuntimeType type) : WasmObject(type)
 {
     public abstract int Length { get; }
 
-    public static long Bytes(long length, int size) => 48 + (length * (size == 0 ? 8 : size));
+    public static long Bytes(long length, int size) => 64 + (length * (size == 0 ? 8 : size));
 }
 
 /// <summary>An array of numbers or vectors, as little-endian bytes.</summary>
@@ -246,7 +246,9 @@ internal static class Casts
             0x6C => value is I31,
             0x6B => value is WasmStruct,
             0x6A => value is WasmArray,
-            0x6E or 0x70 or 0x6F or 0x69 => true,
+            0x70 => value is WasmFunction,
+            0x69 => value is WasmThrownException,
+            0x6E or 0x6F => true,
             _ => false,
         };
     }

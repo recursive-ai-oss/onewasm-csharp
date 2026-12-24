@@ -171,7 +171,7 @@ internal sealed partial class RealmBinding
             return exported;
         }
 
-        WasmFunction host = _engine.Store.CreateFunction(type, (_, arguments, results) =>
+        WasmFunction host = _engine.Store.CreateFunction(type, Throwing((_, arguments, results) =>
         {
             RequireScriptTypes(type);
             var args = new JsValue[arguments.Length];
@@ -198,7 +198,7 @@ internal sealed partial class RealmBinding
                     results[i] = ToWasm(_realm.Get(values, i.ToString(System.Globalization.CultureInfo.InvariantCulture)), type.Results[i]);
                 }
             }
-        });
+        }));
         _engine.HostFunctionNames.Add(host, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return host;
     }

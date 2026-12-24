@@ -142,10 +142,7 @@ public sealed class WasmModule
         WasmExternalKind.Function => Data.Types[Data.FunctionTypes[export.Index]].Function!,
         WasmExternalKind.Table => Data.Tables[export.Index],
         WasmExternalKind.Memory => Data.Memories[export.Index],
-        WasmExternalKind.Tag => new WasmTagType(Data.Types[Data.Tags[export.Index]].Function!.Parameters.AsSpan())
-        {
-            Definition = Data.Types[Data.Tags[export.Index]],
-        },
+        WasmExternalKind.Tag => Data.TagType(Data.Tags[export.Index]),
         _ => Data.Globals[export.Index].Type,
     };
 }

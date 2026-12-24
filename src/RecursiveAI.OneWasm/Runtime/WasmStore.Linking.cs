@@ -71,10 +71,7 @@ public sealed partial class WasmStore
         for (; tags < instance.Tags.Length; tags++)
         {
             // Its charge is part of the instance's, which lasts as long as any of these tags.
-            instance.Tags[tags] = new WasmTag(this, new WasmTagType(data.Types[data.Tags[tags]].Function!.Parameters.AsSpan())
-            {
-                Definition = data.Types[data.Tags[tags]],
-            })
+            instance.Tags[tags] = new WasmTag(this, data.TagType(data.Tags[tags]))
             {
                 Charge = charge,
             };
@@ -148,11 +145,7 @@ public sealed partial class WasmStore
             + (8L * data.Tables.Length) + (96L * (data.Tables.Length - data.ImportedTableCount))
             + (96L * (data.Memories.Length - data.ImportedMemoryCount))
             + (8L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length
-            + (8L * data.Tags.Length);
-        for (int i = data.ImportedTagCount; i < data.Tags.Length; i++)
-        {
-            bytes += 96 + data.Types[data.Tags[i]].Function!.Parameters.Length;
-        }
+            + (8L * data.Tags.Length) + (96L * (data.Tags.Length - data.ImportedTagCount));
 
         foreach (ElementSegment segment in data.Elements)
         {

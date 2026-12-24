@@ -56,6 +56,9 @@ internal sealed class Account(long limit)
         return false;
     }
 
+    /// <summary>Lets the next refusal collect at once, after references have been dropped.</summary>
+    public void CollectAgain() => _collectedAt = 0;
+
     public void Remove(long bytes) => Interlocked.Add(ref _bytes, -bytes);
 }
 

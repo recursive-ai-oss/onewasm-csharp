@@ -44,6 +44,8 @@ internal sealed partial class CodeWalker(ModuleData module)
     // In a constant expression, how many globals may be read; -1 in a function body.
     private int _constantGlobals = -1;
 
+    private bool OutOfOperands => _frames[_frameCount - 1] is { Unreachable: true } frame && _count == frame.Height;
+
     private bool Live => _frames[_frameCount - 1] is { Reported: true, Unreachable: false };
 
     private int Top => _operandBase + _slots;
@@ -55,8 +57,9 @@ internal sealed partial class CodeWalker(ModuleData module)
         WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]].Function!;
         _constantGlobals = -1;
         _requiresSet = false;
-        _set.Clear();
-        _setOrder.Clear();
+
+        // Not HashSet.Clear, which costs as much as the largest function before this one needed.
+        Unset(0);
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
         _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length);
         ReadLocals(type);

@@ -302,6 +302,40 @@ public sealed partial class WasmStore
 
     private void Object(WasmInstance instance, in Instruction i, Span<ulong> f, int fp)
     {
+        try
+        {
+            ObjectInstruction(instance, in i, f, fp);
+        }
+        catch (WasmLimitException refused) when (refused.Kind == WasmLimitKind.Memory && ForgetDeadReferences(instance, fp, in i))
+        {
+            // Refused while returned frames still held objects: without them there may be room.
+            ObjectInstruction(instance, in i, f, fp);
+        }
+    }
+
+    // Above an allocating instruction's operands nothing is live, but calls that have returned leave references
+    // there. Says whether it dropped any.
+    private bool ForgetDeadReferences(WasmInstance instance, int fp, in Instruction i)
+    {
+        int operands = i.Op switch
+        {
+            Op.StructNew => instance.Types[i.B]!.Definition.Layout.Slots,
+            Op.ArrayNewFixed => 2 * i.C,
+            _ => 3,
+        };
+        long from = (long)fp + i.A + operands;
+        if (from >= _highWater || _references.AsSpan((int)from, _highWater - (int)from).IndexOfAnyExcept((object?)null) < 0)
+        {
+            return false;
+        }
+
+        Array.Clear(_references, (int)from, _highWater - (int)from);
+        _account.CollectAgain();
+        return true;
+    }
+
+    private void ObjectInstruction(WasmInstance instance, in Instruction i, Span<ulong> f, int fp)
+    {
         object?[] references = _references;
         int slot = fp + i.A;
         switch (i.Op)

@@ -60,6 +60,9 @@ internal sealed class TypeDefinition
     /// <summary>A structure's fields, or an array's one element type.</summary>
     public FieldType[] Fields { get; private set; } = [];
 
+    /// <summary>For a structure, whether every field has a default value.</summary>
+    public bool IsDefaultable { get; private set; }
+
     public StructLayout Layout => _layout ?? Volatile.Read(ref _layout) ?? MakeLayout();
 
     /// <summary>Constant time: each type knows its chain of supertypes by depth, built when first asked for.</summary>
@@ -124,12 +127,21 @@ internal sealed class TypeDefinition
         string key = Key(group, first, earlier);
         lock (Gate)
         {
-            if (Groups.TryGetValue(key, out WeakReference<TypeDefinition[]>? known) && known.TryGetTarget(out TypeDefinition[]? existing))
+            if (Find(key) is { } known)
             {
-                return existing;
+                return known;
+            }
+        }
+
+        // Made outside the lock, so that a module with large types does not hold up every other compile.
+        TypeDefinition[] made = Make(group, first, earlier, offset);
+        lock (Gate)
+        {
+            if (Find(key) is { } raced)
+            {
+                return raced;
             }
 
-            TypeDefinition[] made = Make(group, first, earlier, offset);
             if (Groups.Count >= _sweepAt)
             {
                 foreach ((string name, WeakReference<TypeDefinition[]> entry) in Groups)
@@ -147,6 +159,11 @@ internal sealed class TypeDefinition
             return made;
         }
     }
+
+    private static TypeDefinition[]? Find(string key) =>
+        Groups.TryGetValue(key, out WeakReference<TypeDefinition[]>? known) && known.TryGetTarget(out TypeDefinition[]? found)
+            ? found
+            : null;
 
     /// <summary>The type of a function type made by the host: final, without supertype, in a group of its own.</summary>
     public static TypeDefinition Of(WasmFunctionType type)
@@ -277,6 +294,7 @@ internal sealed class TypeDefinition
                 }
 
                 made[i].Fields = fields;
+                made[i].IsDefaultable = Array.TrueForAll(fields, static f => f.Type.IsDefaultable);
             }
         }
 
