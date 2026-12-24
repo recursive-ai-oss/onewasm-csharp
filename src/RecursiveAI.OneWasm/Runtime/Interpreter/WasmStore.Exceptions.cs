@@ -134,7 +134,7 @@ public sealed partial class WasmStore
         if (clause.PushesException || clause.KeptDepth != 0)
         {
             thrown ??= Materialize(tag, source);
-            thrown.Retain(_account);
+            thrown.Retain(this);
         }
 
         if (width != 0)
@@ -177,7 +177,7 @@ public sealed partial class WasmStore
         }
 
         var exception = new WasmThrownException(tag, values);
-        exception.Retain(_account);
+        exception.Retain(this);
         return exception;
     }
 
