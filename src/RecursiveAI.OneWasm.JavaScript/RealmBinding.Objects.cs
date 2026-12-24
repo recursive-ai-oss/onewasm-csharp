@@ -18,7 +18,8 @@ internal sealed partial class RealmBinding
         WasmGlobal global => _engine.Globals.TryGetValue(global, out JsObject? g)
             ? g
             : Remember(_engine.Globals, global, _global.NewObject(new GlobalBox(global))),
-        _ => throw TypeError("WebAssembly.Tag is not supported yet."),
+        WasmTag tag => TagObject(tag),
+        _ => throw new InvalidOperationException("Unknown kind of export."),
     };
 
     private static JsObject Remember<TKey>(

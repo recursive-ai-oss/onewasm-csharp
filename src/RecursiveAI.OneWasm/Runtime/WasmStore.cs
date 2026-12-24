@@ -33,6 +33,8 @@ public sealed partial class WasmStore
     /// <summary>The store's bounds.</summary>
     public WasmLimits Limits { get; }
 
+    internal Account Account => _account;
+
     /// <summary>
     /// The work still allowed, counted at calls and loop turns; starts at <see cref="WasmLimits.MaxWork"/>.
     /// Set it to give a new budget. When it runs out a <see cref="WasmLimitException"/> is thrown.

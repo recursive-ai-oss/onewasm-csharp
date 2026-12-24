@@ -19,10 +19,9 @@ public sealed class WasmThrownException : WasmException
     /// <param name="tag">What it is.</param>
     /// <param name="values">What it carries, matching the tag's type.</param>
     /// <exception cref="ArgumentException">The values do not match the tag or belong to another store.</exception>
+    /// <exception cref="WasmLimitException">The tag's store has no memory left to charge it to.</exception>
     public WasmThrownException(WasmTag tag, params ReadOnlySpan<WasmValue> values)
-        : this(Checked(tag, values), values.ToArray())
-    {
-    }
+        : this(Checked(tag, values), values.ToArray()) => Retain(tag.Store.Account);
 
     internal WasmThrownException(WasmTag tag, WasmValue[] values)
         : base("A WebAssembly exception was not caught.")
@@ -39,7 +38,7 @@ public sealed class WasmThrownException : WasmException
 
     internal ReadOnlySpan<WasmValue> ValueSpan => _values;
 
-    // Charged once, when the engine makes it or first keeps it, and given back when it is collected.
+    // Charged once, when it is made for a host or by a handler that keeps it, and given back when it is collected.
     internal void Retain(Account account)
     {
         if (_charge is null)
