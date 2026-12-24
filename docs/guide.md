@@ -199,6 +199,12 @@ JsValue result = engine.Evaluate("""
 Console.WriteLine(engine.ToDisplayString(result)); // 42
 ```
 
+### Objects and strings
+
+Structures and arrays reach script as objects without properties or a prototype, the same object each time;
+small integers cross as `i31` values. The compile options `builtins: ['js-string']` and
+`importedStringConstants` are accepted by `validate`, `compile`, `instantiate` and `new WebAssembly.Module`.
+
 ### Refusing to compile
 
 `RefuseCompile` lets the host forbid script from compiling, for a content security policy for instance. It is

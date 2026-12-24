@@ -118,17 +118,15 @@ public class ApiTests
     [InlineData("(module (func (param anyref)))")]
     [InlineData("(module (type $f (func)) (func (param (ref null $f))))")]
     [InlineData("(module (func (drop (ref.i31 (i32.const 0)))))")]
-    [InlineData("(module (func (drop (ref.eq (ref.null func) (ref.null func)))))")]
+    [InlineData("(module (func (drop (ref.eq (ref.null eq) (ref.null eq)))))")]
     [InlineData("(module (func (drop (ref.as_non_null (ref.null func)))))")]
-    public void CollectedObjectsAreNotOfferedToScript(string text)
+    public void CollectedObjectsAreOfferedToScript(string text)
     {
         byte[] module = WasmText.ToBinary(text);
         string bytes = string.Join(',', module);
         ScriptEngine engine = Engine();
-        Assert.Equal("false", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
-        Assert.Equal(
-            "CompileError",
-            Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
+        Assert.Equal("true", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
+        Assert.Equal("object", Run(engine, $"typeof new WebAssembly.Module(new Uint8Array([{bytes}]))"));
     }
 
     [Fact]

@@ -13,6 +13,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="$(PackagePrefix).OneWasm.JavaScript" />
     <InternalsVisibleTo Include="OneWasm.Tests" />
+    <InternalsVisibleTo Include="OneWasm.JavaScript.Tests" />
     <InternalsVisibleTo Include="OneWasm.SpecTests" />
     <InternalsVisibleTo Include="OneWasm.Fuzz" />
   </ItemGroup>

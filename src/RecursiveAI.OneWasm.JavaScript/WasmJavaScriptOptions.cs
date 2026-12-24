@@ -25,7 +25,7 @@ public sealed record WasmJavaScriptOptions
     /// and differs in speed. Default <see cref="WasmExecutionMode.Auto"/>. Like <see cref="Limits"/>, it is that
     /// of the first call for the realm's engine.
     /// </summary>
-    public WasmExecutionMode ExecutionMode { get; init; } = WasmExecutionMode.Auto;
+    public WasmExecutionMode ExecutionMode { get; init; } = WasmStore.DefaultExecutionMode;
 
     /// <summary>
     /// How compile promises are delivered. Default null: the engine's own host tasks, which the host pumps with
