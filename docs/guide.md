@@ -271,6 +271,17 @@ when compiling is refused, when the module is larger than `WasmLimits.MaxModuleS
 the page's work during a `Write`. A host whose runs are replayed calls the sink from a host member or a function
 made with `runAgainInReplay`, and hands over the same bytes.
 
+### Sending a module to another engine
+
+A host's `postMessage(module)` needs no second compile. `WasmJavaScript.GetModule` takes what there is to send of
+a `WebAssembly.Module` object, and `WasmJavaScript.NewModule` makes a `Module` of it in another engine, on that
+engine's thread. The `WasmModulePayload` in between is immutable and safe to pass between threads, and holds
+nothing of the sender, which may go away.
+
+The receiver behaves as the sender does, compile options included. It refuses a module it could not have compiled
+itself (stricter `WasmLimits`, or a feature its realm does not offer), is charged the module's size against its
+allocation limit, and is not asked through `RefuseCompile`.
+
 ### Refusing to compile
 
 `RefuseCompile` lets the host forbid script from compiling, for a content security policy for instance. It is

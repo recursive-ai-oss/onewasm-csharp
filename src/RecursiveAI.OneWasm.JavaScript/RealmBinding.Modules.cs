@@ -1,4 +1,5 @@
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Binary;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
@@ -48,6 +49,33 @@ internal sealed partial class RealmBinding
         var box = new ModuleBox(module, options);
         return newTarget is null ? _module.NewObject(box) : _module.NewObject(box, newTarget);
     }
+
+    // A module another realm compiled. The host's RefuseCompile is about compiling from bytes, which this is not.
+    public JsObject NewModule(WasmModulePayload payload)
+    {
+        ModuleData data = payload.Module.Data;
+
+        // Kept alive by this engine from now on, so charged to it, as CopyBytes charges a compile. The engine
+        // adopts the array, which nothing writes to, and script never sees the buffer.
+        _realm.NewArrayBuffer(data.Bytes);
+
+        // What was allowed where it was compiled is allowed here, or else only validating it again can tell.
+        if ((data.Features & ~ScriptFeatures) != 0 || !CompilesAllThat(_engine.Limits, data.Limits))
+        {
+            WasmModule.CompileOwned(data.Bytes, _engine.Limits, ScriptFeatures);
+        }
+
+        return NewModule(payload.Module, payload.Options);
+    }
+
+    // Whether every module within the other limits is within these, as far as compiling goes.
+    private static bool CompilesAllThat(WasmLimits these, WasmLimits other) =>
+        these.MaxModuleSize >= other.MaxModuleSize
+        && these.MaxFunctions >= other.MaxFunctions
+        && these.MaxLocals >= other.MaxLocals
+        && these.MaxParameters >= other.MaxParameters
+        && these.MaxNestingDepth >= other.MaxNestingDepth
+        && these.MaxStackSlots >= other.MaxStackSlots;
 
     // "Asynchronously compile a WebAssembly module": the promise of a Module object.
     private JsValue CompileLater(byte[] bytes, CompileOptions options)
