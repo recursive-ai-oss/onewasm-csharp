@@ -68,7 +68,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         // Not HashSet.Clear, which costs as much as the largest function before this one needed.
         Unset(0);
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
-        _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length);
+        _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length) { Features = _module.Features };
         ReadLocals(type);
         _count = _slots = _peakSlots = 0;
         _frameCount = 0;
@@ -502,7 +502,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             throw Reader.Error("constant expression required", offset);
         }
 
-        if (code == 0xFB)
+        if (code == 0xFB && (_module.Features & WasmFeatures.Gc) != 0)
         {
             uint extended = _reader.U32();
             code = extended <= 0x1E ? (0xFB << 16) | (int)extended : throw Reader.Error("illegal opcode", offset);
@@ -1032,18 +1032,21 @@ internal sealed partial class CodeWalker(ModuleData module)
                 break;
 
             case Opcode.RefEq:
+                RequireGc(offset);
                 Pop(WasmValueType.EqRef);
                 Pop(WasmValueType.EqRef);
                 Push(WasmValueType.I32);
                 break;
 
             case Opcode.RefAsNonNull:
+                RequireGc(offset);
                 valueType = PopReference().AsNonNull();
                 Push(valueType);
                 break;
 
             case Opcode.BrOnNull:
             {
+                RequireGc(offset);
                 int depth = Label();
                 valueType = PopReference();
                 ImmutableArray<WasmValueType> types = LabelTypes(depth);
@@ -1063,6 +1066,7 @@ internal sealed partial class CodeWalker(ModuleData module)
 
             case Opcode.BrOnNonNull:
             {
+                RequireGc(offset);
                 int depth = Label();
                 ImmutableArray<WasmValueType> types = LabelTypes(depth);
                 if (types.Length == 0 || !types[^1].IsReference)
@@ -1181,6 +1185,15 @@ internal sealed partial class CodeWalker(ModuleData module)
         return true;
     }
 
+    // The instructions of typed references that have no prefix of their own.
+    private void RequireGc(int offset)
+    {
+        if ((_module.Features & WasmFeatures.Gc) == 0)
+        {
+            throw Reader.Error("illegal opcode", offset);
+        }
+    }
+
     // Any reference, or the unknown value of unreachable code, which is then known to be a reference.
     private WasmValueType PopReference()
     {
@@ -1212,7 +1225,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     public int Constant<TSink>(int start, int end, WasmValueType type, int globals, ref TSink sink)
         where TSink : struct, IBodySink
     {
-        _reader = new Reader(_module.Bytes, start, end);
+        _reader = new Reader(_module.Bytes, start, end) { Features = _module.Features };
         _constantGlobals = globals;
         _requiresSet = false;
         _localCount = _operandBase = 0;
@@ -1246,6 +1259,11 @@ internal sealed partial class CodeWalker(ModuleData module)
         {
             index = Index(_module.FunctionTypes.Length, "unknown function");
             return _module.Types[_module.FunctionTypes[index]].Function!;
+        }
+
+        if (opcode is Opcode.CallRef or Opcode.ReturnCallRef)
+        {
+            RequireGc(_reader.Position - 1);
         }
 
         index = Index(_module.Types.Length, "unknown type");

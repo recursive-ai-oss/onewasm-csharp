@@ -13,6 +13,9 @@ internal sealed class ModuleData
     /// <summary>The limits it was compiled with.</summary>
     public required WasmLimits Limits { get; init; }
 
+    /// <summary>What it was allowed to use.</summary>
+    public WasmFeatures Features { get; init; } = WasmFeatures.All;
+
     public TypeDefinition[] Types { get; set; } = [];
 
     public ImportEntry[] Imports { get; set; } = [];

@@ -59,7 +59,7 @@ public sealed class WasmModule
     public static WasmModule Compile(ReadOnlySpan<byte> bytes, WasmLimits? limits = null)
     {
         limits ??= WasmLimits.Default;
-        return Build(Copy(bytes, limits), limits, default);
+        return Build(Copy(bytes, limits), limits, WasmFeatures.All, default);
     }
 
     /// <summary>
@@ -83,15 +83,19 @@ public sealed class WasmModule
             return Task.FromException<WasmModule>(error);
         }
 
-        return Task.Run(() => Build(copy, bounds, cancellationToken), cancellationToken);
+        return Task.Run(() => Build(copy, bounds, WasmFeatures.All, cancellationToken), cancellationToken);
     }
 
     /// <summary>Whether <see cref="Compile"/> would succeed.</summary>
-    public static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits = null)
+    public static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits = null) =>
+        Validate(bytes, limits, WasmFeatures.All);
+
+    internal static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits, WasmFeatures features)
     {
         try
         {
-            Compile(bytes, limits);
+            limits ??= WasmLimits.Default;
+            Build(Copy(bytes, limits), limits, features, default);
             return true;
         }
         catch (WasmException error) when (error is WasmCompileException or WasmLimitException)
@@ -101,8 +105,8 @@ public sealed class WasmModule
     }
 
     /// <summary><see cref="Compile"/> for bytes nothing else holds: the module keeps the array itself.</summary>
-    internal static WasmModule CompileOwned(byte[] bytes, WasmLimits limits) =>
-        bytes.Length > limits.MaxModuleSize ? Compile(bytes, limits) : Build(bytes, limits, default);
+    internal static WasmModule CompileOwned(byte[] bytes, WasmLimits limits, WasmFeatures features) =>
+        bytes.Length > limits.MaxModuleSize ? Compile(bytes, limits) : Build(bytes, limits, features, default);
 
     private static byte[] Copy(ReadOnlySpan<byte> bytes, WasmLimits limits)
     {
@@ -123,11 +127,11 @@ public sealed class WasmModule
 
     private static WasmLimitException OutOfMemory() => new(WasmLimitKind.Memory, "Not enough memory to compile the module.");
 
-    private static WasmModule Build(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken)
+    private static WasmModule Build(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
     {
         try
         {
-            ModuleData data = ModuleParser.Parse(bytes, limits, cancellationToken);
+            ModuleData data = ModuleParser.Parse(bytes, limits, features, cancellationToken);
             ModuleValidator.Validate(data, cancellationToken);
             return new WasmModule(data);
         }

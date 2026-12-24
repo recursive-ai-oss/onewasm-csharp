@@ -13,8 +13,12 @@ internal static class ModuleParser
     private const uint Magic = 0x6D736100;
     private const uint MaxPages = 65536;
 
+    /// <summary>Reads the sections of a module that may use everything.</summary>
+    public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken) =>
+        Parse(bytes, limits, WasmFeatures.All, cancellationToken);
+
     /// <summary>Reads <paramref name="bytes"/>, which the result keeps.</summary>
-    public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken)
+    public static ModuleData Parse(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
     {
         var reader = new Reader(bytes, 0, bytes.Length);
         if (reader.Remaining < 4 || reader.Fixed32() != Magic)
@@ -27,7 +31,7 @@ internal static class ModuleParser
             throw Reader.Error("unknown binary version", 4);
         }
 
-        var module = new ModuleData { Bytes = bytes, Limits = limits };
+        var module = new ModuleData { Bytes = bytes, Limits = limits, Features = features };
         var custom = new List<CustomEntry>();
         int lastOrder = 0;
         int declaredFunctions = 0;
@@ -38,7 +42,7 @@ internal static class ModuleParser
             cancellationToken.ThrowIfCancellationRequested();
             byte id = reader.Byte();
             ByteRange range = reader.Range(reader.U32());
-            var section = new Reader(bytes, range.Offset, range.Offset + range.Length);
+            var section = new Reader(bytes, range.Offset, range.Offset + range.Length) { Features = features };
             if (id == 0)
             {
                 string name = section.Name();
@@ -143,7 +147,8 @@ internal static class ModuleParser
         {
             int offset = section.Position;
             int count = 1;
-            if (section.Peek() == 0x4E)
+            bool collected = (module.Features & WasmFeatures.Gc) != 0;
+            if (collected && section.Peek() == 0x4E)
             {
                 section.Position++;
                 count = section.Count(2);
@@ -172,7 +177,8 @@ internal static class ModuleParser
         bool final = true;
         int super = -1;
         byte form = section.Byte();
-        if (form is 0x4F or 0x50)
+        bool collected = (section.Features & WasmFeatures.Gc) != 0;
+        if (collected && form is 0x4F or 0x50)
         {
             final = form == 0x4F;
             int supers = section.Count();
@@ -196,7 +202,7 @@ internal static class ModuleParser
                 RawValue[] parameters = ReadResultType(ref section, limits, typeCount);
                 RawValue[] results = ReadResultType(ref section, limits, typeCount);
                 return new RawType(CompositeKind.Function, final, super, parameters, results, []);
-            case 0x5F:
+            case 0x5F when collected:
                 int count = section.Count(2);
                 if (count > WasmLimits.MaxFields)
                 {
@@ -210,7 +216,7 @@ internal static class ModuleParser
                 }
 
                 return new RawType(CompositeKind.Struct, final, super, [], [], fields);
-            case 0x5E:
+            case 0x5E when collected:
                 return new RawType(CompositeKind.Array, final, super, [], [], [ReadFieldType(ref section, typeCount)]);
             default:
                 throw section.Error("malformed function type");
@@ -426,7 +432,7 @@ internal static class ModuleParser
         for (int i = module.ImportedTableCount; i < tables.Length; i++)
         {
             // 0x40 0x00 says that an initial element follows the type.
-            bool initialized = section.Peek() == 0x40;
+            bool initialized = (module.Features & WasmFeatures.Gc) != 0 && section.Peek() == 0x40;
             if (initialized)
             {
                 section.Position++;

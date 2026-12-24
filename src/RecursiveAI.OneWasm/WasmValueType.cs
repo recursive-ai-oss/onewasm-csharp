@@ -145,13 +145,19 @@ public readonly struct WasmValueType : IEquatable<WasmValueType>
 
     /// <summary>
     /// The name used by the text format, or <c>none</c> for the <c>default</c> instance. A defined heap type shows
-    /// as <c>#</c> and a number that tells it from others in this process.
+    /// only its kind, as in <c>(ref null &lt;struct type&gt;)</c>, so that messages are the same in every run.
     /// </summary>
     public override string ToString()
     {
         if (Definition is { } definition)
         {
-            return $"(ref {(NonNull ? "" : "null ")}#{definition.Id})";
+            string kind = definition.Kind switch
+            {
+                CompositeKind.Function => "func",
+                CompositeKind.Struct => "struct",
+                _ => "array",
+            };
+            return $"(ref {(NonNull ? "" : "null ")}<{kind} type>)";
         }
 
         (string heap, string shorthand) = Code switch

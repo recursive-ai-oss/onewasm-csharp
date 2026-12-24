@@ -46,30 +46,12 @@ wasm/jsapi/esm-integration/v128-tdz.tentative.any.js: 0/1
   v128 global exports should cause TDZ errors | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/mutable-global-export.wasm'"
 wasm/jsapi/esm-integration/wasm-import-wasm-export.tentative.any.js: 0/1
   Check import and export between WebAssembly modules | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/wasm-import-from-wasm.wasm'"
-wasm/jsapi/exception/basic.tentative.any.js: 2/5
-  Wasm function throws argument | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
-  Wasm function throws null | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
-  Wasm function throws integer | promise_test: Unhandled rejection with value: object "TypeError: Right-hand side of 'instanceof' is not an object"
-wasm/jsapi/exception/constructor.tentative.any.js: 2/6
-  name | Cannot convert undefined or null to object
-  length | Cannot convert undefined or null to object
-  Calling | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/getArg.tentative.any.js: 0/5
-  Missing arguments | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-  Index out of bounds | WebAssembly.Tag is not a constructor
-  Getting out-of-range argument | WebAssembly.Tag is not a constructor
-  getArg | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/identity.tentative.any.js: 0/1
-  Identity check | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/is.tentative.any.js: 0/3
-  Missing arguments | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-  is | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/toString.tentative.any.js: 0/2
-  Object.prototype.toString on an Exception | WebAssembly.Tag is not a constructor
-  @@toStringTag exists on the prototype with the appropriate descriptor | Cannot read properties of undefined (reading 'prototype')
+wasm/jsapi/exception/basic.tentative.any.js: 5/5
+wasm/jsapi/exception/constructor.tentative.any.js: 6/6
+wasm/jsapi/exception/getArg.tentative.any.js: 5/5
+wasm/jsapi/exception/identity.tentative.any.js: 1/1
+wasm/jsapi/exception/is.tentative.any.js: 3/3
+wasm/jsapi/exception/toString.tentative.any.js: 2/2
 wasm/jsapi/function/call.tentative.any.js: 0/2
   test calling function | WebAssembly.Function is not a constructor
   test constructing function | WebAssembly.Function is not a constructor
@@ -90,45 +72,9 @@ wasm/jsapi/function/table.tentative.any.js: 0/1
 wasm/jsapi/function/type.tentative.any.js: 0/2
   Check empty results and parameters | WebAssembly.Function is not a constructor
   Check all types | WebAssembly.Function is not a constructor
-wasm/jsapi/gc/casts.tentative.any.js: 0/11
-  anyref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
-  eqref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
-  structref casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
-  arrayref casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
-  i31ref casts | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
-  funcref casts | A value of type (ref func) cannot cross between JavaScript and WebAssembly.
-  externref casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
-  null casts | A value of type nullref cannot cross between JavaScript and WebAssembly.
-  concrete struct casts | A value of type (ref #17) cannot cross between JavaScript and WebAssembly.
-  concrete array casts | A value of type (ref #18) cannot cross between JavaScript and WebAssembly.
-  concrete func casts | A value of type (ref #21) cannot cross between JavaScript and WebAssembly.
-wasm/jsapi/gc/exported-object.tentative.any.js: 0/19
-  property access | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  property assignment (strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  property assignment (non-strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  ownPropertyNames | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  defineProperty | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  delete (strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  delete (non-strict mode) | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  getPrototypeOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  setPrototypeOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  isExtensible | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  preventExtensions | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  sealing | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  typeof | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  toString | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  valueOf | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  GC objects as map keys | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  GC objects as set element | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  GC objects as weak map keys | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-  GC objects as weak set element | A value of type (ref #53) cannot cross between JavaScript and WebAssembly.
-wasm/jsapi/gc/i31.tentative.any.js: 0/6
-  i31ref conversion to Number | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
-  Number conversion to i31ref | A value of type (ref i31) cannot cross between JavaScript and WebAssembly.
-  Check i31ref argument type | A value of type i31ref cannot cross between JavaScript and WebAssembly.
-  Numbers in i31 range are i31ref, not hostref | A value of type (ref any) cannot cross between JavaScript and WebAssembly.
-  i31ref global | A value of type i31ref cannot cross between JavaScript and WebAssembly.
-  i31ref table | A value of type i31ref cannot cross between JavaScript and WebAssembly.
+wasm/jsapi/gc/casts.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 13)
+wasm/jsapi/gc/exported-object.tentative.any.js: 0/0 harness: CompileError: malformed function type (at byte 12)
+wasm/jsapi/gc/i31.tentative.any.js: 0/0 harness: CompileError: malformed value type (at byte 15)
 wasm/jsapi/global/constructor.any.js: 60/60
 wasm/jsapi/global/toString.any.js: 2/2
 wasm/jsapi/global/type.tentative.any.js: 0/13
@@ -147,73 +93,50 @@ wasm/jsapi/global/type.tentative.any.js: 0/13
   key ordering | myglobal.type is not a function
 wasm/jsapi/global/value-get-set.any.js: 68/68
 wasm/jsapi/global/valueOf.any.js: 2/2
-wasm/jsapi/idlharness.any.js: 73/91
-  WebAssembly namespace: attribute JSTag | assert_own_property: WebAssembly does not have property "JSTag" expected property "JSTag" missing
+wasm/jsapi/idlharness.any.js: 89/91
   Memory interface: operation toResizableBuffer() | assert_own_property: interface prototype object missing non-static operation expected property "toResizableBuffer" missing
   Memory interface: [object WebAssembly.Memory] must inherit property "toResizableBuffer()" with the proper type | assert_inherits: property "toResizableBuffer" not found in prototype chain
-  Tag interface: existence and properties of interface object | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface object length | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface object name | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object's "constructor" property | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object's @@unscopables property | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Exception interface: existence and properties of interface object | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface object length | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface object name | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object's "constructor" property | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object's @@unscopables property | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: operation getArg(Tag, unsigned long) | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: operation is(Tag) | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: attribute stack | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
 wasm/jsapi/instance/constructor-bad-imports.any.js: 106/106
 wasm/jsapi/instance/constructor-caching.any.js: 1/1
 wasm/jsapi/instance/constructor.any.js: 29/29
 wasm/jsapi/instance/exports.any.js: 4/4
 wasm/jsapi/instance/toString.any.js: 2/2
 wasm/jsapi/interface.any.js: 72/72
-wasm/jsapi/js-string/basic.any.js: 0/0 harness: TypeError: Import "wasm:js-string" "test": the imports object has no object "wasm:js-string".
-wasm/jsapi/js-string/constants.any.js: 0/40
-  Untitled | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 1 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 2 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 3 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
+wasm/jsapi/js-string/basic.any.js: did not run: CompileError: malformed function type (at byte 12)
+wasm/jsapi/js-string/constants.any.js: 7/40
   Untitled 4 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 5 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 6 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 7 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 8 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
-  Untitled 9 | assert_throws_js: type mismatch function "() => instantiateImportedGlobal("'", "constant", type, mutable, "'")" threw object "TypeError: Import "'" "constant": 
   Untitled 10 | Import "" "": the imports object has no object "".
-  Untitled 11 | Import "" "": the imports object has no object "".
+  Untitled 11 | malformed value type (at byte 14)
   Untitled 12 | Import "" " ": the imports object has no object "".
-  Untitled 13 | Import "" " ": the imports object has no object "".
+  Untitled 13 | malformed value type (at byte 15)
   Untitled 14 | Import "" "0": the imports object has no object "".
-  Untitled 15 | Import "" "0": the imports object has no object "".
+  Untitled 15 | malformed value type (at byte 15)
   Untitled 16 | Import "" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 17 | Import "" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  Untitled 17 | malformed value type (at byte 100018)
   Untitled 18 | Import "" "😀": the imports object has no object "".
-  Untitled 19 | Import "" "😀": the imports object has no object "".
+  Untitled 19 | malformed value type (at byte 18)
   Untitled 20 | Import "'" "": the imports object has no object "'".
-  Untitled 21 | Import "'" "": the imports object has no object "'".
+  Untitled 21 | malformed value type (at byte 15)
   Untitled 22 | Import "'" " ": the imports object has no object "'".
-  Untitled 23 | Import "'" " ": the imports object has no object "'".
+  Untitled 23 | malformed value type (at byte 16)
   Untitled 24 | Import "'" "0": the imports object has no object "'".
-  Untitled 25 | Import "'" "0": the imports object has no object "'".
+  Untitled 25 | malformed value type (at byte 16)
   Untitled 26 | Import "'" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 27 | Import "'" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  Untitled 27 | malformed value type (at byte 100019)
   Untitled 28 | Import "'" "😀": the imports object has no object "'".
-  Untitled 29 | Import "'" "😀": the imports object has no object "'".
+  Untitled 29 | malformed value type (at byte 19)
   Untitled 30 | Import "strings" "": the imports object has no object "strings".
-  Untitled 31 | Import "strings" "": the imports object has no object "strings".
+  Untitled 31 | malformed value type (at byte 21)
   Untitled 32 | Import "strings" " ": the imports object has no object "strings".
-  Untitled 33 | Import "strings" " ": the imports object has no object "strings".
+  Untitled 33 | malformed value type (at byte 22)
   Untitled 34 | Import "strings" "0": the imports object has no object "strings".
-  Untitled 35 | Import "strings" "0": the imports object has no object "strings".
+  Untitled 35 | malformed value type (at byte 22)
   Untitled 36 | Import "strings" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-  Untitled 37 | Import "strings" "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+  Untitled 37 | malformed value type (at byte 100025)
   Untitled 38 | Import "strings" "😀": the imports object has no object "strings".
-  Untitled 39 | Import "strings" "😀": the imports object has no object "strings".
+  Untitled 39 | malformed value type (at byte 25)
 wasm/jsapi/js-string/imports.any.js: 0/1
   Untitled | assert_equals: expected 0 but got 2
 wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
@@ -224,7 +147,7 @@ wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
   Suspending with mismatched args and via Proxy | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Make sure we actually suspend | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Do suspend even if the import's return value is not a Promise by wrapping it with Promise.resolve | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Catch rejected promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
+  Catch rejected promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Test sandwich with suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Test sandwich with no suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Promising with no return | WebAssembly.promising is not a function
@@ -234,9 +157,9 @@ wasm/jsapi/jspi/notraps.any.js: 0/3
   throw on reentrance | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   unwrapped export | WebAssembly.Suspending is not a constructor
 wasm/jsapi/jspi/rejects.any.js: 0/5
-  Throw after the first suspension | WebAssembly.Tag is not a constructor
-  Throw before suspending | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
-  Throw and propagate via Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
+  Throw after the first suspension | WebAssembly.Suspending is not a constructor
+  Throw before suspending | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
+  Throw and propagate via Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Stack overflow | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
   Try to suspend JS | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
 wasm/jsapi/memory/buffer.any.js: 4/4
@@ -297,13 +220,6 @@ wasm/jsapi/table/type.tentative.any.js: 0/4
   Non-zero initial, no maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
   Zero maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
   Non-zero maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
-wasm/jsapi/tag/constructor.tentative.any.js: 4/6
-  name | Cannot convert undefined or null to object
-  length | Cannot convert undefined or null to object
-wasm/jsapi/tag/toString.tentative.any.js: 0/2
-  Object.prototype.toString on a Tag | WebAssembly.Tag is not a constructor
-  @@toStringTag exists on the prototype with the appropriate descriptor | Cannot read properties of undefined (reading 'prototype')
-wasm/jsapi/tag/type.tentative.any.js: 0/3
-  [] | WebAssembly.Tag is not a constructor
-  [i32 i64] | WebAssembly.Tag is not a constructor
-  [i32 i64 f32 f64] | WebAssembly.Tag is not a constructor
+wasm/jsapi/tag/constructor.tentative.any.js: 6/6
+wasm/jsapi/tag/toString.tentative.any.js: 2/2
+wasm/jsapi/tag/type.tentative.any.js: 3/3

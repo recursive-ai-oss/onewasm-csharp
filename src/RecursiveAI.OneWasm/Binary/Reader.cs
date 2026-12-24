@@ -23,6 +23,9 @@ internal struct Reader(byte[] bytes, int position, int end)
     public int Position = position;
     public int End = end;
 
+    /// <summary>What the types read may use.</summary>
+    public WasmFeatures Features = WasmFeatures.All;
+
     public readonly int Remaining => End - Position;
 
     public readonly bool AtEnd => Position >= End;
@@ -136,12 +139,14 @@ internal struct Reader(byte[] bytes, int position, int end)
     public RawValue RawValueType(int typeCount)
     {
         byte code = Byte();
-        if (code is >= 0x7B and <= 0x7F or >= 0x69 and <= 0x74)
+        // Without collected objects, the reference types are funcref, externref and exnref.
+        bool collected = (Features & WasmFeatures.Gc) != 0;
+        if (code is >= 0x7B and <= 0x7F or 0x69 or 0x6F or 0x70 || (collected && code is >= 0x69 and <= 0x74))
         {
             return new RawValue(new WasmValueType(code), -1);
         }
 
-        if (code is not (0x63 or 0x64))
+        if (!collected || code is not (0x63 or 0x64))
         {
             throw Error("malformed value type", Position - 1);
         }
@@ -155,6 +160,12 @@ internal struct Reader(byte[] bytes, int position, int end)
     {
         int at = Position;
         long heap = S33();
+        bool collected = (Features & WasmFeatures.Gc) != 0;
+        if (!collected && heap + 0x80 is not (0x69 or 0x6F or 0x70))
+        {
+            throw Error("malformed heap type", at);
+        }
+
         if (heap >= 0)
         {
             return heap < typeCount ? ((byte)0x6E, (int)heap) : throw Error("unknown type", at);
