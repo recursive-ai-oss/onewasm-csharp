@@ -1,0 +1,3 @@
+# Official-suite tests that are known to fail, so that any change in the results shows up.
+# One per line: <release>/<path under test/core>[:<line>], for example wg-1.0/i32.wast:12.
+# Without a line number the whole file is expected to fail. '#' starts a comment.

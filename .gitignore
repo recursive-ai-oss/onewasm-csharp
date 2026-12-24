@@ -1,0 +1,32 @@
+# Allowlist: nothing is tracked unless listed here.
+/*
+!/.gitignore
+!/.gitattributes
+!/.editorconfig
+!/.github/
+!/src/
+!/tests/
+!/fuzz/
+!/bench/
+!/tools/
+!/docs/
+!/global.json
+!/Directory.Build.props
+!/Directory.Packages.props
+!/OneWasm.slnx
+!/README.md
+!/LICENSE-MIT
+!/LICENSE-APACHE
+
+# Build output and fetched inputs, wherever they appear under a tracked directory.
+bin/
+obj/
+artifacts/
+.fetched/
+TestResults/
+BenchmarkDotNet.Artifacts/
+*.user
+.vs/
+.idea/
+*.binlog
+out/

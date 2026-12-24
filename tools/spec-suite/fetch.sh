@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Fetches the official WebAssembly test suite (github.com/WebAssembly/spec, Apache-2.0) into
+# $ONEWASM_SPEC_SUITE, one folder per pinned release. Only the tests and licence files are checked out:
+# the blob filter and sparse checkout keep the rest of that repository from being downloaded.
+set -euo pipefail
+
+: "${ONEWASM_SPEC_SUITE:?set ONEWASM_SPEC_SUITE to a folder outside this checkout}"
+repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
+mkdir -p "$ONEWASM_SPEC_SUITE"
+dest=$(cd "$ONEWASM_SPEC_SUITE" && pwd -P)
+case "$dest/" in
+  "$repo_root"/*) echo "ONEWASM_SPEC_SUITE must be outside the checkout" >&2; exit 1 ;;
+esac
+
+fetch() { # tag commit
+  local dir="$dest/$1"
+  if [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$2" ]; then
+    echo "$1: present"
+    return
+  fi
+  git init -q "$dir"
+  git -C "$dir" config core.autocrlf false
+  git -C "$dir" remote remove origin 2>/dev/null || true
+  git -C "$dir" remote add origin https://github.com/WebAssembly/spec
+  git -C "$dir" sparse-checkout set --no-cone '/test/core/' '/LICENSE' '/test/LICENSE'
+  git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$2"
+  git -C "$dir" checkout -q --detach "$2"
+  echo "$2" > "$dir/.complete"
+  echo "$1: $(find "$dir/test/core" -name '*.wast' | wc -l) test scripts"
+}
+
+fetch wg-1.0 977f97014c962f7bd1291fcc6d28b41a924882bf
+fetch wg-3.0 9d36019973201a19f9c9ebb0f10828b2fe2374aa

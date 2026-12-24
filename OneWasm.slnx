@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RecursiveAI.OneWasm/RecursiveAI.OneWasm.csproj" />
+    <Project Path="src/RecursiveAI.OneWasm.JavaScript/RecursiveAI.OneWasm.JavaScript.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OneWasm.Tests/OneWasm.Tests.csproj" />
+    <Project Path="tests/OneWasm.JavaScript.Tests/OneWasm.JavaScript.Tests.csproj" />
+    <Project Path="tests/OneWasm.SpecTests/OneWasm.SpecTests.csproj" />
+  </Folder>
+</Solution>

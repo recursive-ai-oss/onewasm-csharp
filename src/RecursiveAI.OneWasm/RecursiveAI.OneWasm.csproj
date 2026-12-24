@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>$(PackagePrefix).OneWasm</AssemblyName>
+    <RootNamespace>$(PackagePrefix).OneWasm</RootNamespace>
+    <PackageId>$(PackagePrefix).OneWasm</PackageId>
+    <Description>A WebAssembly engine for .NET in pure C#, written from the specification.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneWasm.Tests" />
+    <InternalsVisibleTo Include="OneWasm.SpecTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>$(PackagePrefix).OneWasm.JavaScript</AssemblyName>
+    <RootNamespace>$(PackagePrefix).OneWasm.JavaScript</RootNamespace>
+    <PackageId>$(PackagePrefix).OneWasm.JavaScript</PackageId>
+    <Description>The WebAssembly JavaScript API for OneEcma, on the OneWasm engine.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="RecursiveAI.OneEcma" />
+    <ProjectReference Include="../RecursiveAI.OneWasm/RecursiveAI.OneWasm.csproj" />
+    <InternalsVisibleTo Include="OneWasm.JavaScript.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

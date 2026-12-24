@@ -1,0 +1,36 @@
+<Project>
+  <PropertyGroup>
+    <!-- The single place the package and assembly prefix lives. -->
+    <PackagePrefix>RecursiveAI</PackagePrefix>
+
+    <!-- Build output goes to $(ONEWASM_ARTIFACTS) when set (keeps the checkout clean and lets several
+         worktrees build side by side); otherwise to an ignored artifacts/ in the repo. -->
+    <ArtifactsPath Condition="'$(ONEWASM_ARTIFACTS)' != ''">$([MSBuild]::EnsureTrailingSlash('$(ONEWASM_ARTIFACTS)'))</ArtifactsPath>
+    <ArtifactsPath Condition="'$(ONEWASM_ARTIFACTS)' == ''">$(MSBuildThisFileDirectory)artifacts/</ArtifactsPath>
+
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <Authors>Recursive AI, LLC</Authors>
+    <Company>Recursive AI, LLC</Company>
+    <Copyright>Copyright (c) Recursive AI, LLC</Copyright>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/recursive-ai-oss/onewasm-csharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>webassembly;wasm;interpreter;nativeaot</PackageTags>
+    <Version>0.1.0</Version>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+</Project>

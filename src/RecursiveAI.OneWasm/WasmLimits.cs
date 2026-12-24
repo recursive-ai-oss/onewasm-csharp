@@ -1,0 +1,53 @@
+namespace RecursiveAI.OneWasm;
+
+/// <summary>
+/// Bounds on what a module may make the engine do. The first group applies when a module is compiled, the
+/// rest to a <see cref="WasmStore"/> while it runs. Every count is checked before what it drives is allocated.
+/// </summary>
+public sealed record WasmLimits
+{
+    /// <summary>The limits used when none are given.</summary>
+    public static WasmLimits Default { get; } = new();
+
+    /// <summary>Largest module, in bytes. Default 256 MiB.</summary>
+    public int MaxModuleSize { get; init; } = 256 << 20;
+
+    /// <summary>Most functions in a module, imported and defined. Default 1,000,000.</summary>
+    public int MaxFunctions { get; init; } = 1_000_000;
+
+    /// <summary>Most parameters and locals in one function. Default 50,000.</summary>
+    public int MaxLocals { get; init; } = 50_000;
+
+    /// <summary>Most parameters, and most results, in one function type. Default 1,000.</summary>
+    public int MaxParameters { get; init; } = 1_000;
+
+    /// <summary>Most blocks open at once in one function. Default 65,536.</summary>
+    public int MaxNestingDepth { get; init; } = 65_536;
+
+    /// <summary>Most WebAssembly calls active at once in a store. Default 20,000.</summary>
+    public int MaxCallDepth { get; init; } = 20_000;
+
+    /// <summary>
+    /// Most value slots (locals and operands of all active calls) in a store. Default 4,194,304. Exceeding it
+    /// is reported as <see cref="WasmLimitKind.CallDepth"/>.
+    /// </summary>
+    public int MaxStackSlots { get; init; } = 4 << 20;
+
+    /// <summary>
+    /// Most bytes a store may hold in memories, tables, stacks and compiled code together, charged before
+    /// each allocation. Default 2 GiB.
+    /// </summary>
+    public long MaxStoreBytes { get; init; } = 2L << 30;
+
+    /// <summary>Most elements in one table. Default 10,000,000.</summary>
+    public int MaxTableElements { get; init; } = 10_000_000;
+
+    /// <summary>
+    /// The work a new store may do, counted at calls and loop turns. Default <see cref="long.MaxValue"/>,
+    /// which in practice is no bound.
+    /// </summary>
+    public long MaxWork { get; init; } = long.MaxValue;
+
+    /// <summary>Longest wall-clock time one call from the host may run. Default null, no bound.</summary>
+    public TimeSpan? MaxExecutionTime { get; init; }
+}

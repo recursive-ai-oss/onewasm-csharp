@@ -1,0 +1,52 @@
+name: ci
+
+# The full checks; quick.yml covers other branches.
+on:
+  push:
+    branches: ['ci-check/**', 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  build-test:
+    name: ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, rid: win-x64 }
+          - { os: ubuntu-latest, rid: linux-x64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Build output and the fetched suite go outside the checkout; the runner context is only available inside steps.
+      - name: Directories
+        shell: bash
+        run: |
+          echo "ONEWASM_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+          echo "ONEWASM_SPEC_SUITE=$RUNNER_TEMP/spec-suite" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - name: Fetch the specification tests
+        shell: bash
+        run: bash tools/spec-suite/fetch.sh
+      - name: Restore
+        run: dotnet restore OneWasm.slnx
+      - name: Build
+        run: dotnet build --no-restore -c Release OneWasm.slnx
+      - name: Test
+        run: dotnet test --no-build -c Release --solution OneWasm.slnx
