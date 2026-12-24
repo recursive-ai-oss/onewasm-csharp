@@ -263,7 +263,7 @@ public sealed class WasmStreamingCompiler
                 {
                     (_parsing, _parsed, _parsedAll) = (false, length, all);
                 }
-                else if (walker is not null)
+                else if (walker is not null && !_closed)
                 {
                     _walkers.Push(walker);
                 }
