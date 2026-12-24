@@ -85,6 +85,16 @@ public sealed partial class WasmStore
     /// </summary>
     public void Terminate() => _terminated = true;
 
+    /// <summary>Makes a tag, to give to modules that import one or to throw from host functions.</summary>
+    /// <param name="type">What its exceptions carry.</param>
+    public WasmTag CreateTag(WasmTagType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var charge = new Charge(_account);
+        charge.Grow(96 + type.Parameters.Length);
+        return new WasmTag(this, type) { Charge = charge };
+    }
+
     /// <summary>Links a module's imports, creates its memories, tables and globals, and runs its start function.</summary>
     /// <param name="module">The module.</param>
     /// <param name="imports">What it imports; may be null when it imports nothing.</param>

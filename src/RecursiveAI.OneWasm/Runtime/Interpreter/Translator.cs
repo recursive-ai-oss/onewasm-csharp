@@ -35,6 +35,10 @@ internal partial struct Translator : IBodySink
     private int _frameSlots;
     private bool _hasReferenceLocals;
 
+    // The exception handlers, if there are any, and the region whose clauses see what the code here throws.
+    private Handlers? _handlers;
+    private int _region;
+
     /// <summary>Translates a defined function.</summary>
     public static FunctionCode Translate(ModuleData module, int functionIndex)
     {
@@ -46,9 +50,17 @@ internal partial struct Translator : IBodySink
             _labels = new Label[8],
         };
         BodyDecoder.Decode(module, functionIndex, ref translator);
+        Instruction[] instructions = translator._code.AsSpan(0, translator._count).ToArray();
+        HandlerTable? handlers = translator._handlers?.ToTable();
+        if (handlers is not null)
+        {
+            HandlerTable.OfCode.Add(instructions, handlers);
+        }
+
         return new FunctionCode
         {
-            Instructions = translator._code.AsSpan(0, translator._count).ToArray(),
+            Instructions = instructions,
+            HandlerBytes = handlers?.Bytes ?? 0,
             FrameSlots = translator._frameSlots,
             ParameterSlots = translator._parameterSlots,
             LocalsEnd = translator._operandBase,
@@ -65,7 +77,8 @@ internal partial struct Translator : IBodySink
             _hasReferenceLocals |= body.Locals[i].IsReference;
         }
 
-        _labels[0] = new Label { PatchHead = -1, IfJump = -1 };
+        _labels[0] = new Label { PatchHead = -1, IfJump = -1, Region = -1 };
+        _region = -1;
     }
 
     public void EndBody(int frameSlots) =>
@@ -117,6 +130,11 @@ internal partial struct Translator : IBodySink
             }
 
             EmitStubs();
+            if (_labels[0].PatchClause != 0)
+            {
+                PatchClauses(_labels[0].PatchClause, Emit(Op.Return, 0, 0, 0));
+            }
+
             return;
         }
 
@@ -127,8 +145,14 @@ internal partial struct Translator : IBodySink
 
         _pendingCount = 0;
         ref Label label = ref _labels[block.Depth];
+        if (block.Kind >= LabelKind.Try)
+        {
+            LeaveRegion(block.Depth);
+        }
+
         if (block.Kind != LabelKind.Loop)
         {
+            PatchClauses(label.PatchClause, _count);
             Patch(label.PatchHead, _count);
 
             if (label.IfJump >= 0)
@@ -247,6 +271,30 @@ internal partial struct Translator : IBodySink
             case Opcode.Return:
                 throw new InvalidOperationException("return is reported as a branch.");
 
+            case Opcode.Throw:
+                Flush();
+                Emit(Op.Throw, (int)instruction.Value, index, 0);
+                break;
+            case Opcode.ThrowRef:
+                Flush();
+                Emit(Op.ThrowRef, top - 1, 0, 0);
+                break;
+            case Opcode.Rethrow:
+                Rethrow(index);
+                break;
+            case Opcode.ReturnCall:
+                Flush();
+                Emit(Op.ReturnCall, (int)instruction.Value, index, 0);
+                break;
+            case Opcode.ReturnCallIndirect:
+                {
+                    Operand element = Consume(top - 1);
+                    Flush();
+                    Emit(Op.ReturnCallIndirect, (int)instruction.Value, index, Register(element, top - 1));
+                    Emit(Op.Unreachable, instruction.Index2, 0, 0);
+                    break;
+                }
+
             case Opcode.Call:
                 Flush();
                 Emit(Op.Call, (int)instruction.Value, index, 0);
@@ -265,26 +313,13 @@ internal partial struct Translator : IBodySink
                     break;
                 }
 
-            case Opcode.ReturnCall:
-                Flush();
-                Emit(Op.ReturnCall, (int)instruction.Value, index, ParameterSlots(_module.Types[_module.FunctionTypes[index]]));
-                break;
-            case Opcode.ReturnCallIndirect:
-                {
-                    Operand element = Consume(top - 1);
-                    Flush();
-                    Emit(Op.ReturnCallIndirect, (int)instruction.Value, index, Register(element, top - 1));
-                    Emit(Op.Unreachable, instruction.Index2, ParameterSlots(_module.Types[index]), 0);
-                    break;
-                }
-
             case Opcode.CallRef:
                 Flush();
                 Emit(Op.CallRef, (int)instruction.Value, 0, top - 1);
                 break;
             case Opcode.ReturnCallRef:
                 Flush();
-                Emit(Op.ReturnCallRef, (int)instruction.Value, ParameterSlots(_module.Types[index]), top - 1);
+                Emit(Op.ReturnCallRef, (int)instruction.Value, 0, top - 1);
                 break;
 
             case Opcode.RefAsNonNull:
@@ -884,6 +919,7 @@ internal partial struct Translator : IBodySink
 
         label.PatchHead = -1;
         label.IfJump = -1;
+        label.Region = _region;
         _labels[depth] = label;
     }
 
@@ -982,5 +1018,14 @@ internal partial struct Translator : IBodySink
         public int LoopStart;
         public int PatchHead;
         public int IfJump;
+
+        // The region of the code here, and for a try its own and the one around it.
+        public int Region;
+        public int TryRegion;
+        public int OuterRegion;
+
+        // One more than the last clause waiting for the end, and than the clause of the handler being read.
+        public int PatchClause;
+        public int Clause;
     }
 }

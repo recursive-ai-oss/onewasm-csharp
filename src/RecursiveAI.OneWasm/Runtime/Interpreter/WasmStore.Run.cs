@@ -72,8 +72,8 @@ public sealed partial class WasmStore
         int pc = 0;
         int target;
         int calleeBase;
-        int width;
         WasmFunction callee;
+        Frame resume;
         Span<ulong> f;
         object?[] refs;
         byte[] memory;
@@ -276,20 +276,9 @@ public sealed partial class WasmStore
                     calleeBase = fp + i.A;
                     goto Call;
 
-                case Op.ReturnCall:
-                    callee = instance.Functions[i.B];
-                    calleeBase = fp + i.A;
-                    width = i.C;
-                    goto TailCall;
-                case Op.ReturnCallIndirect:
-                    callee = IndirectCallee(instance, code[pc].A, (uint)f[i.C], i.B);
-                    calleeBase = fp + i.A;
-                    width = code[pc].B;
-                    goto TailCall;
                 case Op.ReturnCallRef:
                     callee = Referenced(refs[fp + i.C]);
                     calleeBase = fp + i.A;
-                    width = i.B;
                     goto TailCall;
 
                 case Op.StructGet: StructGet(f, refs, fp, in i); continue;
@@ -430,6 +419,21 @@ public sealed partial class WasmStore
                     instance.Globals[i.B].High = f[i.A + 1];
                     continue;
 
+                case Op.ReturnCall:
+                    callee = instance.Functions[i.B];
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+                case Op.ReturnCallIndirect:
+                    callee = IndirectCallee(instance, code[pc].A, (uint)f[i.C], i.B);
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+
+                case Op.Throw:
+                case Op.ThrowRef:
+                case Op.Rethrow:
+                    resume = Raise(instance, code, pc, fp, baseFrames, null);
+                    goto Resume;
+
                 case Op.Unreachable: Traps.Throw(WasmTrapKind.Unreachable); continue;
                 case Op.RefNull: refs[fp + i.A] = null; continue;
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;
@@ -488,21 +492,16 @@ public sealed partial class WasmStore
                 fp = calleeBase;
                 pc = 0;
             }
-            else
+            else if (TryCallHost(callee, calleeBase, instance) is { } thrown)
             {
-                CallHost(callee, calleeBase, instance);
+                resume = Raise(instance, code, pc, fp, baseFrames, thrown);
+                goto Resume;
             }
 
             goto Reload;
 
         TailCall:
-            // The arguments move down to where this frame began, and the callee takes its place.
-            if (width != 0 && calleeBase != fp)
-            {
-                _stack.AsSpan(calleeBase, width).CopyTo(f);
-                refs.AsSpan(calleeBase, width).CopyTo(refs.AsSpan(fp));
-            }
-
+            MoveArguments(callee.FunctionType, calleeBase, fp);
             if (callee.Instance is { } tailInstance)
             {
                 _depth--;
@@ -512,7 +511,21 @@ public sealed partial class WasmStore
                 goto Reload;
             }
 
-            CallHost(callee, fp, instance);
+            if (TryCallHost(callee, fp, instance) is { } raised)
+            {
+                // This frame's handlers are gone with it: no instruction is at -1.
+                resume = Raise(instance, code, 0, fp, baseFrames, raised);
+                goto Resume;
+            }
+
+            goto Return;
+
+        Resume:
+            instance = resume.Instance;
+            code = resume.Code;
+            pc = resume.Pc;
+            fp = resume.Base;
+            goto Reload;
 
         Return:
             _depth--;

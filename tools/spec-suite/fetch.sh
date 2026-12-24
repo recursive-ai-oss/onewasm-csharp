@@ -14,7 +14,7 @@ esac
 
 fetch() { # tag commit
   local dir="$dest/$1"
-  if [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$2" ]; then
+  if [ -f "$dir/.complete" ] && [ "$(cat "$dir/.complete")" = "$2 core legacy" ]; then
     echo "$1: present"
     return
   fi
@@ -23,13 +23,13 @@ fetch() { # tag commit
   git -C "$dir" remote remove origin 2>/dev/null || true
   git -C "$dir" remote add origin https://github.com/WebAssembly/spec
   # On standard input: Git Bash on Windows rewrites arguments that start with a slash into Windows paths.
-  printf '%s\n' '/test/core/' '/LICENSE' '/test/LICENSE' | git -C "$dir" sparse-checkout set --no-cone --stdin
+  printf '%s\n' '/test/core/' '/test/legacy/' '/LICENSE' '/test/LICENSE' | git -C "$dir" sparse-checkout set --no-cone --stdin
   git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$2"
   git -C "$dir" checkout -q --detach "$2"
   local count
   count=$(find "$dir/test/core" -name '*.wast' | wc -l)
   [ "$count" -gt 0 ] || { echo "$1: no test scripts were checked out" >&2; exit 1; }
-  echo "$2" > "$dir/.complete"
+  echo "$2 core legacy" > "$dir/.complete"
   echo "$1: $((count)) test scripts"
 }
 

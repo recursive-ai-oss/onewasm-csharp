@@ -104,7 +104,7 @@ public class ObjectTests
                 (return_call_ref $step
                   (i32.sub (local.get 0) (i32.const 1)) (i32.add (local.get 1) (i32.const 1)) (ref.func $even)))
               (func (export "run") (param i32) (result i32) (return_call $odd (local.get 0) (i32.const 0)))
-              (func (export "forever") (return_call 3)))
+              (func $forever (export "forever") (return_call $forever)))
             """,
             imports,
             store);

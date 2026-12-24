@@ -37,6 +37,11 @@ internal sealed class ModuleData
 
     public int ImportedGlobalCount { get; set; }
 
+    /// <summary>Index into <see cref="Types"/> for every tag.</summary>
+    public int[] Tags { get; set; } = [];
+
+    public int ImportedTagCount { get; set; }
+
     public ExportEntry[] Exports { get; set; } = [];
 
     /// <summary>The start function's index, or -1.</summary>

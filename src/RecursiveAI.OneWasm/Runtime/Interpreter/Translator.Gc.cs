@@ -1,5 +1,4 @@
 using RecursiveAI.OneWasm.Binary;
-using RecursiveAI.OneWasm.Types;
 using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Runtime.Interpreter;
@@ -7,8 +6,6 @@ namespace RecursiveAI.OneWasm.Runtime.Interpreter;
 // Instructions on references: they all read their operands from the operands' own slots.
 internal partial struct Translator
 {
-    private static int ParameterSlots(TypeDefinition type) => FrameLayout.Width(type.Function!.Parameters.AsSpan());
-
     private void Object(in InstructionInfo instruction)
     {
         int top = instruction.Top;

@@ -21,6 +21,7 @@ public sealed class WasmInstance
         Functions = new WasmFunction[data.FunctionTypes.Length];
         Tables = new WasmTable[data.Tables.Length];
         Globals = new WasmGlobal[data.Globals.Length];
+        Tags = new WasmTag[data.Tags.Length];
         Types = new RuntimeType?[data.Types.Length];
         ElementSegments = new object?[data.Elements.Length][];
         DroppedData = new bool[data.Data.Length];
@@ -32,6 +33,8 @@ public sealed class WasmInstance
     internal WasmTable[] Tables { get; }
 
     internal readonly WasmGlobal[] Globals;
+
+    internal readonly WasmTag[] Tags;
 
     /// <summary>The one memory, or null.</summary>
     internal WasmMemory? Memory;
@@ -86,6 +89,10 @@ public sealed class WasmInstance
     /// <summary>An exported global.</summary>
     /// <exception cref="ArgumentException">There is no global export of that name.</exception>
     public WasmGlobal GetGlobal(string name) => Get<WasmGlobal>(name);
+
+    /// <summary>An exported tag.</summary>
+    /// <exception cref="ArgumentException">There is no tag export of that name.</exception>
+    public WasmTag GetTag(string name) => Get<WasmTag>(name);
 
     private T Get<T>(string name)
         where T : WasmExtern =>

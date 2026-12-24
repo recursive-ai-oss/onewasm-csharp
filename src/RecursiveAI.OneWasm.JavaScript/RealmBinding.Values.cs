@@ -34,6 +34,11 @@ internal sealed partial class RealmBinding
             return JsValue.FromNumber(double.IsNaN(number) ? CanonicalDouble : number);
         }
 
+        if (type == WasmValueType.ExnRef || value.AsReference() is WasmThrownException)
+        {
+            throw TypeError("An exnref cannot cross into JavaScript.");
+        }
+
         // A function crosses whatever its static type. The only host values in this store are boxed script values;
         // structures, arrays and i31 values have no script form here.
         return value.AsReference() switch
@@ -142,6 +147,11 @@ internal sealed partial class RealmBinding
 
     private void RequireScriptTypes(WasmFunctionType type)
     {
+        if (type.Parameters.Contains(WasmValueType.ExnRef) || type.Results.Contains(WasmValueType.ExnRef))
+        {
+            throw TypeError("A function with an exnref parameter or result cannot be called across JavaScript.");
+        }
+
         if (type.Parameters.Contains(WasmValueType.V128) || type.Results.Contains(WasmValueType.V128))
         {
             throw TypeError("A function with a v128 parameter or result cannot be called across JavaScript.");

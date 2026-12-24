@@ -109,7 +109,7 @@ public enum WasmTrapKind
     /// <summary>A NaN was converted to an integer.</summary>
     InvalidConversionToInteger,
 
-    /// <summary>A null reference where an object is needed.</summary>
+    /// <summary>A null reference where an object or an exception is needed.</summary>
     NullReference,
 
     /// <summary>A <c>ref.cast</c> to a type the value does not have.</summary>

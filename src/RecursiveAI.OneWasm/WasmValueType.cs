@@ -73,6 +73,9 @@ public readonly struct WasmValueType : IEquatable<WasmValueType>
     /// <summary>Nullable reference to any array.</summary>
     public static WasmValueType ArrayRef => new(0x6A);
 
+    /// <summary>Nullable reference to a WebAssembly exception.</summary>
+    public static WasmValueType ExnRef => new(0x69);
+
     /// <summary>Whether this is a reference type.</summary>
     public bool IsReference => (uint)(_code - Bottom) <= 0x74 - Bottom;
 

@@ -140,6 +140,7 @@ internal sealed partial class RealmBinding
         WasmExternalKind.Function => "function",
         WasmExternalKind.Table => "table",
         WasmExternalKind.Memory => "memory",
+        WasmExternalKind.Tag => "tag",
         _ => "global",
     };
 

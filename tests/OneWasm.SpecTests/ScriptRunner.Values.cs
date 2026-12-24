@@ -105,6 +105,7 @@ internal sealed partial class ScriptRunner
                     "func" or "nofunc" => WasmValue.FromFunction(null),
                     "extern" or "noextern" => WasmValue.FromExternal(null),
                     "any" or "eq" or "i31" or "struct" or "array" or "none" => WasmValue.FromReference(WasmValueType.AnyRef, null),
+                    "exn" or "noexn" => WasmValue.FromException(null),
                     _ => throw new UnsupportedException($"a null {node[1].Atom} argument"),
                 };
             case "ref.extern":

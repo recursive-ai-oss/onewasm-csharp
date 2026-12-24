@@ -544,6 +544,129 @@ internal sealed partial class CodeWalker(ModuleData module)
                 return;
             }
 
+            case Opcode.Try:
+            {
+                (ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results) = BlockType();
+                Pop(parameters.AsSpan());
+                PushFrame(LabelKind.Try, parameters, results, live);
+                if (live)
+                {
+                    sink.Try(Info(_frameCount - 1, true));
+                }
+
+                return;
+            }
+
+            case Opcode.TryTable:
+                TryTable(ref sink, live);
+                return;
+
+            case Opcode.Catch:
+            case Opcode.CatchAll:
+            {
+                ref Frame frame = ref _frames[_frameCount - 1];
+                if (frame.Kind is not (LabelKind.Try or LabelKind.Catch))
+                {
+                    throw Reader.Error("unexpected catch", offset);
+                }
+
+                bool fallsThrough = !frame.Unreachable;
+                CheckBlockEnd(frame);
+                Unset(frame.SetHeight);
+                int tag = -1;
+                ImmutableArray<WasmValueType> values = [];
+                if (opcode == Opcode.Catch)
+                {
+                    tag = Index(_module.Tags.Length, "unknown tag");
+                    values = _module.Types[_module.Tags[tag]].Function!.Parameters;
+                }
+
+                _slots = frame.SlotHeight;
+                frame.Unreachable = false;
+                frame.Kind = opcode == Opcode.Catch ? LabelKind.Catch : LabelKind.CatchAll;
+                if (frame.Reported)
+                {
+                    sink.Catch(Info(_frameCount - 1, fallsThrough), tag, values.AsSpan());
+                }
+
+                Push(values.AsSpan());
+                return;
+            }
+
+            case Opcode.Delegate:
+            {
+                Frame frame = _frames[_frameCount - 1];
+                if (frame.Kind != LabelKind.Try)
+                {
+                    throw Reader.Error("unexpected delegate", offset);
+                }
+
+                bool fallsThrough = !frame.Unreachable;
+                CheckBlockEnd(frame);
+                Unset(frame.SetHeight);
+
+                // The label counts from outside the try.
+                uint label = _reader.U32();
+                if (label >= (uint)(_frameCount - 1))
+                {
+                    throw _reader.Error("unknown label");
+                }
+
+                if (frame.Reported)
+                {
+                    sink.Delegate(Info(_frameCount - 1, fallsThrough), _frameCount - 2 - (int)label);
+                }
+
+                _frameCount--;
+                Push(frame.Results.AsSpan());
+                return;
+            }
+
+            case Opcode.Throw:
+            {
+                index = Index(_module.Tags.Length, "unknown tag");
+                Pop(_module.Types[_module.Tags[index]].Function!.Parameters.AsSpan());
+                Emit(ref sink, live, opcode, offset, top, index: index, value: (ulong)Top);
+                SetUnreachable();
+                return;
+            }
+
+            case Opcode.ThrowRef:
+                Pop(WasmValueType.ExnRef);
+                Emit(ref sink, live, opcode, offset, top);
+                SetUnreachable();
+                return;
+
+            case Opcode.Rethrow:
+            {
+                int depth = Label();
+                if (_frames[depth].Kind is not (LabelKind.Catch or LabelKind.CatchAll))
+                {
+                    throw _reader.Error("invalid rethrow label");
+                }
+
+                Emit(ref sink, live, opcode, offset, top, index: depth);
+                SetUnreachable();
+                return;
+            }
+
+            case Opcode.ReturnCall:
+            case Opcode.ReturnCallIndirect:
+            case Opcode.ReturnCallRef:
+            {
+                WasmFunctionType callee = Callee(opcode, out index, out index2);
+                // A tail call returns what the callee returns.
+                if (!Match(callee.Results, _frames[0].Results))
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                Pop(callee.Parameters.AsSpan());
+                Emit(ref sink, live, opcode, offset, top, index: index, index2: index2, value: (ulong)Top);
+                SetUnreachable();
+                return;
+            }
+
             case Opcode.Else:
             {
                 ref Frame frame = ref _frames[_frameCount - 1];
@@ -658,55 +781,13 @@ internal sealed partial class CodeWalker(ModuleData module)
 
             case Opcode.Call:
             case Opcode.CallIndirect:
-            case Opcode.ReturnCall:
-            case Opcode.ReturnCallIndirect:
             case Opcode.CallRef:
-            case Opcode.ReturnCallRef:
             {
-                WasmFunctionType callee;
-                if (opcode is Opcode.Call or Opcode.ReturnCall)
-                {
-                    index = Index(_module.FunctionTypes.Length, "unknown function");
-                    callee = _module.Types[_module.FunctionTypes[index]].Function!;
-                }
-                else
-                {
-                    index = Index(_module.Types.Length, "unknown type");
-                    TypeDefinition type = _module.Types[index];
-                    callee = type.Function ?? throw _reader.Error("type mismatch: not a function type");
-                    if (opcode is Opcode.CallRef or Opcode.ReturnCallRef)
-                    {
-                        Pop(new WasmValueType(type, false));
-                    }
-                    else
-                    {
-                        index2 = Table();
-                        if (!_module.Tables[index2].ElementType.Matches(WasmValueType.FuncRef))
-                        {
-                            throw _reader.Error("type mismatch");
-                        }
-
-                        Pop(WasmValueType.I32);
-                    }
-                }
-
+                WasmFunctionType callee = Callee(opcode, out index, out index2);
                 Pop(callee.Parameters.AsSpan());
                 value = (ulong)Top;
-                if (opcode is Opcode.Call or Opcode.CallIndirect or Opcode.CallRef)
-                {
-                    Push(callee.Results.AsSpan());
-                    break;
-                }
-
-                // A tail call returns what the callee returns.
-                if (!Match(callee.Results, _frames[0].Results))
-                {
-                    throw _reader.Error("type mismatch");
-                }
-
-                Emit(ref sink, live, opcode, offset, top, valueType, index, index2, value);
-                SetUnreachable();
-                return;
+                Push(callee.Results.AsSpan());
+                break;
             }
 
             case Opcode.Drop:
@@ -1112,6 +1193,103 @@ internal sealed partial class CodeWalker(ModuleData module)
 
         sink.EndBody(_peakSlots);
         return _reader.Position;
+    }
+
+    // Reads what a call names and pops what picks the callee: a table element index or a function reference.
+    private WasmFunctionType Callee(Opcode opcode, out int index, out int table)
+    {
+        table = 0;
+        if (opcode is Opcode.Call or Opcode.ReturnCall)
+        {
+            index = Index(_module.FunctionTypes.Length, "unknown function");
+            return _module.Types[_module.FunctionTypes[index]].Function!;
+        }
+
+        index = Index(_module.Types.Length, "unknown type");
+        TypeDefinition type = _module.Types[index];
+        WasmFunctionType callee = type.Function ?? throw _reader.Error("type mismatch: not a function type");
+        if (opcode is Opcode.CallRef or Opcode.ReturnCallRef)
+        {
+            Pop(new WasmValueType(type, false));
+        }
+        else
+        {
+            table = Table();
+            if (!_module.Tables[table].ElementType.Matches(WasmValueType.FuncRef))
+            {
+                throw _reader.Error("type mismatch");
+            }
+
+            Pop(WasmValueType.I32);
+        }
+
+        return callee;
+    }
+
+    // The clauses are checked against the labels around the try_table (specification section "try_table").
+    private void TryTable<TSink>(ref TSink sink, bool live)
+        where TSink : struct, IBodySink
+    {
+        (ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results) = BlockType();
+        for (int clauses = _reader.Count(2); clauses > 0; clauses--)
+        {
+            byte kind = _reader.Byte();
+            if (kind > 3)
+            {
+                throw _reader.Error("malformed catch clause");
+            }
+
+            int tag = -1;
+            ImmutableArray<WasmValueType> values = [];
+            if (kind < 2)
+            {
+                tag = Index(_module.Tags.Length, "unknown tag");
+                values = _module.Types[_module.Tags[tag]].Function!.Parameters;
+            }
+
+            bool keeps = (kind & 1) != 0;
+            int depth = Label();
+            ImmutableArray<WasmValueType> types = LabelTypes(depth);
+            if (types.Length != values.Length + (keeps ? 1 : 0)
+                || !Match(values, types.RemoveRange(values.Length, types.Length - values.Length))
+                || (keeps && !WasmValueType.ExnRef.AsNonNull().Matches(types[^1])))
+            {
+                throw _reader.Error("type mismatch");
+            }
+
+            if (live)
+            {
+                // The values arrive at the label without having been on the stack, so the frame must hold them.
+                int height = _frames[depth].SlotHeight + FrameLayout.Width(types.AsSpan());
+                if (height > _peakSlots)
+                {
+                    _peakSlots = height;
+                    CheckStack((long)_operandBase + height);
+                }
+
+                int slot = _operandBase + _frames[depth].SlotHeight;
+                sink.CatchClause(new CatchInfo
+                {
+                    TagIndex = tag,
+                    KeepsException = keeps,
+                    Target = new BranchInfo
+                    {
+                        Depth = depth,
+                        TargetKind = _frames[depth].Kind,
+                        SourceSlot = slot,
+                        TargetSlot = slot,
+                        Values = types.AsSpan(),
+                    },
+                });
+            }
+        }
+
+        Pop(parameters.AsSpan());
+        PushFrame(LabelKind.TryTable, parameters, results, live);
+        if (live)
+        {
+            sink.TryTable(Info(_frameCount - 1, true));
+        }
     }
 
     private static void Emit<TSink>(

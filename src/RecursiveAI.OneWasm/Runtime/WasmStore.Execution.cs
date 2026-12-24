@@ -69,6 +69,7 @@ public sealed partial class WasmStore
         {
             WasmFunction function when type.Top == 0x70 => function.Store,
             WasmObject made => made.Type.Store,
+            WasmThrownException exception when type.Top == 0x69 => exception.Tag.Store,
             _ => null,
         };
         return owner is not null && owner != this ? "The reference belongs to another store."
@@ -144,6 +145,8 @@ public sealed partial class WasmStore
                 // Nothing left over may keep objects alive.
                 Array.Clear(_references, 0, _highWater);
                 Array.Clear(_frames, 0, _highFrames);
+                Array.Clear(_caught, 0, _caughtCount);
+                _caughtCount = 0;
                 _highWater = 0;
                 _highFrames = 0;
             }
