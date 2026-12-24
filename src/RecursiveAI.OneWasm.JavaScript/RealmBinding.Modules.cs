@@ -28,7 +28,7 @@ internal sealed partial class RealmBinding
             {
                 try
                 {
-                    return WasmModule.Compile(bytes, limits);
+                    return WasmModule.CompileOwned(bytes, limits);
                 }
                 catch (WasmException error)
                 {
@@ -89,7 +89,7 @@ internal sealed partial class RealmBinding
             WasmModule compiled;
             try
             {
-                compiled = WasmModule.Compile(bytes, _engine.Limits);
+                compiled = WasmModule.CompileOwned(bytes, _engine.Limits);
             }
             catch (WasmException error)
             {
