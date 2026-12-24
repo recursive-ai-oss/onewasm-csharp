@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using RecursiveAI.OneWasm;
 using RecursiveAI.OneWasm.Fuzz;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
 
-// Mutates modules and compiles them. Only WasmCompileException and WasmLimitException may come out.
+// Mutates modules, compiles them, and translates and runs what is accepted. Compiling may only throw
+// WasmCompileException or WasmLimitException, and running only a WasmException.
 //   OneWasm.Fuzz <seconds> <random seed> [more seed modules: files or folders]...
 if (args.Length < 2)
 {
@@ -33,6 +35,7 @@ var clock = Stopwatch.StartNew();
 long runs = 0;
 long accepted = 0;
 long limited = 0;
+long ran = 0;
 while (clock.Elapsed < duration)
 {
     byte[] input = Mutate(seeds[random.Next(seeds.Length)], seeds[random.Next(seeds.Length)], random);
@@ -47,7 +50,10 @@ while (clock.Elapsed < duration)
         for (int i = module.Data.ImportedFunctionCount; i < module.Data.FunctionTypes.Length; i++)
         {
             BodyDecoder.Decode(module.Data, i, ref sink);
+            Translator.Translate(module.Data, i);
         }
+
+        ran += Run(module);
     }
     catch (WasmCompileException)
     {
@@ -65,8 +71,51 @@ while (clock.Elapsed < duration)
     }
 }
 
-Console.WriteLine($"seed {seed}: {seeds.Length} seeds, {runs} runs, {accepted} accepted, {limited} stopped by a limit, no failures");
+Console.WriteLine($"seed {seed}: {seeds.Length} seeds, {runs} runs, {accepted} accepted, {limited} stopped by a limit, {ran} calls run, no failures");
 return 0;
+
+// Instantiates a module with whatever it imports made up to match, and calls its exports with zeros, within small bounds.
+static long Run(WasmModule module)
+{
+    var store = new WasmStore(new WasmLimits
+    {
+        MaxWork = 100_000,
+        MaxCallDepth = 1_000,
+        MaxStoreBytes = 64 << 20,
+        MaxTableElements = 10_000,
+    });
+    long calls = 0;
+    try
+    {
+        WasmExtern[] imports = [.. module.Imports.Select(i => i.Type switch
+        {
+            WasmFunctionType type => store.CreateFunction(type, (_, _, _) => { }),
+            WasmMemoryType type => store.CreateMemory(type),
+            WasmTableType type => store.CreateTable(type, WasmValue.Default(type.ElementType)),
+            _ => (WasmExtern)store.CreateGlobal((WasmGlobalType)i.Type, WasmValue.Default(((WasmGlobalType)i.Type).ValueType)),
+        })];
+        WasmInstance instance = store.Instantiate(module, imports);
+        foreach (WasmExport export in instance.Exports)
+        {
+            if (export.Value is WasmFunction function)
+            {
+                calls++;
+                try
+                {
+                    function.Invoke([.. function.FunctionType.Parameters.Select(WasmValue.Default)]);
+                }
+                catch (WasmException)
+                {
+                }
+            }
+        }
+    }
+    catch (WasmException)
+    {
+    }
+
+    return calls;
+}
 
 static byte[] Mutate(byte[] original, byte[] other, Random random)
 {
