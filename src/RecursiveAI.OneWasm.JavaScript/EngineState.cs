@@ -85,7 +85,14 @@ internal sealed class MemoryBox
             // engine that does not check the key leaves the memory itself untouched.
             if (_buffer is null || JsRealm.IsDetached(_buffer))
             {
-                _buffer = _realm.NewArrayBuffer(Memory.Buffer);
+                // The bytes are the memory's, which the store charges against WasmLimits.MaxStoreBytes. The engine
+                // would charge them again for every new buffer and never give that back, so the adoption is billed to
+                // a budget of its own. Nothing but that call may run inside: script there would get fresh limits.
+                // One buffer must still fit in MaxAllocatedBytes, else the run ends as for new ArrayBuffer(n).
+                byte[] bytes = Memory.Buffer;
+                JsObject? made = null;
+                _realm.Engine.RunWithBudget(() => made = _realm.NewArrayBuffer(bytes), freshAllocation: true);
+                _buffer = made!;
                 JsRealm.SetDetachKey(_buffer, DetachKey);
             }
 

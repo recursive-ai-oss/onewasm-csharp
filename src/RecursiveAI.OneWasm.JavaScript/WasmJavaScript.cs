@@ -26,8 +26,9 @@ public static class WasmJavaScript
 
     /// <summary>
     /// Defines the <c>WebAssembly</c> namespace on a realm's global object. A second call for the same realm does
-    /// nothing. Call it on the engine's thread; to keep a run replayable, call it from
-    /// <see cref="ScriptEngineOptions.Configure"/> or where the host sets up its other globals.
+    /// nothing. Call it on the engine's thread. A run can be replayed only when the call is made from
+    /// <see cref="ScriptEngineOptions.Configure"/> (and from <c>ReplayOptions.Configure</c> for the replay); called
+    /// after the engine was made, it leaves the record log not replayable.
     /// </summary>
     /// <param name="realm">The realm.</param>
     /// <param name="options">

@@ -15,6 +15,9 @@ public sealed partial class WasmStore
     private readonly Account _account;
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
+
+    // Ids stay for the store's life, since functions hold them, so each new type is charged.
+    private readonly Charge _typeCharge;
     private readonly Dictionary<WasmFunctionType, int> _typeIds = [];
 
     private ulong[] _stack = [];
@@ -47,6 +50,7 @@ public sealed partial class WasmStore
     {
         if (!_typeIds.TryGetValue(type, out int id))
         {
+            _typeCharge.Grow(128 + type.Parameters.Length + type.Results.Length);
             _typeIds.Add(type, id = _typeIds.Count);
         }
 
@@ -259,6 +263,9 @@ public sealed partial class WasmStore
         FunctionCode? code = Volatile.Read(ref shared[index]);
         if (code is null)
         {
+            // Charged before it is made, at about its usual size, and settled below.
+            long estimate = 64 + (8L * data.Bodies[index].Length);
+            instance.CodeCharge.Grow(estimate);
             try
             {
                 code = Translator.Translate(data, function.Index);
@@ -266,6 +273,11 @@ public sealed partial class WasmStore
             catch (OutOfMemoryException)
             {
                 throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+            }
+
+            finally
+            {
+                instance.CodeCharge.Grow(-estimate);
             }
 
             Volatile.Write(ref shared[index], code);
