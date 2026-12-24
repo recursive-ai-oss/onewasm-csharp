@@ -9,6 +9,6 @@
     <Using Include="Xunit" />
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/$(PackagePrefix).OneWasm/$(PackagePrefix).OneWasm.csproj" />
-    <None Include="expected-failures.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="expected-failures.txt;wg-1.0-differences.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
