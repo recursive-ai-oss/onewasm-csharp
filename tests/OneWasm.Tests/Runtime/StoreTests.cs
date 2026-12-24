@@ -256,10 +256,13 @@ public class StoreTests
             new WasmTableType(WasmValueType.FuncRef, 1), WasmValue.FromFunction(other)));
     }
 
-    [Fact]
-    public void ALoopOfCallsAndMemoryAccessAllocatesNothing()
+    // In each tier by itself: under Auto the call that finds code hot allocates, once, to have it compiled.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ALoopOfCallsAndMemoryAccessAllocatesNothing(WasmExecutionMode mode)
     {
-        var store = new WasmStore();
+        var store = new WasmStore { ExecutionMode = mode };
         int seen = 0;
         var imports = new WasmImports().Add("h", "f", store.CreateFunction(
             new WasmFunctionType([WasmValueType.I32], []), (_, arguments, _) => seen += arguments[0].AsInt32()));
