@@ -10,13 +10,14 @@ namespace RecursiveAI.OneWasm;
 /// <content>The compiled tier: when to compile, and calls into and out of compiled code.</content>
 public sealed partial class WasmStore
 {
-    // The most host stack compiled frames (and the interpreters they call) may take before further calls are
-    // interpreted, which takes none. It is small beside any thread's stack, so that code which calls the host
-    // from deep down finds about as much room in either tier.
-    private const int HostStackBudget = 512 * 1024;
+    // The most host stack compiled frames (and the interpreters they call) may take, by their estimates, before
+    // further calls are interpreted, which takes none. Frames take half their estimates at most and as a rule far
+    // less, so what is used is small beside any thread's stack, and code which calls the host from deep down finds
+    // about as much room in either tier.
+    private const int HostStackBudget = 1024 * 1024;
 
-    // The same for calls from one direct method to the next. Estimates are upper bounds, several times what
-    // frames take as a rule, and a smaller budget would leave ordinary recursion to the interpreter; the looks at
+    // The same for calls from one direct method to the next. Estimates are several times what frames take as a
+    // rule, and a smaller budget would leave ordinary recursion to the interpreter; the looks at
     // the thread's stack are what keep these calls inside it.
     private const int DirectStackBudget = 4 * HostStackBudget;
 
@@ -43,7 +44,7 @@ public sealed partial class WasmStore
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
     // stay. A look ensures 192 KB: the window, a frame not yet checked (64 KB at most, see IlCompiler) and 48 KB
-    // for what that calls.
+    // for what that calls. An estimate may be larger than the window: such a function looks at each call.
     private const int HostStackStep = 16 * 1024;
     private const int HostStackWindow = 80 * 1024;
 
@@ -484,8 +485,8 @@ public sealed partial class WasmStore
 
     // What a look found holds near where it was made. Frames take no more than their estimates, so from a frame
     // below, a climb of HostStackWindow adds no more than that to what was in use at the look; far further below,
-    // the limit comes down, and the next climb looks again. The window is wider than the largest frame, so that
-    // calling a large function over and over does not look each time.
+    // the limit comes down, and the next climb looks again. The window is wider than the frames of all but the
+    // largest functions, so that calling a large function over and over does not look each time.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Settle(int stack)
     {
