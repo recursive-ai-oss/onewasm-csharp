@@ -135,7 +135,7 @@ internal sealed partial class CodeWalker
                 else
                 {
                     index2 = ElementSegment();
-                    if (!_module.Elements[index2].Type.Matches(valueType))
+                    if (!_module.Elements.Type(index2).Matches(valueType))
                     {
                         throw Reader.Error("type mismatch", offset);
                     }
