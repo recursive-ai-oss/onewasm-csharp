@@ -4,7 +4,7 @@ namespace RecursiveAI.OneWasm;
 
 /// <summary>
 /// A WebAssembly exception: a tag and its values. It reaches the host when no WebAssembly handler catches it, and
-/// a host function throws one to raise it in the code that called. An <c>exnref</c> refers to this object, so it
+/// a host function throws one of its own store to raise it in the code that called; another store's passes through. An <c>exnref</c> refers to this object, so it
 /// keeps its identity however often it is thrown again. Only these are caught by <c>catch_all</c>: traps, limits
 /// and other .NET exceptions pass through every handler.
 /// </summary>

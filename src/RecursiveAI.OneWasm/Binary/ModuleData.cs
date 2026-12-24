@@ -37,6 +37,21 @@ internal sealed class ModuleData
 
     public int ImportedTagCount { get; set; }
 
+    private WasmTagType?[]? _tagTypes;
+
+    /// <summary>
+    /// The tag type of a function type: one object each, however many tags, imports and exports name it, so that
+    /// a module cannot have its parameters copied once per entry.
+    /// </summary>
+    public WasmTagType TagType(int typeIndex)
+    {
+        WasmTagType?[] cache = _tagTypes
+            ?? Interlocked.CompareExchange(ref _tagTypes, new WasmTagType?[Types.Length], null) ?? _tagTypes;
+        return cache[typeIndex]
+            ?? Interlocked.CompareExchange(ref cache[typeIndex], new WasmTagType(Types[typeIndex].Parameters.AsSpan()), null)
+            ?? cache[typeIndex]!;
+    }
+
     public ExportEntry[] Exports { get; set; } = [];
 
     /// <summary>The start function's index, or -1.</summary>

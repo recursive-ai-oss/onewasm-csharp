@@ -17,7 +17,7 @@ internal sealed class HandlerTable
 
     public required Clause[] Clauses { get; init; }
 
-    public long Bytes => 128 + (Starts.LongLength * 8) + (Regions.LongLength * 8) + (Clauses.LongLength * 24);
+    public long Bytes => 128 + (Starts.LongLength * 8) + (Regions.LongLength * 12) + (Clauses.LongLength * 24);
 
     /// <summary>The innermost region of the instruction at <paramref name="pc"/>, or -1.</summary>
     public int Find(int pc)

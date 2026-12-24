@@ -22,7 +22,9 @@ public sealed partial class WasmStore
             CallHost(function, fp, caller);
             return null;
         }
-        catch (WasmThrownException thrown)
+        // Another store's exception is not one of ours to catch: its tag and values belong there. It passes
+        // through like any other exception of the host's.
+        catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
         {
             return thrown;
         }
@@ -67,7 +69,8 @@ public sealed partial class WasmStore
             }
         }
 
-        // What the search costs, charged when it ends.
+        // What the search costs, charged as it goes: clauses times frames is far more than a call may do unseen.
+        // A stop thrown from here leaves frames half unwound, which the entry from the host puts back.
         long steps = 1;
         while (true)
         {
@@ -75,10 +78,10 @@ public sealed partial class WasmStore
             {
                 for (int region = table.Find(pc - 1); region >= 0; region = table.Regions[region].Parent)
                 {
-                    steps++;
+                    CountSearchStep(ref steps);
                     for (int at = table.Regions[region].FirstClause; at >= 0; at = table.Clauses[at].Next)
                     {
-                        steps++;
+                        CountSearchStep(ref steps);
                         ref readonly Clause clause = ref table.Clauses[at];
                         if (clause.Tag < 0 || instance.Tags[clause.Tag] == tag)
                         {
@@ -101,12 +104,21 @@ public sealed partial class WasmStore
             code = frame.Code;
             pc = frame.Pc;
             fp = frame.Base;
-            steps++;
+            CountSearchStep(ref steps);
         }
 
         thrown ??= Materialize(tag, source);
         Count(steps);
         throw thrown;
+    }
+
+    private void CountSearchStep(ref long steps)
+    {
+        if (++steps == Work.SearchSteps)
+        {
+            steps = 0;
+            Count(Work.SearchSteps);
+        }
     }
 
     // Puts the values, and if asked the exception, where the handler expects them. An exception object is made
