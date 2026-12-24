@@ -76,6 +76,10 @@ Console.WriteLine(multiply.Invoke(6, 7)[0].AsInt32()); // 42
 The delegate types may be `int`, `long`, `float`, `double`, `Vector128<byte>`, `WasmFunction` (`funcref`) and
 `object` (`externref`).
 
+Values of other reference types, such as a module's typed function references and its structures and arrays,
+are made with `WasmValue.FromReference` and read with `AsReference`, using a `WasmValueType` taken from the
+module's imports or exports. Structures and arrays are opaque to the host.
+
 A host function may call back into the same store. An exception it throws passes through the running
 WebAssembly unchanged; WebAssembly cannot catch it. To raise a WebAssembly exception, which it can catch, throw
 a `WasmThrownException` for a tag of the store.
@@ -116,7 +120,7 @@ byte[] bytes = WasmText.ToBinary("""(module (func (export "spin") (loop br 0)))"
 
 WasmLimits limits = WasmLimits.Default with
 {
-    MaxStoreBytes = 64 << 20,                     // memories, tables, stacks and code
+    MaxStoreBytes = 64 << 20,                     // memories, tables, stacks, objects and code
     MaxCallDepth = 2_000,
     MaxWork = 1_000_000,                          // counted at calls and loop turns
     MaxExecutionTime = TimeSpan.FromSeconds(10),  // for each call from the host
@@ -259,12 +263,12 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 
 ### Good to know
 
-- All realms of one engine share one store, with the limits of the first `Install`.
+- All realms of one engine share one store, with the limits and execution mode of the first `Install`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.
-- Not there yet: `compileStreaming`, `instantiateStreaming`, `import` of `.wasm` files and
-  `Memory.prototype.toResizableBuffer`.
+- Not there yet: `compileStreaming`, `instantiateStreaming`, promise integration, `import` of `.wasm` files,
+  shared memory and `Memory.prototype.toResizableBuffer`.
 - Recursion that alternates between script and WebAssembly very deeply can end the run with an error that script
   cannot catch.

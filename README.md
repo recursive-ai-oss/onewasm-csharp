@@ -1,6 +1,6 @@
 # OneWasm
 
-Under development. Nothing is published yet, and the API can still change.
+An early release: the API can still change before 1.0.
 
 A WebAssembly engine for .NET in pure C#, written from the specification: run modules inside any .NET program,
 with limits on memory, call depth and work. It needs no native library, browser or JavaScript engine, and works
@@ -50,12 +50,12 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 ## Not there yet
 
 - **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or
-  make tail calls, and very large ones are always interpreted, as is everything under NativeAOT. Compute-heavy
-  modules run slower than in an engine that compiles to machine code.
+  make tail calls, and very large ones are always interpreted, as is everything under NativeAOT.
 - **Threads:** no shared memory and no atomic instructions.
 - **64-bit memories** and more than one memory in a module.
 - **A memory holds less than 2 GiB.**
-- **JavaScript API:** no `compileStreaming` or `instantiateStreaming`, and no `import` of a `.wasm` file.
+- **JavaScript API:** no `compileStreaming` or `instantiateStreaming`, no promise integration, and no
+  `import` of a `.wasm` file.
 - WASI and the component model are not supported.
 
 A module that uses threads or those memory features is refused when it is compiled.

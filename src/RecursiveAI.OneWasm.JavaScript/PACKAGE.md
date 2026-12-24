@@ -57,8 +57,9 @@ Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compil
 OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
 `WasmJavaScriptOptions.Limits`. Collected objects reach script as objects without properties, and the compile
 options `builtins: ['js-string']` and `importedStringConstants` are accepted. `compileStreaming`,
-`instantiateStreaming`, `import` of `.wasm` files and threads are not supported yet. This is a 0.x release: the
-API can still change.
+`instantiateStreaming`, promise integration, `import` of `.wasm` files, threads and shared memory, multiple
+memories and 64-bit memories are not supported yet. This is an early release: the API can still change before
+1.0.
 
 [Guide, source and issues](https://github.com/recursive-ai-oss/onewasm-csharp)
 

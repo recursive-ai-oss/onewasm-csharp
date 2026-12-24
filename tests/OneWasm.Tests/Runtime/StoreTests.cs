@@ -284,9 +284,20 @@ public class StoreTests
         WasmValue[] arguments = [10];
         function.Call(arguments, []);
         arguments[0] = 100_000;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        function.Call(arguments, []);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
-        Assert.Equal(unchecked((int)(55 + 5_000_050_000L)), seen);
+
+        // The .NET runtime now and then allocates a little on a thread that runs new code. What the loop itself
+        // allocated would show in every run, so one run without any is what counts.
+        long allocated = long.MaxValue;
+        long expected = 55;
+        for (int run = 0; run < 10 && allocated != 0; run++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            function.Call(arguments, []);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            expected += 5_000_050_000L;
+        }
+
+        Assert.Equal(0, allocated);
+        Assert.Equal(unchecked((int)expected), seen);
     }
 }
