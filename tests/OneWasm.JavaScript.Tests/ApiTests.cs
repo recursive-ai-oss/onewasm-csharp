@@ -116,6 +116,30 @@ public class ApiTests
     }
 
     [Fact]
+    public void LimitsStopWithTheirErrors()
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions
+            {
+                Limits = new WasmLimits { MaxModuleSize = 40, MaxStoreBytes = 1 << 20, MaxTableElements = 10 },
+            }),
+        });
+
+        // A module of 41 bytes, then a memory, its growth and a table past the store's bounds.
+        Assert.Equal("CompileError,false,RangeError,RangeError,RangeError,RangeError", Run(engine, """
+            const thrown = f => { try { return String(f()); } catch (e) { return e.constructor.name; } };
+            const large = new Uint8Array(41);
+            large.set([0, 0x61, 0x73, 0x6d, 1]);
+            const memory = new WebAssembly.Memory({ initial: 1 });
+            [thrown(() => new WebAssembly.Module(large)), thrown(() => WebAssembly.validate(new Uint8Array(40))),
+             thrown(() => new WebAssembly.Memory({ initial: 100 })), thrown(() => memory.grow(100)),
+             thrown(() => new WebAssembly.Table({ element: 'anyfunc', initial: 11 })),
+             thrown(() => new WebAssembly.Table({ element: 'anyfunc', initial: 1 }).grow(100))].join()
+            """));
+    }
+
+    [Fact]
     public async Task InstantiateFromBytesCopiesThemAndReadsImportsLater()
     {
         ScriptEngine engine = Engine();
