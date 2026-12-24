@@ -1,0 +1,906 @@
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Validation;
+
+namespace RecursiveAI.OneWasm.Runtime.Interpreter;
+
+/// <summary>
+/// Turns what the decoder reports into <see cref="Instruction"/>s. A <c>local.get</c> or a constant is not
+/// emitted where it stands: its operand is remembered as pending, and the instruction that consumes it reads
+/// the local or takes the constant directly. Pending operands are written to their slots before anything that
+/// needs the frame as <see cref="FrameLayout"/> describes it (blocks, branches and calls).
+/// </summary>
+internal struct Translator : IBodySink
+{
+    // Bounds the pending operands, so that every scan of them is short whatever the module does.
+    private const int MaxPending = 16;
+
+    private Instruction[] _code;
+    private int _count;
+
+    // Instructions before this one can be reached by a jump, so they are not rewritten.
+    private int _barrier;
+
+    private Pending[] _pending;
+    private int _pendingCount;
+
+    private Label[] _labels;
+    private List<Stub>? _stubs;
+    private int _tableTargets;
+
+    private int _parameterSlots;
+    private int _operandBase;
+    private int _frameSlots;
+    private bool _hasReferenceLocals;
+
+    /// <summary>Translates a defined function.</summary>
+    public static FunctionCode Translate(ModuleData module, int functionIndex)
+    {
+        var translator = new Translator
+        {
+            _code = new Instruction[32],
+            _pending = new Pending[MaxPending],
+            _labels = new Label[8],
+        };
+        BodyDecoder.Decode(module, functionIndex, ref translator);
+        return new FunctionCode
+        {
+            Instructions = translator._code.AsSpan(0, translator._count).ToArray(),
+            FrameSlots = translator._frameSlots,
+            ParameterSlots = translator._parameterSlots,
+            LocalsEnd = translator._operandBase,
+            HasReferenceLocals = translator._hasReferenceLocals,
+        };
+    }
+
+    public void BeginBody(in BodyInfo body)
+    {
+        _parameterSlots = FrameLayout.Width(body.Type.Parameters.AsSpan());
+        _operandBase = body.OperandBase;
+        for (int i = body.Type.Parameters.Length; i < body.Locals.Length; i++)
+        {
+            _hasReferenceLocals |= body.Locals[i].IsReference;
+        }
+
+        _labels[0] = new Label { PatchHead = -1, IfJump = -1 };
+    }
+
+    public void EndBody(int frameSlots) =>
+        _frameSlots = Math.Max(frameSlots, _operandBase);
+
+    public void Block(in BlockInfo block)
+    {
+        Flush();
+        PushLabel(block.Depth, default);
+    }
+
+    public void Loop(in BlockInfo block)
+    {
+        Flush();
+        PushLabel(block.Depth, new Label { LoopStart = _count });
+        _barrier = _count;
+    }
+
+    public void If(in BlockInfo block)
+    {
+        int jump = EmitCondition(block.ConditionSlot, jumpIfTrue: false);
+        PushLabel(block.Depth, default);
+        _labels[block.Depth].IfJump = jump;
+    }
+
+    public void Else(in BlockInfo block)
+    {
+        ref Label label = ref _labels[block.Depth];
+        if (block.FallsThrough)
+        {
+            Flush();
+            label.PatchHead = Emit(Op.Jump, 0, 0, label.PatchHead);
+        }
+
+        _pendingCount = 0;
+        _code[label.IfJump].C = _count;
+        label.IfJump = -1;
+        _barrier = _count;
+    }
+
+    public void End(in BlockInfo block)
+    {
+        if (block.Depth == 0)
+        {
+            // Branches to the function's end return where they are, so only falling off it is left.
+            if (block.FallsThrough)
+            {
+                EmitReturn(block.BaseSlot, block.Results);
+            }
+
+            EmitStubs();
+            return;
+        }
+
+        if (block.FallsThrough)
+        {
+            Flush();
+        }
+
+        _pendingCount = 0;
+        ref Label label = ref _labels[block.Depth];
+        if (block.Kind != LabelKind.Loop)
+        {
+            for (int at = label.PatchHead; at >= 0;)
+            {
+                int next = _code[at].C;
+                _code[at].C = _count;
+                at = next;
+            }
+
+            if (label.IfJump >= 0)
+            {
+                _code[label.IfJump].C = _count;
+            }
+
+            _barrier = _count;
+        }
+    }
+
+    public void Branch(in BranchInfo branch)
+    {
+        if (branch.Depth == 0)
+        {
+            EmitReturn(branch.SourceSlot, branch.Values);
+        }
+        else
+        {
+            Flush();
+            EmitMoves(branch.SourceSlot, branch.TargetSlot, branch.Values);
+            EmitJump(branch.Depth, branch.TargetKind);
+        }
+
+        _pendingCount = 0;
+    }
+
+    public void BranchIf(int conditionSlot, in BranchInfo branch)
+    {
+        bool plain = branch.Depth != 0 && (branch.SourceSlot == branch.TargetSlot || branch.Values.Length == 0);
+        if (plain)
+        {
+            int jump = EmitCondition(conditionSlot, jumpIfTrue: true);
+            Link(jump, branch.Depth, branch.TargetKind);
+        }
+        else
+        {
+            // Skip over the moves when the condition is false.
+            int skip = EmitCondition(conditionSlot, jumpIfTrue: false);
+            if (branch.Depth == 0)
+            {
+                EmitReturn(branch.SourceSlot, branch.Values);
+            }
+            else
+            {
+                EmitMoves(branch.SourceSlot, branch.TargetSlot, branch.Values);
+                EmitJump(branch.Depth, branch.TargetKind);
+            }
+
+            _code[skip].C = _count;
+            _barrier = _count;
+        }
+    }
+
+    public void BranchTable(int selectorSlot, int targetCount)
+    {
+        Operand selector = Consume(selectorSlot);
+        Flush();
+        Emit(Op.BranchTable, Register(selector, selectorSlot), targetCount, 0);
+        _tableTargets = targetCount + 1;
+    }
+
+    public void BranchTableTarget(int index, in BranchInfo branch)
+    {
+        bool moves = branch.SourceSlot != branch.TargetSlot && branch.Values.Length != 0;
+        bool single = branch.Values.Length == 1 && IsNumber(branch.Values[0]);
+        if (branch.Depth == 0 && (branch.Values.Length == 0 || single))
+        {
+            EmitReturn(branch.SourceSlot, branch.Values);
+        }
+        else if (branch.Depth != 0 && !moves)
+        {
+            EmitJump(branch.Depth, branch.TargetKind);
+        }
+        else if (branch.Depth != 0 && single)
+        {
+            Link(Emit(Op.MoveJump, branch.TargetSlot, branch.SourceSlot, 0), branch.Depth, branch.TargetKind);
+        }
+        else
+        {
+            // More than one instruction: it goes after the table.
+            (_stubs ??= []).Add(new Stub(
+                Emit(Op.Jump, 0, 0, 0), branch.Depth, branch.TargetKind, branch.SourceSlot, branch.TargetSlot, branch.Values.ToArray()));
+        }
+
+        if (--_tableTargets == 0)
+        {
+            EmitStubs();
+            _barrier = _count;
+        }
+    }
+
+    public void Instruction(in InstructionInfo instruction)
+    {
+        Opcode opcode = instruction.Opcode;
+        int top = instruction.Top;
+        int index = instruction.Index;
+        switch (opcode)
+        {
+            case Opcode.Nop:
+                break;
+            case Opcode.Unreachable:
+                Emit(Op.Unreachable, 0, 0, 0);
+                _pendingCount = 0;
+                break;
+            case Opcode.Return:
+                throw new InvalidOperationException("return is reported as a branch.");
+
+            case Opcode.Call:
+                Flush();
+                Emit(Op.Call, (int)instruction.Value, index, 0);
+                break;
+            case Opcode.CallIndirect:
+                {
+                    Operand element = Consume(top - 1);
+                    Flush();
+                    int elementSlot = Register(element, top - 1);
+                    Emit(instruction.Index2 == 0 ? Op.CallIndirect : Op.CallIndirectTable, (int)instruction.Value, index, elementSlot);
+                    if (instruction.Index2 != 0)
+                    {
+                        Emit(Op.Unreachable, instruction.Index2, 0, 0);
+                    }
+
+                    break;
+                }
+
+            case Opcode.Drop:
+                Consume(top - FrameLayout.Width(instruction.ValueType));
+                break;
+            case Opcode.Select:
+            case Opcode.SelectTyped:
+                Select(top, instruction.ValueType);
+                break;
+
+            case Opcode.LocalGet:
+                LocalGet(top, (int)instruction.Value, instruction.ValueType);
+                break;
+            case Opcode.LocalSet:
+                LocalSet(top, (int)instruction.Value, instruction.ValueType, tee: false);
+                break;
+            case Opcode.LocalTee:
+                LocalSet(top, (int)instruction.Value, instruction.ValueType, tee: true);
+                break;
+
+            case Opcode.GlobalGet:
+                Emit(
+                    instruction.ValueType.IsReference ? Op.GlobalGetReference
+                    : instruction.ValueType == WasmValueType.V128 ? Op.GlobalGetVector
+                    : Op.GlobalGet,
+                    top,
+                    index,
+                    0);
+                break;
+            case Opcode.GlobalSet:
+                {
+                    int slot = top - FrameLayout.Width(instruction.ValueType);
+                    int source = Register(Consume(slot), slot);
+                    Emit(
+                        instruction.ValueType.IsReference ? Op.GlobalSetReference
+                        : instruction.ValueType == WasmValueType.V128 ? Op.GlobalSetVector
+                        : Op.GlobalSet,
+                        source,
+                        index,
+                        0);
+                    break;
+                }
+
+            case Opcode.I32Const:
+            case Opcode.F32Const:
+                Push(new Pending(top, IsConstant: true, 0, (uint)instruction.Value));
+                break;
+            case Opcode.I64Const:
+            case Opcode.F64Const:
+                Push(new Pending(top, IsConstant: true, 0, instruction.Value));
+                break;
+
+            case Opcode.I32Load:
+            case Opcode.F32Load:
+            case Opcode.I64Load32U:
+                Load(Op.Load32, top, instruction.Value);
+                break;
+            case Opcode.I64Load:
+            case Opcode.F64Load:
+                Load(Op.Load64, top, instruction.Value);
+                break;
+            case Opcode.I32Load8S:
+            case Opcode.I64Load8S:
+                Load(Op.Load8S, top, instruction.Value);
+                break;
+            case Opcode.I32Load8U:
+            case Opcode.I64Load8U:
+                Load(Op.Load8U, top, instruction.Value);
+                break;
+            case Opcode.I32Load16S:
+            case Opcode.I64Load16S:
+                Load(Op.Load16S, top, instruction.Value);
+                break;
+            case Opcode.I32Load16U:
+            case Opcode.I64Load16U:
+                Load(Op.Load16U, top, instruction.Value);
+                break;
+            case Opcode.I64Load32S:
+                Load(Op.Load32S, top, instruction.Value);
+                break;
+            case Opcode.I32Store:
+            case Opcode.F32Store:
+            case Opcode.I64Store32:
+                Store(Op.Store32, top, instruction.Value);
+                break;
+            case Opcode.I64Store:
+            case Opcode.F64Store:
+                Store(Op.Store64, top, instruction.Value);
+                break;
+            case Opcode.I32Store8:
+            case Opcode.I64Store8:
+                Store(Op.Store8, top, instruction.Value);
+                break;
+            case Opcode.I32Store16:
+            case Opcode.I64Store16:
+                Store(Op.Store16, top, instruction.Value);
+                break;
+
+            case Opcode.MemorySize:
+                Emit(Op.MemorySize, top, 0, 0);
+                break;
+            case Opcode.MemoryGrow:
+                Emit(Op.MemoryGrow, top - 1, Register(Consume(top - 1), top - 1), 0);
+                break;
+
+            // The bits are already in the slot, and readers of 32-bit values truncate.
+            case Opcode.I32WrapI64:
+            case Opcode.I32ReinterpretF32:
+            case Opcode.I64ReinterpretF64:
+            case Opcode.F32ReinterpretI32:
+            case Opcode.F64ReinterpretI64:
+                break;
+
+            case Opcode.RefNull:
+                Emit(Op.RefNull, top, 0, 0);
+                break;
+            case Opcode.RefFunc:
+                Emit(Op.RefFunc, top, index, 0);
+                break;
+            case Opcode.RefIsNull:
+                Flush();
+                Emit(Op.RefIsNull, top - 1, top - 1, 0);
+                break;
+
+            case Opcode.TableGet:
+                Flush();
+                Emit(Op.TableGet, top - 1, index, 0);
+                break;
+            case Opcode.TableSet:
+                Flush();
+                Emit(Op.TableSet, top - 2, index, 0);
+                break;
+            case Opcode.TableSize:
+                Emit(Op.TableSize, top, index, 0);
+                break;
+            case Opcode.TableGrow:
+                Flush();
+                Emit(Op.TableGrow, top - 2, index, 0);
+                break;
+            case Opcode.TableFill:
+                Flush();
+                Emit(Op.TableFill, top - 3, index, 0);
+                break;
+            case Opcode.TableCopy:
+                Flush();
+                Emit(Op.TableCopy, top - 3, index, instruction.Index2);
+                break;
+            case Opcode.TableInit:
+                Flush();
+                Emit(Op.TableInit, top - 3, index, instruction.Index2);
+                break;
+            case Opcode.ElemDrop:
+                Emit(Op.ElemDrop, 0, index, 0);
+                break;
+            case Opcode.MemoryInit:
+                Flush();
+                Emit(Op.MemoryInit, top - 3, index, 0);
+                break;
+            case Opcode.DataDrop:
+                Emit(Op.DataDrop, 0, index, 0);
+                break;
+            case Opcode.MemoryCopy:
+                Flush();
+                Emit(Op.MemoryCopy, top - 3, 0, 0);
+                break;
+            case Opcode.MemoryFill:
+                Flush();
+                Emit(Op.MemoryFill, top - 3, 0, 0);
+                break;
+
+            default:
+                if (TryUnary(opcode, out Op unary))
+                {
+                    int source = Register(Consume(top - 1), top - 1);
+                    Emit(unary, top - 1, source, 0);
+                }
+                else
+                {
+                    Binary(BinaryOp(opcode), top);
+                }
+
+                break;
+        }
+    }
+
+    private static bool IsNumber(WasmValueType type) => !type.IsReference && type != WasmValueType.V128;
+
+    private static bool TryUnary(Opcode opcode, out Op op)
+    {
+        Op? found = opcode switch
+        {
+            Opcode.I32Eqz => Op.I32Eqz,
+            Opcode.I64Eqz => Op.I64Eqz,
+            Opcode.I32Clz => Op.I32Clz,
+            Opcode.I32Ctz => Op.I32Ctz,
+            Opcode.I32Popcnt => Op.I32Popcnt,
+            Opcode.I64Clz => Op.I64Clz,
+            Opcode.I64Ctz => Op.I64Ctz,
+            Opcode.I64Popcnt => Op.I64Popcnt,
+            Opcode.I32Extend8S or Opcode.I64Extend8S => Op.Extend8S,
+            Opcode.I32Extend16S or Opcode.I64Extend16S => Op.Extend16S,
+            Opcode.I64Extend32S or Opcode.I64ExtendI32S => Op.Extend32S,
+            Opcode.I64ExtendI32U => Op.Extend32U,
+            >= Opcode.F32Abs and <= Opcode.F32Sqrt => Op.F32Abs + (opcode - Opcode.F32Abs),
+            >= Opcode.F64Abs and <= Opcode.F64Sqrt => Op.F64Abs + (opcode - Opcode.F64Abs),
+            Opcode.I32TruncF32S => Op.I32TruncF32S,
+            Opcode.I32TruncF32U => Op.I32TruncF32U,
+            Opcode.I32TruncF64S => Op.I32TruncF64S,
+            Opcode.I32TruncF64U => Op.I32TruncF64U,
+            Opcode.I64TruncF32S => Op.I64TruncF32S,
+            Opcode.I64TruncF32U => Op.I64TruncF32U,
+            Opcode.I64TruncF64S => Op.I64TruncF64S,
+            Opcode.I64TruncF64U => Op.I64TruncF64U,
+            >= Opcode.I32TruncSatF32S and <= Opcode.I64TruncSatF64U => Op.I32TruncSatF32S + (opcode - Opcode.I32TruncSatF32S),
+            >= Opcode.F32ConvertI32S and <= Opcode.F64PromoteF32 => Op.F32ConvertI32S + (opcode - Opcode.F32ConvertI32S),
+            _ => null,
+        };
+        op = found.GetValueOrDefault();
+        return found.HasValue;
+    }
+
+    private static Op BinaryOp(Opcode opcode) => opcode switch
+    {
+        >= Opcode.I32Eq and <= Opcode.I32GeU => Op.I32Eq + (opcode - Opcode.I32Eq),
+        >= Opcode.I64Eq and <= Opcode.I64GeU => Op.I64Eq + (opcode - Opcode.I64Eq),
+        >= Opcode.F32Eq and <= Opcode.F32Ge => Op.F32Eq + (opcode - Opcode.F32Eq),
+        >= Opcode.F64Eq and <= Opcode.F64Ge => Op.F64Eq + (opcode - Opcode.F64Eq),
+        >= Opcode.I32Add and <= Opcode.I32Rotr => Op.I32Add + (opcode - Opcode.I32Add),
+        >= Opcode.I64Add and <= Opcode.I64Rotr => Op.I64Add + (opcode - Opcode.I64Add),
+        >= Opcode.F32Add and <= Opcode.F32Copysign => Op.F32Add + (opcode - Opcode.F32Add),
+        >= Opcode.F64Add and <= Opcode.F64Copysign => Op.F64Add + (opcode - Opcode.F64Add),
+        _ => throw new WasmCompileException($"Unsupported instruction 0x{(int)opcode:X}."),
+    };
+
+    private static Op? ImmediateForm(Op op) => op switch
+    {
+        Op.I32Add => Op.I32AddImm,
+        Op.I32Sub => Op.I32SubImm,
+        Op.I32Mul => Op.I32MulImm,
+        Op.I32And => Op.I32AndImm,
+        Op.I32Or => Op.I32OrImm,
+        Op.I32Xor => Op.I32XorImm,
+        Op.I32Shl => Op.I32ShlImm,
+        Op.I32ShrS => Op.I32ShrSImm,
+        Op.I32ShrU => Op.I32ShrUImm,
+        Op.I64Add => Op.I64AddImm,
+        Op.I64Sub => Op.I64SubImm,
+        Op.I64Mul => Op.I64MulImm,
+        Op.I64And => Op.I64AndImm,
+        Op.I64Or => Op.I64OrImm,
+        Op.I64Xor => Op.I64XorImm,
+        Op.I64Shl => Op.I64ShlImm,
+        Op.I64ShrS => Op.I64ShrSImm,
+        Op.I64ShrU => Op.I64ShrUImm,
+        >= Op.I32Eq and <= Op.I32GeU => Op.I32EqImm + (op - Op.I32Eq),
+        _ => null,
+    };
+
+    // The comparison with its operands swapped, by position in the binary format's order.
+    private static int Mirrored(int comparison) => comparison switch
+    {
+        2 => 4, 3 => 5, 4 => 2, 5 => 3, 6 => 8, 7 => 9, 8 => 6, 9 => 7, _ => comparison,
+    };
+
+    private static int Negated(int comparison) => comparison switch
+    {
+        0 => 1, 1 => 0, 2 => 8, 3 => 9, 4 => 6, 5 => 7, 6 => 4, 7 => 5, 8 => 2, _ => 3,
+    };
+
+    private void Binary(Op op, int top)
+    {
+        int rightSlot = top - 1;
+        int leftSlot = top - 2;
+        Operand right = Consume(rightSlot);
+        Operand left = Consume(leftSlot);
+
+        if (left.IsConstant && !right.IsConstant)
+        {
+            if (op is Op.I32Add or Op.I32Mul or Op.I32And or Op.I32Or or Op.I32Xor
+                or Op.I64Add or Op.I64Mul or Op.I64And or Op.I64Or or Op.I64Xor)
+            {
+                (left, right, leftSlot, rightSlot) = (right, left, rightSlot, leftSlot);
+            }
+            else if (op is >= Op.I32Eq and <= Op.I32GeU)
+            {
+                op = Op.I32Eq + Mirrored(op - Op.I32Eq);
+                (left, right, leftSlot, rightSlot) = (right, left, rightSlot, leftSlot);
+            }
+        }
+
+        int destination = top - 2;
+        int leftRegister = Register(left, leftSlot);
+        if (right.IsConstant && ImmediateForm(op) is Op immediate
+            && (op is < Op.I64Add or > Op.I64Rotr || (ulong)(int)right.Constant == right.Constant))
+        {
+            Emit(immediate, destination, leftRegister, (int)right.Constant);
+        }
+        else
+        {
+            Emit(op, destination, leftRegister, Register(right, rightSlot));
+        }
+    }
+
+    private void Load(Op op, int top, ulong offset)
+    {
+        int slot = top - 1;
+        int address = Register(Consume(slot), slot);
+        Emit(op, slot, address, (int)(uint)offset);
+    }
+
+    private void Store(Op op, int top, ulong offset)
+    {
+        Operand value = Consume(top - 1);
+        Operand address = Consume(top - 2);
+        int addressRegister = Register(address, top - 2);
+        if (value.IsConstant && op is Op.Store8 or Op.Store32)
+        {
+            Emit(op == Op.Store8 ? Op.Store8Imm : Op.Store32Imm, addressRegister, (int)value.Constant, (int)(uint)offset);
+        }
+        else
+        {
+            Emit(op, addressRegister, Register(value, top - 1), (int)(uint)offset);
+        }
+    }
+
+    private void Select(int top, WasmValueType type)
+    {
+        int width = FrameLayout.Width(type);
+        int conditionSlot = top - 1;
+        int secondSlot = conditionSlot - width;
+        int firstSlot = secondSlot - width;
+        Operand condition = Consume(conditionSlot);
+        Operand second = Consume(secondSlot);
+        Operand first = Consume(firstSlot);
+        int conditionRegister = Register(condition, conditionSlot);
+        int secondRegister = Register(second, secondSlot);
+
+        // The first operand has to be where the result goes.
+        if (first.IsConstant || first.Slot != firstSlot)
+        {
+            Write(first, firstSlot);
+        }
+
+        for (int i = 0; i < width; i++)
+        {
+            Emit(type.IsReference ? Op.SelectReference : Op.Select, firstSlot + i, secondRegister + i, conditionRegister);
+        }
+    }
+
+    private void LocalGet(int top, int local, WasmValueType type)
+    {
+        if (IsNumber(type))
+        {
+            Push(new Pending(top, IsConstant: false, local, 0));
+        }
+        else if (type.IsReference)
+        {
+            Emit(Op.CopyReference, top, local, 0);
+        }
+        else
+        {
+            Emit(Op.Copy, top, local, 0);
+            Emit(Op.Copy, top + 1, local + 1, 0);
+        }
+    }
+
+    private void LocalSet(int top, int local, WasmValueType type, bool tee)
+    {
+        int slot = top - FrameLayout.Width(type);
+        if (!IsNumber(type))
+        {
+            if (type.IsReference)
+            {
+                Emit(Op.CopyReference, local, slot, 0);
+            }
+            else
+            {
+                Emit(Op.Copy, local, slot, 0);
+                Emit(Op.Copy, local + 1, slot + 1, 0);
+            }
+
+            return;
+        }
+
+        Operand value = Consume(slot);
+
+        // If the last instruction made the value, it can write the local itself.
+        bool redirect = !value.IsConstant && value.Slot == slot && _count > _barrier
+            && _code[_count - 1].Op <= Op.LastProducer && _code[_count - 1].A == slot;
+        Instruction producer = default;
+        if (redirect)
+        {
+            producer = _code[--_count];
+        }
+
+        // Operands still reading the local's old value take their copy of it first.
+        int kept = 0;
+        for (int i = 0; i < _pendingCount; i++)
+        {
+            Pending pending = _pending[i];
+            if (!pending.IsConstant && pending.Local == local)
+            {
+                Emit(Op.Copy, pending.Slot, local, 0);
+            }
+            else
+            {
+                _pending[kept++] = pending;
+            }
+        }
+
+        _pendingCount = kept;
+
+        if (redirect)
+        {
+            producer.A = local;
+            Append(producer);
+        }
+        else if (value.IsConstant || value.Slot != local)
+        {
+            Write(value, local);
+        }
+
+        if (tee)
+        {
+            Push(new Pending(slot, IsConstant: false, local, 0));
+        }
+    }
+
+    // Emits the test of the i32 at the slot and a jump whose target is still to be set, and returns where it is.
+    private int EmitCondition(int conditionSlot, bool jumpIfTrue)
+    {
+        Operand condition = Consume(conditionSlot);
+        Instruction test = default;
+        bool fuse = !condition.IsConstant && condition.Slot == conditionSlot && _count > _barrier
+            && _code[_count - 1].A == conditionSlot
+            && _code[_count - 1].Op is (>= Op.I32Eq and <= Op.I32GeUImm) or Op.I32Eqz;
+        if (fuse)
+        {
+            test = _code[--_count];
+        }
+
+        // These writes are to operand slots below everything the test reads.
+        Flush();
+
+        if (!fuse)
+        {
+            int register = Register(condition, conditionSlot);
+            return Emit(jumpIfTrue ? Op.BranchIfNonZero : Op.BranchIfZero, register, 0, 0);
+        }
+
+        if (test.Op == Op.I32Eqz)
+        {
+            return Emit(jumpIfTrue ? Op.BranchIfZero : Op.BranchIfNonZero, test.B, 0, 0);
+        }
+
+        bool immediate = test.Op >= Op.I32EqImm;
+        int comparison = test.Op - (immediate ? Op.I32EqImm : Op.I32Eq);
+        if (!jumpIfTrue)
+        {
+            comparison = Negated(comparison);
+        }
+
+        return Emit((immediate ? Op.BranchI32EqImm : Op.BranchI32Eq) + comparison, test.B, test.C, 0);
+    }
+
+    private void EmitReturn(int sourceSlot, ReadOnlySpan<WasmValueType> types)
+    {
+        if (types.Length == 1 && IsNumber(types[0]))
+        {
+            // Read a pending operand in place, leaving the list as it is for the path that goes on.
+            Operand value = Peek(sourceSlot);
+            Emit(Op.ReturnOne, Register(value, sourceSlot), 0, 0);
+            return;
+        }
+
+        Flush();
+        EmitMoves(sourceSlot, 0, types);
+        Emit(Op.Return, 0, 0, 0);
+    }
+
+    // One instruction however many values, so that a branch costs the same code whatever its type.
+    private void EmitMoves(int source, int target, ReadOnlySpan<WasmValueType> types)
+    {
+        int width = FrameLayout.Width(types);
+        if (source == target || width == 0)
+        {
+            return;
+        }
+
+        if (width == 1)
+        {
+            Emit(types[0].IsReference ? Op.CopyReference : Op.Copy, target, source, 0);
+        }
+        else
+        {
+            Emit(Op.CopyMany, target, source, width);
+        }
+    }
+
+    private void EmitJump(int depth, LabelKind kind) => Link(Emit(Op.Jump, 0, 0, 0), depth, kind);
+
+    // A loop's start is known; other ends are patched later, the jumps to one chained through their targets.
+    private void Link(int jump, int depth, LabelKind kind)
+    {
+        ref Label label = ref _labels[depth];
+        if (kind == LabelKind.Loop)
+        {
+            _code[jump].C = label.LoopStart;
+        }
+        else
+        {
+            _code[jump].C = label.PatchHead;
+            label.PatchHead = jump;
+        }
+    }
+
+    private void EmitStubs()
+    {
+        if (_tableTargets != 0 || _stubs is null)
+        {
+            return;
+        }
+
+        foreach (Stub stub in _stubs)
+        {
+            _code[stub.Entry].C = _count;
+            if (stub.Depth == 0)
+            {
+                EmitMoves(stub.Source, 0, stub.Types);
+                Emit(Op.Return, 0, 0, 0);
+            }
+            else
+            {
+                EmitMoves(stub.Source, stub.Target, stub.Types);
+                EmitJump(stub.Depth, stub.Kind);
+            }
+        }
+
+        _stubs.Clear();
+    }
+
+    private void PushLabel(int depth, Label label)
+    {
+        if (depth >= _labels.Length)
+        {
+            Array.Resize(ref _labels, Math.Max(depth + 1, _labels.Length * 2));
+        }
+
+        label.PatchHead = -1;
+        label.IfJump = -1;
+        _labels[depth] = label;
+    }
+
+    private void Push(Pending pending)
+    {
+        if (_pendingCount == MaxPending)
+        {
+            Flush();
+        }
+
+        _pending[_pendingCount++] = pending;
+    }
+
+    private readonly Operand Peek(int slot)
+    {
+        if (_pendingCount > 0 && _pending[_pendingCount - 1].Slot == slot)
+        {
+            Pending pending = _pending[_pendingCount - 1];
+            return pending.IsConstant ? new Operand(true, 0, pending.Constant) : new Operand(false, pending.Local, 0);
+        }
+
+        return new Operand(false, slot, 0);
+    }
+
+    // Takes the operand at the slot. Operands are consumed from the top down.
+    private Operand Consume(int slot)
+    {
+        Operand operand = Peek(slot);
+        if (_pendingCount > 0 && _pending[_pendingCount - 1].Slot == slot)
+        {
+            _pendingCount--;
+        }
+
+        return operand;
+    }
+
+    // A slot holding the operand: a local's own, or the operand's, filled now if it is a constant.
+    private int Register(Operand operand, int slot)
+    {
+        if (!operand.IsConstant)
+        {
+            return operand.Slot;
+        }
+
+        Write(operand, slot);
+        return slot;
+    }
+
+    private void Write(Operand operand, int slot)
+    {
+        if (operand.IsConstant)
+        {
+            Emit(Op.Const, slot, (int)(uint)operand.Constant, (int)(uint)(operand.Constant >> 32));
+        }
+        else
+        {
+            Emit(Op.Copy, slot, operand.Slot, 0);
+        }
+    }
+
+    private void Flush()
+    {
+        for (int i = 0; i < _pendingCount; i++)
+        {
+            Pending pending = _pending[i];
+            Write(new Operand(pending.IsConstant, pending.Local, pending.Constant), pending.Slot);
+        }
+
+        _pendingCount = 0;
+    }
+
+    private int Emit(Op op, int a, int b, int c)
+    {
+        Append(new Instruction { Op = op, A = a, B = b, C = c });
+        return _count - 1;
+    }
+
+    private void Append(Instruction instruction)
+    {
+        if (_count == _code.Length)
+        {
+            Array.Resize(ref _code, _count * 2);
+        }
+
+        _code[_count++] = instruction;
+    }
+
+    private readonly record struct Pending(int Slot, bool IsConstant, int Local, ulong Constant);
+
+    private readonly record struct Operand(bool IsConstant, int Slot, ulong Constant);
+
+    private readonly record struct Stub(int Entry, int Depth, LabelKind Kind, int Source, int Target, WasmValueType[] Types);
+
+    private struct Label
+    {
+        public int LoopStart;
+        public int PatchHead;
+        public int IfJump;
+    }
+}

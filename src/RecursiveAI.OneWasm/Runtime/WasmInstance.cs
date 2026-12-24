@@ -1,3 +1,5 @@
+using RecursiveAI.OneWasm.Runtime;
+
 namespace RecursiveAI.OneWasm;
 
 /// <summary>An export of an instance.</summary>
@@ -8,10 +10,51 @@ public sealed record WasmExport(string Name, WasmExtern Value);
 /// <summary>An instantiated module.</summary>
 public sealed class WasmInstance
 {
-    internal WasmInstance(WasmStore store, WasmModule module)
+    private readonly Dictionary<string, WasmExtern> _exportsByName = new(StringComparer.Ordinal);
+
+    internal WasmInstance(WasmStore store, WasmModule module, Charge codeCharge)
     {
         Store = store;
         Module = module;
+        CodeCharge = codeCharge;
+        Binary.ModuleData data = module.Data;
+        Functions = new WasmFunction[data.FunctionTypes.Length];
+        Tables = new WasmTable[data.Tables.Length];
+        Globals = new WasmGlobal[data.Globals.Length];
+        TypeIds = new int[data.Types.Length];
+        ElementSegments = new object?[data.Elements.Length][];
+        DroppedData = new bool[data.Data.Length];
+    }
+
+    // The index spaces of the module, imports first.
+    internal WasmFunction[] Functions { get; }
+
+    internal WasmTable[] Tables { get; }
+
+    internal WasmGlobal[] Globals { get; }
+
+    /// <summary>The one memory, or null.</summary>
+    internal WasmMemory? Memory { get; set; }
+
+    internal byte[] MemoryBytes => Memory?.Buffer ?? [];
+
+    internal int[] TypeIds { get; }
+
+    /// <summary>Each element segment's references; empty once dropped.</summary>
+    internal object?[][] ElementSegments { get; }
+
+    internal bool[] DroppedData { get; }
+
+    /// <summary>What the translations of its functions are charged to.</summary>
+    internal Charge CodeCharge { get; }
+
+    internal void SetExports(WasmExport[] exports)
+    {
+        Exports = Array.AsReadOnly(exports);
+        foreach (WasmExport export in exports)
+        {
+            _exportsByName[export.Name] = export.Value;
+        }
     }
 
     /// <summary>The store it lives in.</summary>
@@ -21,11 +64,11 @@ public sealed class WasmInstance
     public WasmModule Module { get; }
 
     /// <summary>The exports, in module order.</summary>
-    public IReadOnlyList<WasmExport> Exports => throw new NotImplementedException();
+    public IReadOnlyList<WasmExport> Exports { get; private set; } = [];
 
     /// <summary>Looks an export up by name.</summary>
     public bool TryGetExport(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WasmExtern? value) =>
-        throw new NotImplementedException();
+        _exportsByName.TryGetValue(name, out value);
 
     /// <summary>An exported function.</summary>
     /// <exception cref="ArgumentException">There is no function export of that name.</exception>

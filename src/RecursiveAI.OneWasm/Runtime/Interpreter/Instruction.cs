@@ -1,0 +1,149 @@
+namespace RecursiveAI.OneWasm.Runtime.Interpreter;
+
+/// <summary>
+/// One instruction of the interpreter's own form. <see cref="A"/>, <see cref="B"/> and <see cref="C"/> are
+/// slots (offsets in the frame), indexes, immediates or jump targets, as the operation says.
+/// </summary>
+internal struct Instruction
+{
+    public Op Op;
+    public int A;
+    public int B;
+    public int C;
+}
+
+/// <summary>A translated function, shared by every instance of its module.</summary>
+internal sealed class FunctionCode
+{
+    public required Instruction[] Instructions { get; init; }
+
+    /// <summary>The most slots the function uses.</summary>
+    public required int FrameSlots { get; init; }
+
+    public required int ParameterSlots { get; init; }
+
+    /// <summary>The first slot after the locals.</summary>
+    public required int LocalsEnd { get; init; }
+
+    public required bool HasReferenceLocals { get; init; }
+
+    public long Bytes => 64 + (Instructions.LongLength * 16);
+}
+
+/// <summary>
+/// The operations. A is the destination unless said otherwise. The order matters: everything up to
+/// <see cref="LastProducer"/> only writes slot A (so the translator may redirect it), and the four groups of
+/// <c>i32</c> comparisons list them in the order of the binary format.
+/// </summary>
+internal enum Op
+{
+    /// <summary>B and C are the low and high half of the value.</summary>
+    Const,
+
+    /// <summary>A = B.</summary>
+    Copy,
+
+    // A = B op C.
+    I32Add, I32Sub, I32Mul, I32DivS, I32DivU, I32RemS, I32RemU, I32And, I32Or, I32Xor, I32Shl, I32ShrS, I32ShrU, I32Rotl, I32Rotr,
+    I64Add, I64Sub, I64Mul, I64DivS, I64DivU, I64RemS, I64RemU, I64And, I64Or, I64Xor, I64Shl, I64ShrS, I64ShrU, I64Rotl, I64Rotr,
+    I64Eq, I64Ne, I64LtS, I64LtU, I64GtS, I64GtU, I64LeS, I64LeU, I64GeS, I64GeU,
+    F32Eq, F32Ne, F32Lt, F32Gt, F32Le, F32Ge,
+    F64Eq, F64Ne, F64Lt, F64Gt, F64Le, F64Ge,
+    F32Add, F32Sub, F32Mul, F32Div, F32Min, F32Max, F32Copysign,
+    F64Add, F64Sub, F64Mul, F64Div, F64Min, F64Max, F64Copysign,
+
+    // A = B op the constant C (sign-extended for i64).
+    I32AddImm, I32SubImm, I32MulImm, I32AndImm, I32OrImm, I32XorImm, I32ShlImm, I32ShrSImm, I32ShrUImm,
+    I64AddImm, I64SubImm, I64MulImm, I64AndImm, I64OrImm, I64XorImm, I64ShlImm, I64ShrSImm, I64ShrUImm,
+
+    I32Eq, I32Ne, I32LtS, I32LtU, I32GtS, I32GtU, I32LeS, I32LeU, I32GeS, I32GeU,
+    I32EqImm, I32NeImm, I32LtSImm, I32LtUImm, I32GtSImm, I32GtUImm, I32LeSImm, I32LeUImm, I32GeSImm, I32GeUImm,
+
+    // A = op B.
+    I32Eqz, I64Eqz, I32Clz, I32Ctz, I32Popcnt, I64Clz, I64Ctz, I64Popcnt,
+    Extend8S, Extend16S, Extend32S, Extend32U,
+    F32Abs, F32Neg, F32Ceil, F32Floor, F32Trunc, F32Nearest, F32Sqrt,
+    F64Abs, F64Neg, F64Ceil, F64Floor, F64Trunc, F64Nearest, F64Sqrt,
+    I32TruncF32S, I32TruncF32U, I32TruncF64S, I32TruncF64U, I64TruncF32S, I64TruncF32U, I64TruncF64S, I64TruncF64U,
+    I32TruncSatF32S, I32TruncSatF32U, I32TruncSatF64S, I32TruncSatF64U,
+    I64TruncSatF32S, I64TruncSatF32U, I64TruncSatF64S, I64TruncSatF64U,
+    F32ConvertI32S, F32ConvertI32U, F32ConvertI64S, F32ConvertI64U, F32DemoteF64,
+    F64ConvertI32S, F64ConvertI32U, F64ConvertI64S, F64ConvertI64U, F64PromoteF32,
+
+    // B is the address slot, C the offset.
+    Load8S, Load8U, Load16S, Load16U, Load32, Load32S, Load64,
+
+    /// <summary>B is the global's index.</summary>
+    GlobalGet,
+
+    MemorySize,
+
+    LastProducer = MemorySize,
+
+    // A is the address slot, B the value's slot (or the value), C the offset.
+    Store8, Store16, Store32, Store64, Store8Imm, Store32Imm,
+
+    /// <summary>A = the delta in B, grown.</summary>
+    MemoryGrow,
+
+    /// <summary>If slot C is zero, A = B.</summary>
+    Select,
+
+    SelectReference,
+
+    CopyReference,
+
+    /// <summary>Copies C slots and their references from B to A.</summary>
+    CopyMany,
+
+    /// <summary>A = the source in slot B, B is the global's index.</summary>
+    GlobalSet,
+
+    GlobalGetReference,
+    GlobalSetReference,
+    GlobalGetVector,
+    GlobalSetVector,
+
+    // Branches go to C.
+    Jump,
+
+    /// <summary>A = B, then jump.</summary>
+    MoveJump,
+
+    BranchIfNonZero,
+    BranchIfZero,
+
+    // If A op B.
+    BranchI32Eq, BranchI32Ne, BranchI32LtS, BranchI32LtU, BranchI32GtS, BranchI32GtU, BranchI32LeS, BranchI32LeU, BranchI32GeS, BranchI32GeU,
+
+    // If A op the constant B.
+    BranchI32EqImm, BranchI32NeImm, BranchI32LtSImm, BranchI32LtUImm, BranchI32GtSImm, BranchI32GtUImm,
+    BranchI32LeSImm, BranchI32LeUImm, BranchI32GeSImm, BranchI32GeUImm,
+
+    /// <summary>A is the selector's slot; B + 1 one-instruction targets follow, the default last.</summary>
+    BranchTable,
+
+    Unreachable,
+
+    Return,
+
+    /// <summary>Returns slot A.</summary>
+    ReturnOne,
+
+    /// <summary>A is where the callee's frame begins, B the function.</summary>
+    Call,
+
+    /// <summary>A is where the callee's frame begins, B the type, C the slot of the element index; table 0.</summary>
+    CallIndirect,
+
+    /// <summary><see cref="CallIndirect"/> through the table named by the next instruction's A.</summary>
+    CallIndirectTable,
+
+    RefNull,
+    RefIsNull,
+    RefFunc,
+
+    // Operands start at slot A; B and C are the instruction's indexes.
+    TableGet, TableSet, TableSize, TableGrow, TableFill, TableCopy, TableInit, ElemDrop,
+    MemoryInit, DataDrop, MemoryCopy, MemoryFill,
+}
