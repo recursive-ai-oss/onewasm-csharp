@@ -1,0 +1,156 @@
+using RecursiveAI.OneEcma;
+
+namespace RecursiveAI.OneWasm.JavaScript.Tests;
+
+public class ApiTests
+{
+    // The modules below, in the text format:
+    //   Spin:    (func (export "spin") (loop (br 0)))
+    //   Call:    (import "env" "f" (func)) (func (export "run") (call 0))
+    //   Trap:    (func (export "run") unreachable)
+    //   Recurse: (func (export "run") (call 0))
+    //   Grow:    (memory (export "memory") 1) (func (export "grow") (drop (memory.grow (i32.const 1))))
+    private const string Modules = """
+        const module = (...sections) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sections.flat()]);
+        const type = [1, 4, 1, 0x60, 0, 0], func = [3, 2, 1, 0];
+        const run = index => [7, 7, 1, 3, 0x72, 0x75, 0x6e, 0, index];
+        const Spin = module(type, func, [7, 8, 1, 4, 0x73, 0x70, 0x69, 0x6e, 0, 0], [10, 9, 1, 7, 0, 3, 0x40, 0x0c, 0, 0x0b, 0x0b]);
+        const Call = module(type, [2, 9, 1, 3, 0x65, 0x6e, 0x76, 1, 0x66, 0, 0], func, run(1), [10, 6, 1, 4, 0, 0x10, 0, 0x0b]);
+        const Trap = module(type, func, run(0), [10, 5, 1, 3, 0, 0, 0x0b]);
+        const Recurse = module(type, func, run(0), [10, 6, 1, 4, 0, 0x10, 0, 0x0b]);
+        const Grow = module(type, func, [5, 3, 1, 0, 1],
+          [7, 17, 2, 6, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 2, 0, 4, 0x67, 0x72, 0x6f, 0x77, 0, 0],
+          [10, 9, 1, 7, 0, 0x41, 1, 0x40, 0, 0x1a, 0x0b]);
+        const instance = (bytes, imports) => new WebAssembly.Instance(new WebAssembly.Module(bytes), imports);
+        const thrown = f => { try { f(); return 'nothing'; } catch (e) { return e.constructor.name; } };
+        """;
+
+    private static ScriptEngine Engine(EngineLimits? limits = null)
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm),
+            Limits = limits ?? new EngineLimits(),
+        });
+        engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
+        return engine;
+    }
+
+    private static string Run(ScriptEngine engine, string script) => engine.ToDisplayString(engine.Evaluate(script, cancellationToken: TestContext.Current.CancellationToken));
+
+    [Fact]
+    public void NamespaceHasTheInterfacesAndNoGlobalsBesides() => Assert.Equal(
+        "[object WebAssembly],[object WebAssembly.Module],function,function,function,function,function,undefined",
+        Run(Engine(), """
+            [Object.prototype.toString.call(WebAssembly), Object.prototype.toString.call(WebAssembly.Module.prototype),
+             typeof WebAssembly.Instance, typeof WebAssembly.Memory, typeof WebAssembly.Table, typeof WebAssembly.Global,
+             typeof WebAssembly.instantiate, typeof globalThis.Module].join()
+            """));
+
+    [Fact]
+    public void ErrorsAreNativeLikeConstructors() => Assert.Equal(
+        "true,true,CompileError,m,1,LinkError,true,false",
+        Run(Engine(), """
+            const a = WebAssembly.CompileError('m', { cause: 1 }), b = new WebAssembly.LinkError();
+            class Own extends WebAssembly.RuntimeError {}
+            [a instanceof WebAssembly.CompileError, a instanceof Error, a.name, a.message, a.cause, b.name,
+             new Own() instanceof Own, Object.hasOwn(b, 'message')].join()
+            """));
+
+    [Fact]
+    public void MembersCheckTheirReceiverAndArguments() => Assert.Equal(
+        "TypeError,TypeError,TypeError,TypeError,RangeError",
+        Run(Engine(), """
+            [thrown(() => WebAssembly.Module(Trap)), thrown(() => new WebAssembly.Module(1)),
+             thrown(() => Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, 'buffer').get.call({})),
+             thrown(() => new WebAssembly.Memory({})), thrown(() => new WebAssembly.Memory({ initial: 2, maximum: 1 }))].join()
+            """));
+
+    [Fact]
+    public void ScriptExceptionFromAnImportKeepsItsIdentity() => Assert.Equal(
+        "true", Run(Engine(), """
+            const error = { my: 'error' };
+            const x = instance(Call, { env: { f() { throw error; } } }).exports;
+            let seen; try { x.run(); } catch (e) { seen = e; }
+            seen === error
+            """));
+
+    [Fact]
+    public void TrapAndDeepRecursionThrowTheirErrors() => Assert.Equal(
+        "RuntimeError,RangeError,RuntimeError",
+        Run(Engine(), """
+            const t = instance(Trap).exports, r = instance(Recurse).exports;
+            [thrown(t.run), thrown(r.run), thrown(t.run)].join()
+            """));
+
+    [Fact]
+    public void GrowingDetachesTheBuffer() => Assert.Equal(
+        "true,0,131072,true,0,196608",
+        Run(Engine(), """
+            const x = instance(Grow).exports;
+            const first = x.memory.buffer; x.grow(); const second = x.memory.buffer;
+            const out = [first.detached, first.byteLength, second.byteLength];
+            x.memory.grow(1);
+            out.push(second.detached, second.byteLength, x.memory.buffer.byteLength);
+            out.join()
+            """));
+
+    [Fact]
+    public void EndlessLoopIsStoppedByTheWatchdogAndTheRealmStaysUsable()
+    {
+        ScriptEngine engine = Engine();
+        engine.Evaluate("const x = instance(Spin).exports, t = instance(Trap).exports", cancellationToken: TestContext.Current.CancellationToken);
+        using var watchdog = new Timer(_ => engine.Interrupt(), null, 200, Timeout.Infinite);
+
+        Assert.Throws<JsLimitException>(() => Run(engine, "try { x.spin(); } catch (e) { globalThis.caught = true; }"));
+
+        Assert.Equal("undefined,RuntimeError", Run(engine, "[typeof caught, thrown(t.run)].join()"));
+    }
+
+    [Fact]
+    public void EndlessLoopIsStoppedByTheWallClock()
+    {
+        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
+
+        Assert.Throws<JsLimitException>(() => Run(engine, "instance(Spin).exports.spin()"));
+    }
+
+    [Fact]
+    public async Task InstantiateFromBytesCopiesThemAndReadsImportsLater()
+    {
+        ScriptEngine engine = Engine();
+        JsValue result = await engine.EvaluateAsync("""
+            (async () => {
+              const bytes = Call.slice(), order = [];
+              const promise = WebAssembly.instantiate(bytes, { get env() { order.push('read'); return { f() { order.push('call'); } }; } });
+              bytes.fill(0);
+              order.push('returned');
+              const { module, instance } = await promise;
+              instance.exports.run();
+              return [...order, module instanceof WebAssembly.Module, Object.isFrozen(instance.exports), instance.exports.run.name].join();
+            })()
+            """, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("returned,read,call,true,true,1", engine.ToDisplayString(result));
+    }
+
+    [Fact]
+    public async Task ARunReplays()
+    {
+        static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
+        ScriptEngine engine = Engine();
+        await engine.EvaluateAsync("""
+            (async () => {
+              const { instance } = await WebAssembly.instantiate(Grow);
+              const first = instance.exports.memory.buffer;
+              instance.exports.grow();
+              return first.byteLength + instance.exports.memory.buffer.byteLength;
+            })()
+            """, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog, new ReplayOptions { Configure = Configure }, TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+    }
+}
