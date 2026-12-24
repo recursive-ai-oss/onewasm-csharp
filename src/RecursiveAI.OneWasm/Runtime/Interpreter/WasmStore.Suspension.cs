@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
@@ -137,8 +138,13 @@ public sealed partial class WasmStore
         }
     }
 
-    // Whether the function must be interpreted under a pausable call.
-    private static bool MayPause(WasmInstance instance, int function)
+    // Whether the function must be interpreted under a pausable call. Asked at every call from compiled code.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool MayPause(WasmInstance instance, int function) =>
+        instance.Pauses is { } known ? known[function] : FindPauses(instance, function);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool FindPauses(WasmInstance instance, int function)
     {
         if (!instance.PausesKnown)
         {
