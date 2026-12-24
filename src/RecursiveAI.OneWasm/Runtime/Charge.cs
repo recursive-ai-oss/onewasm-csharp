@@ -13,6 +13,11 @@ internal sealed class Account(long limit)
 
     public long Bytes => Interlocked.Read(ref _bytes);
 
+    public long Limit => limit;
+
+    /// <summary>What the limit still allows.</summary>
+    public long Room => limit - Bytes;
+
     /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
     public bool TryAdd(long bytes)
     {
@@ -77,6 +82,8 @@ internal sealed class Charge(Account account)
         _bytes = bytes;
         return true;
     }
+
+    public bool TryGrow(long bytes) => TryResize(_bytes + bytes);
 
     public void Grow(long bytes)
     {

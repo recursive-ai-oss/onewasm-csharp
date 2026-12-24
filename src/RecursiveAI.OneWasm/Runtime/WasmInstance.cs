@@ -39,7 +39,7 @@ public sealed class WasmInstance
     /// <summary>The one memory, or null.</summary>
     internal WasmMemory? Memory;
 
-    internal byte[] MemoryBytes => Memory?.Bytes ?? [];
+    internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;
 
     internal int[] TypeIds { get; }
 

@@ -111,6 +111,15 @@ public enum WasmTrapKind
 
     /// <summary><c>throw_ref</c> of a null reference.</summary>
     NullReference,
+
+    /// <summary>An atomic access at an address that is not a multiple of its size.</summary>
+    UnalignedAtomic,
+
+    /// <summary>A wait on a memory that is not shared.</summary>
+    ExpectedSharedMemory,
+
+    /// <summary>A wait where <see cref="WasmStore.CanWait"/> is false.</summary>
+    WaitNotAllowed,
 }
 
 /// <summary>Execution trapped, as the specification requires.</summary>

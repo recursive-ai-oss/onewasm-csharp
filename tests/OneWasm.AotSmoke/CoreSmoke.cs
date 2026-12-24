@@ -69,6 +69,35 @@ internal static class CoreSmoke
             Check.Throws<WasmLimitException>(() => instance.GetFunction("spin").Invoke(), "endless loop").Kind,
             "limit kind");
 
+        // Atomics on a shared memory, and a wait that another store on another thread ends.
+        WasmModule threads = WasmModule.Compile(WasmText.ToBinary(
+            """
+            (module
+              (import "env" "memory" (memory 1 1 shared))
+              (func (export "wait") (result i32) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
+              (func (export "wake") (result i32)
+                (drop (i64.atomic.rmw.add (i32.const 8) (i64.const 1)))
+                (drop (i32.atomic.rmw16.cmpxchg_u (i32.const 16) (i32.const 0) (i32.const 7)))
+                (memory.atomic.notify (i32.const 0) (i32.const 1))))
+            """));
+        var first = new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromSeconds(30) });
+        WasmMemory shared = first.CreateMemory(new WasmMemoryType(1, 1) { Shared = true });
+        WasmInstance waiting = first.Instantiate(threads, new WasmImports().Add("env", "memory", shared));
+        var second = new WasmStore();
+        WasmInstance waking = second.Instantiate(
+            threads, new WasmImports().Add("env", "memory", second.ImportMemory(shared.Shared!)));
+        int woken = -1;
+        var sleeper = new Thread(() => woken = waiting.GetFunction("wait").Invoke()[0].AsInt32());
+        sleeper.Start();
+        while (waking.GetFunction("wake").Invoke()[0].AsInt32() == 0)
+        {
+            Thread.Sleep(1);
+        }
+
+        sleeper.Join();
+        Check.Equal(0, woken, "wait and notify");
+        Check.Equal((byte)7, shared.Span[16], "compare-exchange");
+
         WasmModule later = WasmModule.CompileAsync(WasmText.ToBinary("(module)")).GetAwaiter().GetResult();
         Check.Equal(0, later.Exports.Count, "CompileAsync");
     }

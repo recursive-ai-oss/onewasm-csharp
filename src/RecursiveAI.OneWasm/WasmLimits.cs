@@ -39,6 +39,14 @@ public sealed record WasmLimits
     /// </summary>
     public long MaxStoreBytes { get; init; } = 2L << 30;
 
+    /// <summary>
+    /// Most bytes of address space a store reserves, beyond their initial sizes, for the shared memories it makes
+    /// to grow into. A shared memory never moves, so all it may grow by is reserved when it is made: the system
+    /// may count this as committed memory, though only pages in use take physical memory. A memory that gets less
+    /// than its maximum refuses the growth beyond. Default null: a quarter of the memory available to the process.
+    /// </summary>
+    public long? MaxSharedMemoryReserve { get; init; }
+
     /// <summary>Most elements in one table. Default 10,000,000.</summary>
     public int MaxTableElements { get; init; } = 10_000_000;
 

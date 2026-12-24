@@ -107,3 +107,5 @@ wg-3.0/type-canon.wast
 wg-3.0/type-equivalence.wast:5-49,107-308
 wg-3.0/type-rec.wast:3,39-45,71-78,137-197
 wg-3.0/unreached-valid.wast:1-58,82
+# The proposal's copy of an older suite calls these numbers malformed; 3.0 has 64-bit memories and reads them.
+threads/memory.wast:83-91

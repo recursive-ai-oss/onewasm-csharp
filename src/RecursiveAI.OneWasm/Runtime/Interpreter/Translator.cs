@@ -479,6 +479,23 @@ internal partial struct Translator : IBodySink
                 Emit(Op.MemoryFill, top - 3, 0, 0);
                 break;
 
+            case >= Opcode.Atomic:
+                {
+                    int code = (int)instruction.Opcode - (int)Opcode.Atomic;
+                    int operands = code == AtomicCodes.Fence ? 0
+                        : AtomicCodes.Kind(code) switch
+                        {
+                            AtomicKind.Load => 1,
+                            AtomicKind.CompareExchange or AtomicKind.Wait => 3,
+                            _ => 2,
+                        };
+
+                    // Atomic instructions read their operands from the operands' own slots, one each.
+                    Flush();
+                    Emit(Op.Atomic, top - operands, code, (int)(uint)instruction.Value);
+                    break;
+                }
+
             case >= Opcode.Vector:
                 Vector(in instruction);
                 break;

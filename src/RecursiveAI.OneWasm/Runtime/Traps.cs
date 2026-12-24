@@ -18,6 +18,9 @@ internal static class Traps
         WasmTrapKind.IntegerOverflow => "integer overflow",
         WasmTrapKind.InvalidConversionToInteger => "invalid conversion to integer",
         WasmTrapKind.NullReference => "null exception reference",
+        WasmTrapKind.UnalignedAtomic => "unaligned atomic",
+        WasmTrapKind.ExpectedSharedMemory => "expected shared memory",
+        WasmTrapKind.WaitNotAllowed => "atomics wait is not allowed here",
         _ => "trap",
     });
 

@@ -78,13 +78,22 @@ public sealed partial class WasmStore
         object?[] refs;
         byte[] memory;
         ulong address;
+
+        // The memory's size. The array of a shared memory is longer, and another thread may grow it at any time.
+        ulong limit;
         float single;
         double number;
 
     Reload:
         f = _stack.AsSpan(fp);
         refs = _references;
-        memory = instance.Memory is { } linear ? linear.Bytes : NoMemory;
+        memory = NoMemory;
+        limit = 0;
+        if (instance.Memory is { } linear)
+        {
+            memory = linear.Bytes;
+            limit = (ulong)linear.Length;
+        }
 
         while (true)
         {
@@ -139,7 +148,7 @@ public sealed partial class WasmStore
 
                 case Op.Load32:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 4 > (ulong)memory.Length)
+                    if (address + 4 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -148,7 +157,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load64:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 8 > (ulong)memory.Length)
+                    if (address + 8 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -157,7 +166,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load8U:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 1 > (ulong)memory.Length)
+                    if (address + 1 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -166,7 +175,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load8S:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 1 > (ulong)memory.Length)
+                    if (address + 1 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -175,7 +184,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store32:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 4 > (ulong)memory.Length)
+                    if (address + 4 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -184,7 +193,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store64:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 8 > (ulong)memory.Length)
+                    if (address + 8 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -193,7 +202,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store8:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 1 > (ulong)memory.Length)
+                    if (address + 1 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -202,7 +211,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store8Imm:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 1 > (ulong)memory.Length)
+                    if (address + 1 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -211,7 +220,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load16U:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 2 > (ulong)memory.Length)
+                    if (address + 2 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -220,7 +229,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load16S:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 2 > (ulong)memory.Length)
+                    if (address + 2 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -229,7 +238,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Load32S:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
-                    if (address + 4 > (ulong)memory.Length)
+                    if (address + 4 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -238,7 +247,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store16:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 2 > (ulong)memory.Length)
+                    if (address + 2 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -247,7 +256,7 @@ public sealed partial class WasmStore
                     continue;
                 case Op.Store32Imm:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
-                    if (address + 4 > (ulong)memory.Length)
+                    if (address + 4 > limit)
                     {
                         goto OutOfBounds;
                     }
@@ -380,7 +389,7 @@ public sealed partial class WasmStore
                 case Op.I64GeU: f[i.A] = f[i.B] >= f[i.C] ? 1UL : 0; continue;
 
 
-                case Op.MemorySize: f[i.A] = (uint)(memory.Length / WasmMemory.PageSize); continue;
+                case Op.MemorySize: f[i.A] = (uint)(instance.Memory!.Length / WasmMemory.PageSize); continue;
                 case Op.MemoryGrow:
                     // The host's code runs during the growth and may replace the stack, so its slot is found after.
                     int before = GrowMemory(instance, (uint)f[i.B]);
@@ -424,6 +433,10 @@ public sealed partial class WasmStore
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;
                 case Op.RefFunc: refs[fp + i.A] = instance.Functions[i.B]; continue;
 
+                case Op.Atomic:
+                    Atomic(instance, in i, fp);
+                    continue;
+
                 default:
                     // The rest of the operations that only compute a number.
                     if (i.Op <= Op.LastProducer)
@@ -448,6 +461,13 @@ public sealed partial class WasmStore
             continue;
 
         OutOfBounds:
+            // Another thread may have grown a shared memory since its size was read: if so, do the instruction again.
+            if ((ulong)instance.Memory!.Length > limit)
+            {
+                pc--;
+                goto Reload;
+            }
+
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
             continue;
 

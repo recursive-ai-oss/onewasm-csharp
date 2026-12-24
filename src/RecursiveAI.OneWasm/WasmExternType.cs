@@ -94,6 +94,11 @@ public sealed record WasmTableType(WasmValueType ElementType, ulong Minimum, ulo
 /// <param name="Maximum">The declared maximum, or null for none.</param>
 public sealed record WasmMemoryType(ulong Minimum, ulong? Maximum = null) : WasmExternType
 {
+    /// <summary>
+    /// Whether several threads can use the memory (threads proposal); such a type has a maximum. Default false.
+    /// </summary>
+    public bool Shared { get; init; }
+
     /// <inheritdoc/>
     public override WasmExternalKind Kind => WasmExternalKind.Memory;
 }

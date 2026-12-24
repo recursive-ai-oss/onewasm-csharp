@@ -12,7 +12,27 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Atomics()];
+
+    // Atomic instructions of every kind, on a shared memory.
+    private static byte[] Atomics() => WasmText.ToBinary(
+        """
+        (module
+          (memory 1 4 shared)
+          (func (export "run") (param i32) (result i64)
+            (atomic.fence)
+            (i32.atomic.store16 (local.get 0) (i32.atomic.load8_u offset=1 (local.get 0)))
+            (drop (i32.atomic.rmw.add (i32.const 0) (i32.atomic.load (local.get 0))))
+            (drop (i32.atomic.rmw8.xchg_u (i32.const 1) (local.get 0)))
+            (drop (i64.atomic.rmw16.xor_u (i32.const 2) (i64.const 3)))
+            (drop (i32.atomic.rmw.cmpxchg (i32.const 4) (local.get 0) (i32.const 9)))
+            (drop (memory.atomic.notify (i32.const 0) (i32.const 1)))
+            (drop (memory.atomic.wait32 (i32.const 0) (local.get 0) (i64.const 1000)))
+            (drop (memory.atomic.wait64 (i32.const 8) (i64.const 0) (i64.const 0)))
+            (drop (memory.grow (i32.const 1)))
+            (i64.atomic.store (i32.const 65536) (i64.atomic.rmw.sub (i32.const 8) (i64.const 1)))
+            (i64.atomic.load32_u (i32.const 65536))))
+        """);
 
     // Vector instructions of every shape.
     private static byte[] Vectors() => WasmText.ToBinary(

@@ -166,4 +166,7 @@ internal enum Op
 
     /// <summary>A vector instruction; see <c>WasmStore.Vector</c>.</summary>
     Vector,
+
+    /// <summary>An atomic instruction; see <c>WasmStore.Atomic</c>.</summary>
+    Atomic,
 }

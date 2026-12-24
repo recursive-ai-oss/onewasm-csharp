@@ -449,6 +449,15 @@ internal sealed partial class CodeWalker(ModuleData module)
             return;
         }
 
+        else if (code == 0xFE)
+        {
+            uint extended = _reader.U32();
+            code = AtomicCodes.IsDefined(extended)
+                ? (int)Opcode.Atomic | (int)extended : throw Reader.Error("illegal opcode", offset);
+            Atomic(ref sink, code, offset, Live, Top);
+            return;
+        }
+
         var opcode = (Opcode)code;
         bool live = Live;
         int top = Top;

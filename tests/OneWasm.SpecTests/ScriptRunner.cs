@@ -23,7 +23,7 @@ internal sealed partial class ScriptRunner(Script script, bool legacy)
     private readonly WasmStore _store = new();
     private readonly Dictionary<string, WasmInstance> _instances = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WasmModule> _definitions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, WasmInstance> _registered = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<string, WasmExtern?>> _registered = new(StringComparer.Ordinal);
     private WasmInstance? _last;
     private WasmModule? _lastDefinition;
 
@@ -58,7 +58,13 @@ internal sealed partial class ScriptRunner(Script script, bool legacy)
                 ModuleCommand(node);
                 break;
             case "register":
-                _registered[node[1].Name()] = Instance(node.Items.Count > 2 ? node[2] : null);
+                Register(node);
+                break;
+            case "thread":
+                StartThread(node);
+                break;
+            case "wait":
+                Join(node[1].Atom!);
                 break;
             case "invoke" or "get":
                 Act(node);

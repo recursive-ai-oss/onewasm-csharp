@@ -83,6 +83,10 @@ static long Run(WasmModule module)
         MaxCallDepth = 1_000,
         MaxStoreBytes = 64 << 20,
         MaxTableElements = 10_000,
+
+        // A wait without a timeout is ended by the clock, as no other thread will notify it.
+        MaxExecutionTime = TimeSpan.FromMilliseconds(200),
+        MaxSharedMemoryReserve = 1 << 20,
     });
     long calls = 0;
     try

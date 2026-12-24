@@ -286,32 +286,38 @@ internal static class ModuleParser
         return count;
     }
 
-    private static (ulong Minimum, ulong? Maximum) ReadLimits(ref Reader section)
+    // Bit 0 of the flags: there is a maximum; bit 1, for memories only: shared (threads proposal, "Spec Changes").
+    private static (ulong Minimum, ulong? Maximum, bool Shared) ReadLimits(ref Reader section, bool allowShared = false)
     {
         byte flags = section.Byte();
-        if (flags > 1)
+        if (flags > (allowShared ? 3 : 1))
         {
             throw section.Error("malformed limits flags");
         }
 
         uint minimum = section.U32();
-        uint? maximum = flags == 1 ? section.U32() : null;
-        return minimum > maximum ? throw section.Error("size minimum must not be greater than maximum") : (minimum, maximum);
+        uint? maximum = (flags & 1) != 0 ? section.U32() : null;
+        return minimum > maximum ? throw section.Error("size minimum must not be greater than maximum") : (minimum, maximum, flags >= 2);
     }
 
     private static WasmTableType ReadTableType(ref Reader section)
     {
         WasmValueType element = section.ReferenceType();
-        (ulong minimum, ulong? maximum) = ReadLimits(ref section);
+        (ulong minimum, ulong? maximum, _) = ReadLimits(ref section);
         return new WasmTableType(element, minimum, maximum);
     }
 
     private static WasmMemoryType ReadMemoryType(ref Reader section)
     {
-        (ulong minimum, ulong? maximum) = ReadLimits(ref section);
-        return minimum > MaxPages || maximum > MaxPages
-            ? throw section.Error("memory size must be at most 65536 pages (4GiB)")
-            : new WasmMemoryType(minimum, maximum);
+        (ulong minimum, ulong? maximum, bool shared) = ReadLimits(ref section, allowShared: true);
+        if (minimum > MaxPages || maximum > MaxPages)
+        {
+            throw section.Error("memory size must be at most 65536 pages (4GiB)");
+        }
+
+        return shared && maximum is null
+            ? throw section.Error("shared memory must have maximum")
+            : new WasmMemoryType(minimum, maximum) { Shared = shared };
     }
 
     private static WasmGlobalType ReadGlobalType(ref Reader section)
