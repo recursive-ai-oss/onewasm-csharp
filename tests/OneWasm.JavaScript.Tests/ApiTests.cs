@@ -271,6 +271,27 @@ public class ApiTests
     }
 
     [Fact]
+    public void ARunThatFirstUsesADeferredNamespaceReplays()
+    {
+        static void Configure(ScriptEngine e) =>
+            WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { DeferUntilUsed = true });
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure });
+        engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal("131072", Run(engine, """
+            const grow = instance(Grow), first = grow.exports.memory.buffer;
+            grow.exports.grow();
+            first.byteLength + 2 * grow.exports.memory.buffer.byteLength - 131072
+            """));
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog, new ReplayOptions { Configure = Configure }, TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(131072, replay.Value.AsNumber);
+    }
+
+    [Fact]
     public async Task ARunReplays()
     {
         static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
