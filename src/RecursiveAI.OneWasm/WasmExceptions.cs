@@ -108,6 +108,9 @@ public enum WasmTrapKind
 
     /// <summary>A NaN was converted to an integer.</summary>
     InvalidConversionToInteger,
+
+    /// <summary><c>throw_ref</c> of a null reference.</summary>
+    NullReference,
 }
 
 /// <summary>Execution trapped, as the specification requires.</summary>

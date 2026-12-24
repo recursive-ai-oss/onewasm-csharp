@@ -105,7 +105,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         byte code = Byte();
         return code switch
         {
-            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F => new WasmValueType(code),
+            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 => new WasmValueType(code),
             _ => throw Error("malformed value type", Position - 1),
         };
     }
@@ -113,7 +113,7 @@ internal struct Reader(byte[] bytes, int position, int end)
     public WasmValueType ReferenceType()
     {
         byte code = Byte();
-        return code is 0x70 or 0x6F ? new WasmValueType(code) : throw Error("malformed reference type", Position - 1);
+        return code is 0x70 or 0x6F or 0x69 ? new WasmValueType(code) : throw Error("malformed reference type", Position - 1);
     }
 
     // LEB128 may use padding bytes, but no more than the width needs, and the bits past the width must be

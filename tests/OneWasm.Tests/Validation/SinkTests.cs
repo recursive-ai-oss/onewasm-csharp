@@ -59,5 +59,15 @@ public class SinkTests
         public void BranchTableTarget(int index, in BranchInfo branch) => events.Add("target");
 
         public void EndBody(int frameSlots) => events.Add($"slots={frameSlots}");
+
+        public void Try(in BlockInfo block) => events.Add("Try");
+
+        public void CatchClause(in CatchInfo clause) => events.Add($"clause {clause.TagIndex}");
+
+        public void TryTable(in BlockInfo block) => events.Add("TryTable");
+
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) => events.Add($"catch {tagIndex}");
+
+        public void Delegate(in BlockInfo block, int targetDepth) => events.Add($"delegate {targetDepth}");
     }
 }

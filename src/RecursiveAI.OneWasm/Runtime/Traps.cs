@@ -17,6 +17,7 @@ internal static class Traps
         WasmTrapKind.IntegerDivideByZero => "integer divide by zero",
         WasmTrapKind.IntegerOverflow => "integer overflow",
         WasmTrapKind.InvalidConversionToInteger => "invalid conversion to integer",
+        WasmTrapKind.NullReference => "null exception reference",
         _ => "trap",
     });
 

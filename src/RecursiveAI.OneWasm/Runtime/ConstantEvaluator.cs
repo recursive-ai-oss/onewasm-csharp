@@ -118,6 +118,26 @@ internal struct ConstantEvaluator : IBodySink
     {
     }
 
+    public readonly void Try(in BlockInfo block)
+    {
+    }
+
+    public readonly void CatchClause(in CatchInfo clause)
+    {
+    }
+
+    public readonly void TryTable(in BlockInfo block)
+    {
+    }
+
+    public readonly void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+    {
+    }
+
+    public readonly void Delegate(in BlockInfo block, int targetDepth)
+    {
+    }
+
     private void Set(int slot, ulong value)
     {
         if (slot + 1 >= _slots.Length)

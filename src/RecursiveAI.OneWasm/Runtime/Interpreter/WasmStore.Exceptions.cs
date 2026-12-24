@@ -1,0 +1,218 @@
+using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
+
+namespace RecursiveAI.OneWasm;
+
+/// <content>
+/// Throwing and unwinding (specification section "Exception Handling"). Between WebAssembly frames this walks
+/// the interpreter's own frames; a .NET exception is used only to pass through the host.
+/// </content>
+public sealed partial class WasmStore
+{
+    // What handlers with a rethrow have caught, ordered by the frame's call depth and then the handler's block
+    // depth. Entries of frames and handlers that have ended are dropped when the next one is looked for.
+    private (int Call, int Block, WasmThrownException Exception)[] _caught = [];
+    private int _caughtCount;
+    private Charge? _caughtCharge;
+
+    private WasmThrownException? TryCallHost(WasmFunction function, int fp, WasmInstance caller)
+    {
+        try
+        {
+            CallHost(function, fp, caller);
+            return null;
+        }
+        // Another store's exception is not one of ours to catch: its tag and values belong there. It passes
+        // through like any other exception of the host's.
+        catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
+        {
+            return thrown;
+        }
+    }
+
+    private void MoveArguments(WasmFunctionType type, int from, int to)
+    {
+        int width = FrameLayout.Width(type.Parameters.AsSpan());
+        _stack.AsSpan(from, width).CopyTo(_stack.AsSpan(to));
+        Array.Copy(_references, from, _references, to, width);
+    }
+
+    // Finds the handler of what the instruction before pc raises: a throw, or a call to the host that threw
+    // `thrown`. Gives the frame to go on in, or throws to the host when no handler up to it matches. `crossed`
+    // counts compiled frames the exception has already left, which cost a step each like any frame searched.
+    private Frame Raise(
+        WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames, WasmThrownException? thrown, int crossed = 0)
+    {
+        WasmTag tag;
+        int source = 0;
+        if (thrown is not null)
+        {
+            tag = thrown.Tag;
+        }
+        else
+        {
+            ref readonly Instruction raising = ref code[pc - 1];
+            if (raising.Op == Op.Throw)
+            {
+                tag = instance.Tags[raising.B];
+                source = fp + raising.A;
+            }
+            else
+            {
+                thrown = raising.Op == Op.Rethrow
+                    ? Caught(raising.A)
+                    : _references[fp + raising.A] as WasmThrownException;
+                if (thrown is null)
+                {
+                    Traps.Throw(WasmTrapKind.NullReference);
+                }
+
+                tag = thrown!.Tag;
+            }
+        }
+
+        // What the search costs, charged as it goes: clauses times frames is far more than a call may do unseen.
+        // A stop thrown from here leaves frames half unwound, which the entry from the host puts back.
+        long steps = 1;
+        for (int i = 0; i < crossed; i++)
+        {
+            CountSearchStep(ref steps);
+        }
+
+        while (true)
+        {
+            if (HandlerTable.OfCode.TryGetValue(code, out HandlerTable? table))
+            {
+                for (int region = table.Find(pc - 1); region >= 0; region = table.Regions[region].Parent)
+                {
+                    CountSearchStep(ref steps);
+                    for (int at = table.Regions[region].FirstClause; at >= 0; at = table.Clauses[at].Next)
+                    {
+                        CountSearchStep(ref steps);
+                        ref readonly Clause clause = ref table.Clauses[at];
+                        if (clause.Tag < 0 || instance.Tags[clause.Tag] == tag)
+                        {
+                            Deliver(in clause, fp + clause.Slot, tag, source, thrown);
+                            Count(steps);
+                            return new Frame { Instance = instance, Code = code, Pc = clause.Target, Base = fp };
+                        }
+                    }
+                }
+            }
+
+            _depth--;
+            if (_frameCount == baseFrames)
+            {
+                break;
+            }
+
+            ref Frame frame = ref _frames[--_frameCount];
+            instance = frame.Instance;
+            code = frame.Code;
+            pc = frame.Pc;
+            fp = frame.Base;
+            CountSearchStep(ref steps);
+        }
+
+        thrown ??= Materialize(tag, source);
+        Count(steps);
+        throw thrown;
+    }
+
+    private void CountSearchStep(ref long steps)
+    {
+        if (++steps == Work.SearchSteps)
+        {
+            steps = 0;
+            Count(Work.SearchSteps);
+        }
+    }
+
+    // Puts the values, and if asked the exception, where the handler expects them. An exception object is made
+    // only if the handler can hold on to it, so that throwing and catching by tag allocates nothing.
+    private void Deliver(in Clause clause, int slot, WasmTag tag, int source, WasmThrownException? thrown)
+    {
+        int width = FrameLayout.Width(tag.TagType.Parameters.AsSpan());
+        if (clause.Tag < 0)
+        {
+            width = 0;
+        }
+
+        if (clause.PushesException || clause.KeptDepth != 0)
+        {
+            thrown ??= Materialize(tag, source);
+            thrown.Retain(this);
+        }
+
+        if (width != 0)
+        {
+            if (thrown is null)
+            {
+                _stack.AsSpan(source, width).CopyTo(_stack.AsSpan(slot));
+                Array.Copy(_references, source, _references, slot, width);
+            }
+            else
+            {
+                int at = slot;
+                foreach (WasmValue value in thrown.ValueSpan)
+                {
+                    WriteValue(at, value);
+                    at += FrameLayout.Width(value.Type);
+                }
+            }
+        }
+
+        if (clause.PushesException)
+        {
+            _references[slot + width] = thrown;
+        }
+
+        if (clause.KeptDepth != 0)
+        {
+            Keep(clause.KeptDepth, thrown!);
+        }
+    }
+
+    private WasmThrownException Materialize(WasmTag tag, int source)
+    {
+        var types = tag.TagType.Parameters;
+        var values = new WasmValue[types.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = ReadValue(source, types[i]);
+            source += FrameLayout.Width(types[i]);
+        }
+
+        var exception = new WasmThrownException(tag, values);
+        exception.Retain(this);
+        return exception;
+    }
+
+    private void Keep(int block, WasmThrownException exception)
+    {
+        while (_caughtCount != 0 && _caught[_caughtCount - 1] is var top
+            && (top.Call > _depth || (top.Call == _depth && top.Block >= block)))
+        {
+            _caught[--_caughtCount] = default;
+        }
+
+        if (_caughtCount == _caught.Length)
+        {
+            int size = Math.Max(4, _caughtCount * 2);
+            (_caughtCharge ??= new Charge(_account)).Grow((size - _caughtCount) * 24L);
+            Array.Resize(ref _caught, size);
+        }
+
+        _caught[_caughtCount++] = (_depth, block, exception);
+    }
+
+    private WasmThrownException Caught(int block)
+    {
+        while (_caught[_caughtCount - 1] is var top && (top.Call > _depth || (top.Call == _depth && top.Block > block)))
+        {
+            _caught[--_caughtCount] = default;
+        }
+
+        return _caught[_caughtCount - 1].Exception;
+    }
+}

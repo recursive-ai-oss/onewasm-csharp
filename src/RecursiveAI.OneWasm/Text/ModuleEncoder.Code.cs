@@ -33,6 +33,22 @@ internal sealed partial class ModuleEncoder
         Condition,
         Then,
         FoldedElse,
+
+        // The older exception form: plain "try", then after "catch" and after "catch_all".
+        Try,
+        Catch,
+        CatchAll,
+
+        // "(try ...": before "(do", inside it, after it, inside a clause, after a "catch", and after what must
+        // be last.
+        TryHead,
+        FoldedDo,
+        TryArms,
+        FoldedCatch,
+        FoldedCatchAll,
+        TryCatches,
+        TryDone,
+        TryDelegated,
     }
 
     private readonly record struct Frame(FrameKind Kind, byte[]? Pending, string? Label);
@@ -138,12 +154,21 @@ internal sealed partial class ModuleEncoder
                     PushLabel(condition.Label);
                     _frames[^1] = new Frame(FrameKind.Then, null, condition.Label);
                 }
+                else if (top is FrameKind.TryHead or FrameKind.TryArms or FrameKind.TryCatches)
+                {
+                    TryPart(into);
+                }
+                else if (top is FrameKind.TryDone or FrameKind.TryDelegated)
+                {
+                    throw Unexpected();
+                }
                 else
                 {
                     Folded(into, scratch);
                 }
             }
-            else if (token.Kind == TokenKind.Word && top is not (FrameKind.FoldedPlain or FrameKind.Condition))
+            else if (token.Kind == TokenKind.Word && top is not (FrameKind.FoldedPlain or FrameKind.Condition
+                or FrameKind.TryHead or FrameKind.TryArms or FrameKind.TryCatches or FrameKind.TryDone or FrameKind.TryDelegated))
             {
                 Plain(into);
             }
@@ -161,6 +186,24 @@ internal sealed partial class ModuleEncoder
         {
             case FrameKind.FoldedPlain:
                 into.Bytes(frame.Pending);
+                break;
+            case FrameKind.FoldedDo:
+            case FrameKind.FoldedCatch:
+                _at++;
+                _frames[^1] = frame with { Kind = frame.Kind == FrameKind.FoldedDo ? FrameKind.TryArms : FrameKind.TryCatches };
+                return;
+            case FrameKind.FoldedCatchAll:
+                _at++;
+                _frames[^1] = frame with { Kind = FrameKind.TryDone };
+                return;
+            case FrameKind.TryArms:
+            case FrameKind.TryCatches:
+            case FrameKind.TryDone:
+                into.Byte((int)Opcode.End);
+                PopLabel();
+                break;
+            case FrameKind.TryDelegated:
+                // "delegate" has ended the block already.
                 break;
             case FrameKind.FoldedBlock:
             case FrameKind.FoldedElse:
@@ -250,7 +293,7 @@ internal sealed partial class ModuleEncoder
             return;
         }
 
-        if (instruction.Code is Opcode.Else or Opcode.End)
+        if (instruction.Code is Opcode.Else or Opcode.End or Opcode.Catch or Opcode.CatchAll or Opcode.Delegate)
         {
             _at--;
             throw Unexpected();
@@ -266,7 +309,7 @@ internal sealed partial class ModuleEncoder
         else
         {
             Header(instruction.Code, into);
-            Push(new Frame(FrameKind.FoldedBlock, null, label));
+            Push(new Frame(instruction.Code == Opcode.Try ? FrameKind.TryHead : FrameKind.FoldedBlock, null, label));
             PushLabel(label);
         }
     }
@@ -281,11 +324,18 @@ internal sealed partial class ModuleEncoder
         }
 
         Opcode code = instruction.Code;
+        if (code is Opcode.Catch or Opcode.CatchAll or Opcode.Delegate)
+        {
+            TryClause(code, into);
+            return;
+        }
+
         if (code is Opcode.Else or Opcode.End)
         {
             Frame frame = _frames.Count == 0 ? default : _frames[^1];
             bool fits = _frames.Count > 0
-                && (code == Opcode.Else ? frame.Kind == FrameKind.If : frame.Kind is FrameKind.Block or FrameKind.If or FrameKind.Else);
+                && (code == Opcode.Else ? frame.Kind == FrameKind.If : frame.Kind is FrameKind.Block or FrameKind.If or FrameKind.Else
+                    or FrameKind.Try or FrameKind.Catch or FrameKind.CatchAll);
             if (!fits)
             {
                 _at--;
@@ -314,8 +364,84 @@ internal sealed partial class ModuleEncoder
 
         string? label = TryId();
         Header(code, into);
-        Push(new Frame(code == Opcode.If ? FrameKind.If : FrameKind.Block, null, label));
+        Push(new Frame(code switch { Opcode.If => FrameKind.If, Opcode.Try => FrameKind.Try, _ => FrameKind.Block }, null, label));
         PushLabel(label);
+    }
+
+    // "catch", "catch_all" or "delegate" of a plain "try".
+    private void TryClause(Opcode code, ByteWriter into)
+    {
+        Frame frame = _frames.Count == 0 ? default : _frames[^1];
+        bool fits = _frames.Count > 0
+            && (frame.Kind == FrameKind.Try || (frame.Kind == FrameKind.Catch && code != Opcode.Delegate));
+        if (!fits)
+        {
+            _at--;
+            throw Unexpected();
+        }
+
+        if (code == Opcode.Delegate)
+        {
+            _frames.RemoveAt(_frames.Count - 1);
+            Delegate(into);
+            return;
+        }
+
+        WriteCode(into, code);
+        if (code == Opcode.Catch)
+        {
+            into.Unsigned(Index(_tags));
+        }
+
+        _frames[^1] = frame with { Kind = code == Opcode.Catch ? FrameKind.Catch : FrameKind.CatchAll };
+    }
+
+    // Its label counts from outside the try.
+    private void Delegate(ByteWriter into)
+    {
+        PopLabel();
+        WriteCode(into, Opcode.Delegate);
+        into.Unsigned(Label());
+    }
+
+    // After "(" inside "(try": "do", or a clause once that has been read.
+    private void TryPart(ByteWriter into)
+    {
+        Frame frame = _frames[^1];
+        if (frame.Kind == FrameKind.TryHead)
+        {
+            if (!IsWord("do"))
+            {
+                throw Unexpected();
+            }
+
+            _at++;
+            _frames[^1] = frame with { Kind = FrameKind.FoldedDo };
+        }
+        else if (IsWord("catch"))
+        {
+            _at++;
+            WriteCode(into, Opcode.Catch);
+            into.Unsigned(Index(_tags));
+            _frames[^1] = frame with { Kind = FrameKind.FoldedCatch };
+        }
+        else if (IsWord("catch_all"))
+        {
+            _at++;
+            WriteCode(into, Opcode.CatchAll);
+            _frames[^1] = frame with { Kind = FrameKind.FoldedCatchAll };
+        }
+        else if (IsWord("delegate") && frame.Kind == FrameKind.TryArms)
+        {
+            _at++;
+            Delegate(into);
+            Close();
+            _frames[^1] = frame with { Kind = FrameKind.TryDelegated };
+        }
+        else
+        {
+            throw Unexpected();
+        }
     }
 
     private Instruction NextInstruction(out bool isStructured)

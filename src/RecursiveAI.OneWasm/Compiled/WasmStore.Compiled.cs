@@ -91,6 +91,37 @@ public sealed partial class WasmStore
         return true;
     }
 
+    // Runs compiled code on behalf of the interpreter or the host, if TryRunCompiled would. An exception of this
+    // store's that leaves it is given back instead of thrown, with the number of compiled frames it left: the
+    // interpreter goes on looking for a handler below them. Compiled frames have none of their own.
+    private bool TryCallCompiled(
+        WasmFunction function, WasmInstance instance, FunctionCode code, int fp, out WasmThrownException? thrown, out int frames)
+    {
+        thrown = null;
+        frames = 0;
+        int depth = _depth;
+        int stack = _hostStack;
+        try
+        {
+            return TryRunCompiled(function, instance, code, fp);
+        }
+        catch (WasmThrownException error) when (error.Tag.Store == this)
+        {
+            thrown = error;
+            frames = LeaveCompiled(depth, stack);
+            return true;
+        }
+    }
+
+    // Forgets the compiled frames an exception has left; depth counts the outermost of them.
+    private int LeaveCompiled(int depth, int hostStack)
+    {
+        int frames = _depth - (depth - 1);
+        _depth = depth - 1;
+        _hostStack = hostStack;
+        return frames;
+    }
+
     private bool TryInvoke(CompiledBody body, WasmInstance instance, int fp)
     {
         int stack = _hostStack;
@@ -152,10 +183,14 @@ public sealed partial class WasmStore
     }
 
     // A loop turn of the interpreter that needs more than counting. True when compiled code has taken the frame
-    // over at the loop's header, the instruction at start, and run the function to its return.
+    // over at the loop's header, the instruction at start, and run the function to its return or to an exception,
+    // given back as by TryCallCompiled.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool Turn(WasmInstance instance, Instruction[] instructions, int start, int fp)
+    private bool Turn(
+        WasmInstance instance, Instruction[] instructions, int start, int fp, out WasmThrownException? thrown, out int frames)
     {
+        thrown = null;
+        frames = 0;
         if (_fuel < 0 || _terminated)
         {
             Refill();
@@ -171,8 +206,23 @@ public sealed partial class WasmStore
             Refill();
         }
 
-        return compiling && ByInstructions.TryGetValue(instructions, out FunctionCode? code)
-            && TryEnterLoop(instance, code, start, fp);
+        if (!compiling || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
+        {
+            return false;
+        }
+
+        int depth = _depth;
+        int stack = _hostStack;
+        try
+        {
+            return TryEnterLoop(instance, code, start, fp);
+        }
+        catch (WasmThrownException error) when (error.Tag.Store == this)
+        {
+            thrown = error;
+            frames = LeaveCompiled(depth, stack);
+            return true;
+        }
     }
 
     private bool TryEnterLoop(WasmInstance instance, FunctionCode code, int start, int fp)

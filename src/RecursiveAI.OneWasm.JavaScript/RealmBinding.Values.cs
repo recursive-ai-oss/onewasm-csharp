@@ -39,6 +39,11 @@ internal sealed partial class RealmBinding
             return value.AsFunction() is { } function ? JsValue.FromObject(ExportedFunction(function)) : JsValue.Null;
         }
 
+        if (type == WasmValueType.ExnRef)
+        {
+            throw TypeError("An exnref cannot cross into JavaScript.");
+        }
+
         // externref: the only host values in this store are boxed script values.
         return value.AsExternal() is JsValue script ? script : JsValue.Null;
     }
@@ -140,6 +145,11 @@ internal sealed partial class RealmBinding
 
     private void RequireScriptTypes(WasmFunctionType type)
     {
+        if (type.Parameters.Contains(WasmValueType.ExnRef) || type.Results.Contains(WasmValueType.ExnRef))
+        {
+            throw TypeError("A function with an exnref parameter or result cannot be called across JavaScript.");
+        }
+
         if (type.Parameters.Contains(WasmValueType.V128) || type.Results.Contains(WasmValueType.V128))
         {
             throw TypeError("A function with a v128 parameter or result cannot be called across JavaScript.");
@@ -159,7 +169,7 @@ internal sealed partial class RealmBinding
             return exported;
         }
 
-        WasmFunction host = _engine.Store.CreateFunction(type, (_, arguments, results) =>
+        WasmFunction host = _engine.Store.CreateFunction(type, Throwing((_, arguments, results) =>
         {
             RequireScriptTypes(type);
             var args = new JsValue[arguments.Length];
@@ -186,7 +196,7 @@ internal sealed partial class RealmBinding
                     results[i] = ToWasm(_realm.Get(values, i.ToString(System.Globalization.CultureInfo.InvariantCulture)), type.Results[i]);
                 }
             }
-        });
+        }));
         _engine.HostFunctionNames.Add(host, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return host;
     }

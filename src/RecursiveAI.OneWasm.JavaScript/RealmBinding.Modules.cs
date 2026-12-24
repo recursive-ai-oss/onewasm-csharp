@@ -140,6 +140,7 @@ internal sealed partial class RealmBinding
         WasmExternalKind.Function => "function",
         WasmExternalKind.Table => "table",
         WasmExternalKind.Memory => "memory",
+        WasmExternalKind.Tag => "tag",
         _ => "global",
     };
 
@@ -205,6 +206,7 @@ internal sealed partial class RealmBinding
                 WasmFunctionType function => ImportFunction(value, function, functions++),
                 WasmGlobalType global => ImportGlobal(value, global),
                 WasmMemoryType => Platform<MemoryBox>(value)?.Memory,
+                WasmTagType => Platform<TagBox>(value)?.Tag,
                 _ => Platform<TableBox>(value)?.Table,
             };
             imports.Add(import ?? throw LinkError($"Import \"{moduleName}\" \"{name}\" is not a {Kind(type)} that fits."));

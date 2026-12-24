@@ -16,6 +16,9 @@ public enum WasmExternalKind
 
     /// <summary>A global variable.</summary>
     Global,
+
+    /// <summary>A tag, which names a kind of exception.</summary>
+    Tag,
 }
 
 /// <summary>The type of an import or export.</summary>
@@ -102,4 +105,32 @@ public sealed record WasmGlobalType(WasmValueType ValueType, bool Mutable) : Was
 {
     /// <inheritdoc/>
     public override WasmExternalKind Kind => WasmExternalKind.Global;
+}
+
+/// <summary>The values an exception of a tag carries. Two are equal when the lists are.</summary>
+public sealed record WasmTagType : WasmExternType
+{
+    /// <summary>Makes a tag type.</summary>
+    public WasmTagType(params ReadOnlySpan<WasmValueType> parameters) => Parameters = [.. parameters];
+
+    /// <summary>The types of the values, in order.</summary>
+    public ImmutableArray<WasmValueType> Parameters { get; }
+
+    /// <inheritdoc/>
+    public override WasmExternalKind Kind => WasmExternalKind.Tag;
+
+    /// <inheritdoc/>
+    public bool Equals(WasmTagType? other) => other is not null && Parameters.AsSpan().SequenceEqual(other.Parameters.AsSpan());
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (WasmValueType type in Parameters)
+        {
+            hash.Add(type);
+        }
+
+        return hash.ToHashCode();
+    }
 }

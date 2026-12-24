@@ -1012,5 +1012,17 @@ internal sealed class IlCompiler
         public void EndBody(int frameSlots)
         {
         }
+
+        // Exception handling has no compiled form yet: a function that uses it stays interpreted.
+        public void Try(in BlockInfo block) => throw new LeftInterpretedException();
+
+        public void TryTable(in BlockInfo block) => throw new LeftInterpretedException();
+
+        public void CatchClause(in CatchInfo clause) => throw new LeftInterpretedException();
+
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) =>
+            throw new LeftInterpretedException();
+
+        public void Delegate(in BlockInfo block, int targetDepth) => throw new LeftInterpretedException();
     }
 }

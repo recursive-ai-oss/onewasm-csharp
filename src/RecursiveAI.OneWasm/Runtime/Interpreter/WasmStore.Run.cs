@@ -74,6 +74,9 @@ public sealed partial class WasmStore
         int target;
         int calleeBase;
         WasmFunction callee;
+        Frame resume;
+        WasmThrownException? left;
+        int crossed;
         Span<ulong> f;
         object?[] refs;
         byte[] memory;
@@ -404,6 +407,21 @@ public sealed partial class WasmStore
                     instance.Globals[i.B].High = f[i.A + 1];
                     continue;
 
+                case Op.ReturnCall:
+                    callee = instance.Functions[i.B];
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+                case Op.ReturnCallIndirect:
+                    callee = IndirectCallee(instance, code[pc].A, (uint)f[i.C], i.B);
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+
+                case Op.Throw:
+                case Op.ThrowRef:
+                case Op.Rethrow:
+                    resume = Raise(instance, code, pc, fp, baseFrames, null);
+                    goto Resume;
+
                 case Op.Unreachable: Traps.Throw(WasmTrapKind.Unreachable); continue;
                 case Op.RefNull: refs[fp + i.A] = null; continue;
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;
@@ -439,9 +457,23 @@ public sealed partial class WasmStore
         Taken:
             // A jump backwards is a turn of a loop. Counted here, as Count does, so that it needs no call. The flag
             // is set when the store is terminated, and once a slice of work for a look at whether the loop is hot.
-            if (target < pc && (--_fuel < 0 || _attention) && Turn(instance, code, target, fp))
+            if (target < pc && (--_fuel < 0 || _attention) && Turn(instance, code, target, fp, out left, out crossed))
             {
-                goto Return;
+                if (left is null)
+                {
+                    goto Return;
+                }
+
+                // It was this frame's compiled code that threw: the search goes on in its caller.
+                if (_frameCount == baseFrames)
+                {
+                    Count(crossed);
+                    throw left;
+                }
+
+                ref Frame caller = ref _frames[--_frameCount];
+                resume = Raise(caller.Instance, caller.Code, caller.Pc, caller.Base, baseFrames, left, crossed);
+                goto Resume;
             }
 
             pc = target;
@@ -451,9 +483,15 @@ public sealed partial class WasmStore
             if (callee.Instance is { } calleeInstance)
             {
                 next = Enter(callee, calleeInstance, calleeBase);
-                if (Compiling && TryRunCompiled(callee, calleeInstance, next, calleeBase))
+                if (Compiling && TryCallCompiled(callee, calleeInstance, next, calleeBase, out left, out crossed))
                 {
-                    goto Reload;
+                    if (left is null)
+                    {
+                        goto Reload;
+                    }
+
+                    resume = Raise(instance, code, pc, fp, baseFrames, left, crossed);
+                    goto Resume;
                 }
 
                 PushFrame(instance, code, pc, fp);
@@ -462,11 +500,39 @@ public sealed partial class WasmStore
                 fp = calleeBase;
                 pc = 0;
             }
-            else
+            else if (TryCallHost(callee, calleeBase, instance) is { } thrown)
             {
-                CallHost(callee, calleeBase, instance);
+                resume = Raise(instance, code, pc, fp, baseFrames, thrown);
+                goto Resume;
             }
 
+            goto Reload;
+
+        TailCall:
+            MoveArguments(callee.FunctionType, calleeBase, fp);
+            if (callee.Instance is { } tailInstance)
+            {
+                _depth--;
+                code = Enter(callee, tailInstance, fp).Instructions;
+                instance = tailInstance;
+                pc = 0;
+                goto Reload;
+            }
+
+            if (TryCallHost(callee, fp, instance) is { } raised)
+            {
+                // This frame's handlers are gone with it: no instruction is at -1.
+                resume = Raise(instance, code, 0, fp, baseFrames, raised);
+                goto Resume;
+            }
+
+            goto Return;
+
+        Resume:
+            instance = resume.Instance;
+            code = resume.Code;
+            pc = resume.Pc;
+            fp = resume.Base;
             goto Reload;
 
         Return:
