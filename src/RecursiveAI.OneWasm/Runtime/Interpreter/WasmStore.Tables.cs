@@ -35,6 +35,10 @@ public sealed partial class WasmStore
         int index = instruction.B;
         switch (instruction.Op)
         {
+            case Op.Vector:
+                Vector(instance, in instruction, fp);
+                break;
+
             case Op.TableGet:
                 {
                     Span<object?> table = Range(instance.Tables[index].Elements, (uint)_stack[slot], 1);
