@@ -12,7 +12,12 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Atomics()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Atomics(), Many()];
+
+    // Many small functions, for the threads that validate them to share.
+    private static byte[] Many() => WasmText.ToBinary(
+        "(module (memory 1) " + string.Concat(Enumerable.Range(0, 200).Select(i =>
+            $"(func (param i32) (result i32) (local i64) (block (br_if 0 (local.get 0))) (i32.add (local.get 0) (i32.load offset={i} (i32.const 0))))")) + ")");
 
     // Atomic instructions of every kind, on a shared memory.
     private static byte[] Atomics() => WasmText.ToBinary(

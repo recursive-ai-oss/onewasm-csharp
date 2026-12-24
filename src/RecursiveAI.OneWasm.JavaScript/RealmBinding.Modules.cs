@@ -8,7 +8,7 @@ internal sealed partial class RealmBinding
     private JsValue Validate(ReadOnlySpan<JsValue> args)
     {
         Require(args, 1, "WebAssembly.validate");
-        byte[] bytes = CopyBytes(args[0], "WebAssembly.validate");
+        byte[] bytes = CopyBytes(args[0], "WebAssembly.validate", compiles: false);
         return JsValue.FromBoolean(WasmModule.Validate(bytes, _engine.Limits));
     }
 
@@ -21,25 +21,29 @@ internal sealed partial class RealmBinding
     // "Asynchronously compile a WebAssembly module": the promise of a Module object.
     private JsValue CompileLater(byte[] bytes)
     {
-        WasmLimits limits = _engine.Limits;
         return _bridge(
             _realm,
-            () => Task.Run<object>(() =>
-            {
-                try
-                {
-                    return WasmModule.Compile(bytes, limits);
-                }
-                catch (WasmException error)
-                {
-                    // The CompileError has to be made on the engine's thread.
-                    return error;
-                }
-            }),
+            StartCompile(bytes, _engine.Limits),
             result => result is WasmModule module
                 ? JsValue.FromObject(_module.NewObject(new ModuleBox(module)))
                 : throw CompileError(((WasmException)result).Message));
     }
+
+    // Static, so that the work on the pool thread cannot hold the realm: a host that abandons a page while a
+    // compile runs must be able to let all of it go. A lambda beside one that uses this object would share its
+    // captures, and with them this object.
+    private static Func<Task<object>> StartCompile(byte[] bytes, WasmLimits limits) => () => Task.Run<object>(() =>
+    {
+        try
+        {
+            return WasmModule.CompileOwned(bytes, limits);
+        }
+        catch (WasmException error)
+        {
+            // The CompileError has to be made on the engine's thread.
+            return error;
+        }
+    });
 
     private JsValue Instantiate(ReadOnlySpan<JsValue> args)
     {
@@ -89,7 +93,7 @@ internal sealed partial class RealmBinding
             WasmModule compiled;
             try
             {
-                compiled = WasmModule.Compile(bytes, _engine.Limits);
+                compiled = WasmModule.CompileOwned(bytes, _engine.Limits);
             }
             catch (WasmException error)
             {
@@ -206,6 +210,7 @@ internal sealed partial class RealmBinding
                 WasmFunctionType function => ImportFunction(value, function, functions++),
                 WasmGlobalType global => ImportGlobal(value, global),
                 WasmMemoryType => Platform<MemoryBox>(value)?.Memory,
+                WasmTagType => Platform<TagBox>(value)?.Tag,
                 _ => Platform<TableBox>(value)?.Table,
             };
             imports.Add(import ?? throw LinkError($"Import \"{moduleName}\" \"{name}\" is not a {Kind(type)} that fits."));

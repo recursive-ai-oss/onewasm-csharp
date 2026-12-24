@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Vectors;
@@ -12,6 +13,11 @@ namespace RecursiveAI.OneWasm.Validation;
 /// </summary>
 internal sealed partial class CodeWalker(ModuleData module)
 {
+    // Compiled fully at the first call. Loading is often all a process does with this code, and under tiered
+    // compilation its first, instrumented form is several times slower; threads validating at once make it slower
+    // still, by writing the same counters.
+    private const MethodImplOptions Optimized = MethodImplOptions.AggressiveOptimization;
+
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
 
     private readonly ModuleData _module = module;
@@ -38,6 +44,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     private int Top => _operandBase + _slots;
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
+    [MethodImpl(Optimized)]
     public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken)
         where TSink : struct, IBodySink
     {
@@ -86,6 +93,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         sink.EndBody(_operandBase + _peakSlots);
     }
 
+    [MethodImpl(Optimized)]
     private void ReadLocals(WasmFunctionType type)
     {
         _runCount = 0;
@@ -117,6 +125,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         _operandBase = (int)slots;
     }
 
+    [MethodImpl(Optimized)]
     private void AddRun(WasmValueType type, uint number, ref long count, ref long slots)
     {
         if (number == 0)
@@ -140,6 +149,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         slots += (long)number * FrameLayout.Width(type);
     }
 
+    [MethodImpl(Optimized)]
     private (WasmValueType[] Types, int[] Slots) ExpandLocals()
     {
         var types = new WasmValueType[_localCount];
@@ -157,6 +167,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         return (types, slots);
     }
 
+    [MethodImpl(Optimized)]
     private (WasmValueType Type, int Slot, int Index) Local()
     {
         uint index = _reader.U32();
@@ -184,6 +195,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         return (run.Type, run.Slot + (((int)index - run.Start) * FrameLayout.Width(run.Type)), (int)index);
     }
 
+    [MethodImpl(Optimized)]
     private void CheckStack(long slots)
     {
         if (slots > _module.Limits.MaxStackSlots)
@@ -193,6 +205,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void Push(WasmValueType type)
     {
         if (_count == _operands.Length)
@@ -209,6 +222,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void Push(ReadOnlySpan<WasmValueType> types)
     {
         foreach (WasmValueType type in types)
@@ -217,6 +231,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private WasmValueType Pop()
     {
         ref readonly Frame frame = ref _frames[_frameCount - 1];
@@ -230,12 +245,14 @@ internal sealed partial class CodeWalker(ModuleData module)
         return type;
     }
 
+    [MethodImpl(Optimized)]
     private WasmValueType Pop(WasmValueType expected)
     {
         WasmValueType actual = Pop();
         return actual == expected || actual == default ? actual : throw _reader.Error("type mismatch");
     }
 
+    [MethodImpl(Optimized)]
     private void Pop(ReadOnlySpan<WasmValueType> types)
     {
         for (int i = types.Length - 1; i >= 0; i--)
@@ -244,6 +261,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void SetUnreachable()
     {
         ref Frame frame = ref _frames[_frameCount - 1];
@@ -252,6 +270,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         frame.Unreachable = true;
     }
 
+    [MethodImpl(Optimized)]
     private void PushFrame(
         LabelKind kind, ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results, bool reported)
     {
@@ -278,6 +297,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         Push(parameters.AsSpan());
     }
 
+    [MethodImpl(Optimized)]
     private (ImmutableArray<WasmValueType> Parameters, ImmutableArray<WasmValueType> Results) BlockType()
     {
         byte first = _reader.Peek();
@@ -308,6 +328,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         return (type.Parameters, type.Results);
     }
 
+    [MethodImpl(Optimized)]
     private BlockInfo Info(int depth, bool fallsThrough = false, int conditionSlot = 0)
     {
         ref readonly Frame frame = ref _frames[depth];
@@ -324,16 +345,19 @@ internal sealed partial class CodeWalker(ModuleData module)
     }
 
     /// <summary>The depth of the block a label names (0 is the innermost label).</summary>
+    [MethodImpl(Optimized)]
     private int Label()
     {
         uint label = _reader.U32();
         return label < (uint)_frameCount ? _frameCount - 1 - (int)label : throw _reader.Error("unknown label");
     }
 
+    [MethodImpl(Optimized)]
     private ImmutableArray<WasmValueType> LabelTypes(int depth) =>
         _frames[depth].Kind == LabelKind.Loop ? _frames[depth].Parameters : _frames[depth].Results;
 
     // The values a branch carries are on top of the stack.
+    [MethodImpl(Optimized)]
     private BranchInfo BranchTo(int depth)
     {
         ImmutableArray<WasmValueType> types = LabelTypes(depth);
@@ -348,6 +372,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     }
 
     // Checks a br_table label against the stack without changing it, so the next label sees the same stack.
+    [MethodImpl(Optimized)]
     private void CheckLabel(ImmutableArray<WasmValueType> types)
     {
         ref readonly Frame frame = ref _frames[_frameCount - 1];
@@ -367,6 +392,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void CheckBlockEnd(in Frame frame)
     {
         Pop(frame.Results.AsSpan());
@@ -376,16 +402,20 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private int Index(int count, string unknown)
     {
         uint index = _reader.U32();
         return index < (uint)count ? (int)index : throw _reader.Error(unknown);
     }
 
+    [MethodImpl(Optimized)]
     private int Table() => Index(_module.Tables.Length, "unknown table");
 
+    [MethodImpl(Optimized)]
     private int ElementSegment() => Index(_module.Elements.Length, "unknown elem segment");
 
+    [MethodImpl(Optimized)]
     private int DataSegment()
     {
         uint index = _reader.U32();
@@ -397,6 +427,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         return index < (uint)_module.DataCount ? (int)index : throw _reader.Error("unknown data segment");
     }
 
+    [MethodImpl(Optimized)]
     private void RequireMemory()
     {
         if (_module.Memories.Length == 0)
@@ -405,6 +436,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void ReservedMemoryIndex()
     {
         if (_reader.Byte() != 0)
@@ -415,6 +447,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         RequireMemory();
     }
 
+    [MethodImpl(Optimized)]
     private uint MemoryArgument(int naturalAlignment)
     {
         uint alignment = _reader.U32();
@@ -425,6 +458,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             : throw _reader.Error("alignment must not be larger than natural");
     }
 
+    [MethodImpl(Optimized)]
     private void Instruction<TSink>(ref TSink sink)
         where TSink : struct, IBodySink
     {
@@ -1014,6 +1048,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     }
 
     // Reads what a call names and, for an indirect one, pops the table element index.
+    [MethodImpl(Optimized)]
     private WasmFunctionType Callee(bool direct, out int index, out int table)
     {
         table = 0;
@@ -1035,6 +1070,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     }
 
     // The clauses are checked against the labels around the try_table (specification section "try_table").
+    [MethodImpl(Optimized)]
     private void TryTable<TSink>(ref TSink sink, bool live)
         where TSink : struct, IBodySink
     {
@@ -1100,6 +1136,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private static void Emit<TSink>(
         ref TSink sink, bool live, Opcode opcode, int offset, int top,
         WasmValueType valueType = default, int index = 0, int index2 = 0, ulong value = 0)
@@ -1120,6 +1157,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    [MethodImpl(Optimized)]
     private void PopThree(WasmValueType type)
     {
         Pop(type);
@@ -1127,12 +1165,14 @@ internal sealed partial class CodeWalker(ModuleData module)
         Pop(type);
     }
 
+    [MethodImpl(Optimized)]
     private void Unary(WasmValueType operand, WasmValueType result)
     {
         Pop(operand);
         Push(result);
     }
 
+    [MethodImpl(Optimized)]
     private void Binary(WasmValueType operand, WasmValueType result)
     {
         Pop(operand);
@@ -1141,6 +1181,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     }
 
     // Instructions without immediates, by the opcode ranges of the binary format.
+    [MethodImpl(Optimized)]
     private void Numeric(int code, int offset)
     {
         WasmValueType i32 = WasmValueType.I32;
