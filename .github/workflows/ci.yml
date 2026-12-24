@@ -58,3 +58,11 @@ jobs:
         run: dotnet build --no-restore -c Release OneWasm.slnx
       - name: Test
         run: dotnet test --no-build -c Release --solution OneWasm.slnx
+      # Warnings are errors, so any trim or AOT warning fails this step.
+      - name: Publish NativeAOT smoke app
+        shell: bash
+        run: dotnet publish tests/OneWasm.AotSmoke -c Release -r ${{ matrix.rid }} -o "$RUNNER_TEMP/smoke"
+      # Git Bash finds the .exe on Windows.
+      - name: Run NativeAOT smoke app
+        shell: bash
+        run: '"$RUNNER_TEMP/smoke/OneWasm.AotSmoke"'
