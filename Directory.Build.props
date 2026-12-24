@@ -25,12 +25,19 @@
     <Company>Recursive AI, LLC</Company>
     <Copyright>Copyright (c) Recursive AI, LLC</Copyright>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageProjectUrl>https://recursiveai.org/onewasm/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/recursive-ai-oss/onewasm-csharp</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>webassembly;wasm;interpreter;nativeaot</PackageTags>
     <Version>0.1.0</Version>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+
+    <!-- A pack validates the packages. Once a version is published, set PackageValidationBaselineVersion to it, so
+         that a breaking change of the public API cannot ship by accident. -->
+    <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 </Project>

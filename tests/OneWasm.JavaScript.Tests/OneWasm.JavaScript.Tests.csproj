@@ -10,5 +10,9 @@
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/$(PackagePrefix).OneWasm.JavaScript/$(PackagePrefix).OneWasm.JavaScript.csproj" />
     <None Include="wpt-results.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The documents whose examples DocExampleTests checks, and its own source to compare them with. -->
+    <None Include="../../README.md;../../docs/guide.md;DocExampleTests.cs" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/%(Filename)%(Extension)" />
+    <None Include="../../src/RecursiveAI.OneWasm/PACKAGE.md" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/PACKAGE.OneWasm.md" />
+    <None Include="../../src/RecursiveAI.OneWasm.JavaScript/PACKAGE.md" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/PACKAGE.OneWasm.JavaScript.md" />
   </ItemGroup>
 </Project>

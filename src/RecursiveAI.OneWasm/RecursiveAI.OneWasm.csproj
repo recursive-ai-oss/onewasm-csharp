@@ -3,7 +3,8 @@
     <AssemblyName>$(PackagePrefix).OneWasm</AssemblyName>
     <RootNamespace>$(PackagePrefix).OneWasm</RootNamespace>
     <PackageId>$(PackagePrefix).OneWasm</PackageId>
-    <Description>A WebAssembly engine for .NET in pure C#, written from the specification.</Description>
+    <Description>A WebAssembly engine for .NET in pure C#, written from the specification: run modules inside any .NET program, with limits on memory, call depth and work.</Description>
+    <PackageTags>webassembly;wasm;interpreter;runtime;sandbox;plugins;nativeaot</PackageTags>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -15,7 +16,8 @@
     <InternalsVisibleTo Include="OneWasm.Fuzz" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="PACKAGE.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
   </ItemGroup>
