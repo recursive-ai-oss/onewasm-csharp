@@ -254,7 +254,9 @@ public sealed partial class WasmStore
 
                 case Op.MemorySize: f[i.A] = (uint)(memory.Length / WasmMemory.PageSize); continue;
                 case Op.MemoryGrow:
-                    f[i.A] = (uint)GrowMemory(instance, (uint)f[i.B]);
+                    // The host's code runs during the growth and may replace the stack, so its slot is found after.
+                    int before = GrowMemory(instance, (uint)f[i.B]);
+                    _stack[fp + i.A] = (uint)before;
                     goto Reload;
 
                 case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;

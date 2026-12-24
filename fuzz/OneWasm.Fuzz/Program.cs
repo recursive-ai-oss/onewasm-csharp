@@ -3,8 +3,18 @@ using RecursiveAI.OneWasm;
 using RecursiveAI.OneWasm.Fuzz;
 using RecursiveAI.OneWasm.Validation;
 
+// Mutates modules and compiles them; or, as "OneWasm.Fuzz tiers <seconds> <random seed>", runs random valid
+// modules in both tiers (see TierFuzzer).
+//
 // Mutates modules and compiles them. Only WasmCompileException and WasmLimitException may come out.
 //   OneWasm.Fuzz <seconds> <random seed> [more seed modules: files or folders]...
+if (args is ["tiers", var forSeconds, var fromSeed])
+{
+    return TierFuzzer.Run(
+        TimeSpan.FromSeconds(int.Parse(forSeconds, System.Globalization.CultureInfo.InvariantCulture)),
+        int.Parse(fromSeed, System.Globalization.CultureInfo.InvariantCulture));
+}
+
 if (args.Length < 2)
 {
     Console.Error.WriteLine("usage: OneWasm.Fuzz <seconds> <random seed> [module files or folders]...");

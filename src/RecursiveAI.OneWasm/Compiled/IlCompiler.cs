@@ -22,10 +22,6 @@ internal sealed class IlCompiler
     private const int MaxFrameSlots = 512;
     private const int MaxIlBytes = 256 * 1024;
 
-    // Argument numbers of the method.
-    private const int Store = 0;
-    private const int Instance = 1;
-    private const int Frame = 2;
 
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
@@ -178,7 +174,7 @@ internal sealed class IlCompiler
     private void SlotAddress(LocalBuilder array, int slot)
     {
         _il.Emit(OpCodes.Ldloc, array);
-        _il.Emit(OpCodes.Ldarg, Frame);
+        _il.Emit(OpCodes.Ldarg_2);
         Int(slot);
         _il.Emit(OpCodes.Add);
     }
@@ -241,10 +237,10 @@ internal sealed class IlCompiler
     // The store's arrays and the memory may all be new ones after anything that can grow them or run host code.
     private void Reload()
     {
-        _il.Emit(OpCodes.Ldarg, Store);
+        _il.Emit(OpCodes.Ldarg_0);
         _il.Emit(OpCodes.Ldfld, typeof(WasmStore).GetField("_stack", Members)!);
         _il.Emit(OpCodes.Stloc, _stack);
-        _il.Emit(OpCodes.Ldarg, Store);
+        _il.Emit(OpCodes.Ldarg_0);
         _il.Emit(OpCodes.Ldfld, typeof(WasmStore).GetField("_references", Members)!);
         _il.Emit(OpCodes.Stloc, _references);
         ReloadMemory();
@@ -254,7 +250,7 @@ internal sealed class IlCompiler
     {
         if (_memory is not null)
         {
-            _il.Emit(OpCodes.Ldarg, Instance);
+            _il.Emit(OpCodes.Ldarg_1);
             _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.MemoryBytes), Members)!.GetMethod!);
             _il.Emit(OpCodes.Stloc, _memory);
         }
@@ -263,7 +259,8 @@ internal sealed class IlCompiler
     // One unit of work.
     private void Count()
     {
-        _il.Emit(OpCodes.Ldarg, Store);
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldc_I8, 1L);
         CallStore("Count");
     }
 
@@ -509,8 +506,8 @@ internal sealed class IlCompiler
             WriteSlot(argumentSlot + i, type.Parameters[i], Operand(argumentSlot + i, type.Parameters[i]));
         }
 
-        _il.Emit(OpCodes.Ldarg, Store);
-        _il.Emit(OpCodes.Ldarg, Instance);
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldarg_1);
         if (indirect)
         {
             Int(instruction.Index2);
@@ -518,7 +515,7 @@ internal sealed class IlCompiler
         }
 
         Int(instruction.Index);
-        _il.Emit(OpCodes.Ldarg, Frame);
+        _il.Emit(OpCodes.Ldarg_2);
         Int(argumentSlot);
         _il.Emit(OpCodes.Add);
         CallStore(indirect ? "CallTable" : "CallDirect");
@@ -539,13 +536,13 @@ internal sealed class IlCompiler
             WriteSlot(slot + i, operands[i], Operand(slot + i, operands[i]));
         }
 
-        _il.Emit(OpCodes.Ldarg, Store);
-        _il.Emit(OpCodes.Ldarg, Instance);
+        _il.Emit(OpCodes.Ldarg_0);
+        _il.Emit(OpCodes.Ldarg_1);
         Int((int)op);
         Int(slot);
         Int(index);
         Int(index2);
-        _il.Emit(OpCodes.Ldarg, Frame);
+        _il.Emit(OpCodes.Ldarg_2);
         CallStore("BulkCompiled");
         if (result != default)
         {
@@ -561,7 +558,7 @@ internal sealed class IlCompiler
 
     private void Global(int index)
     {
-        _il.Emit(OpCodes.Ldarg, Instance);
+        _il.Emit(OpCodes.Ldarg_1);
         _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.Globals), Members)!.GetMethod!);
         Int(index);
         _il.Emit(OpCodes.Ldelem_Ref);
@@ -801,8 +798,8 @@ internal sealed class IlCompiler
                 Push(top, i32);
                 break;
             case Opcode.MemoryGrow:
-                _il.Emit(OpCodes.Ldarg, Store);
-                _il.Emit(OpCodes.Ldarg, Instance);
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Ldarg_1);
                 Load(top - 1, i32);
                 CallStore("GrowMemory");
                 Push(top - 1, i32);
@@ -820,7 +817,7 @@ internal sealed class IlCompiler
                 Push(top - 1, i32);
                 break;
             case Opcode.RefFunc:
-                _il.Emit(OpCodes.Ldarg, Instance);
+                _il.Emit(OpCodes.Ldarg_1);
                 _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.Functions), Members)!.GetMethod!);
                 Int(index);
                 _il.Emit(OpCodes.Ldelem_Ref);

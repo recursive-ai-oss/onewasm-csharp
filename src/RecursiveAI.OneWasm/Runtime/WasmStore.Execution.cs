@@ -59,7 +59,7 @@ public sealed partial class WasmStore
             throw new ArgumentException($"The value is {value.Type}, not {type}.", parameter);
         }
 
-        if (value.Reference is WasmFunction function && function.Store != this)
+        if (type == WasmValueType.FuncRef && value.Reference is WasmFunction function && function.Store != this)
         {
             throw new ArgumentException("The function belongs to another store.", parameter);
         }
@@ -223,14 +223,14 @@ public sealed partial class WasmStore
     private FunctionCode Enter(WasmFunction function, WasmInstance instance, int fp)
     {
         FunctionCode code = function.Code ?? Prepare(function, instance);
-        Count();
+        int locals = code.LocalsEnd - code.ParameterSlots;
+        Count(1 + Work.ForSlots(locals));
         if (_depth >= Limits.MaxCallDepth)
         {
             Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
         }
 
         Reserve((long)fp + code.FrameSlots);
-        int locals = code.LocalsEnd - code.ParameterSlots;
         if (locals != 0)
         {
             _stack.AsSpan(fp + code.ParameterSlots, locals).Clear();
@@ -322,7 +322,7 @@ public sealed partial class WasmStore
             for (int i = 0; i < resultCount; i++)
             {
                 WasmValue result = results[i];
-                if (result.Type != type.Results[i] || (result.Reference is WasmFunction f && f.Store != this))
+                if (result.Type != type.Results[i] || (result.Type == WasmValueType.FuncRef && result.Reference is WasmFunction f && f.Store != this))
                 {
                     throw new InvalidOperationException(
                         $"A host function returned {result.Type} of the wrong type or store, not {type.Results[i]}.");
@@ -342,18 +342,31 @@ public sealed partial class WasmStore
 
     private int GrowMemory(WasmInstance instance, uint delta)
     {
-        Count();
+        WasmMemory memory = instance.Memory!;
+        long pages = memory.PageCount;
+        if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
+        {
+            // The new array is zeroed and the old bytes copied: charged before either happens.
+            Count(Work.ForBytes((pages + delta) * WasmMemory.PageSize));
+        }
 
-        // The Grown event runs the host's code, whose calls must go above every live frame.
+        // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
+        // released afterwards, or each growth would start higher than the one before.
         int top = _stackTop;
-        _stackTop = _highWater;
+        int high = _highWater;
+        _stackTop = high;
         try
         {
-            return (int)instance.Memory!.Grow(delta);
+            return (int)memory.Grow(delta);
         }
         finally
         {
             _stackTop = top;
+            if (_highWater > high)
+            {
+                Array.Clear(_references, high, _highWater - high);
+                _highWater = high;
+            }
         }
     }
 
@@ -366,11 +379,11 @@ public sealed partial class WasmStore
         _slice = 0;
     }
 
-    // A unit of work: a call or a loop turn.
+    // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Count()
+    private void Count(long units = 1)
     {
-        if (--_fuel < 0 || _terminated)
+        if ((_fuel -= units) < 0 || _terminated)
         {
             Refill();
         }
@@ -378,6 +391,8 @@ public sealed partial class WasmStore
 
     private void Refill()
     {
+        // The units the last slice did not cover.
+        long owed = Math.Max(0, -_fuel);
         _fuel = 0;
         ThrowIfTerminated();
         _sinceCheckpoint += _slice;
@@ -394,20 +409,22 @@ public sealed partial class WasmStore
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
         }
 
-        if (_reserve <= 0)
+        if (_reserve <= 0 || owed > _reserve)
         {
+            _reserve = 0;
             Traps.Limit(WasmLimitKind.Work, "The work budget ran out.");
         }
 
-        long slice = Math.Min(_reserve, Math.Max(1, CheckpointInterval - _sinceCheckpoint));
+        long slice = Math.Max(1, CheckpointInterval - _sinceCheckpoint);
         if (timed)
         {
             slice = Math.Min(slice, 1000);
         }
 
+        slice = Math.Min(_reserve, Math.Max(owed, slice));
         _slice = slice;
         _reserve -= slice;
-        _fuel = slice - 1;
+        _fuel = slice - owed;
     }
 
     private readonly record struct Frame(WasmInstance Instance, FunctionCode Code, int Pc, int Base);

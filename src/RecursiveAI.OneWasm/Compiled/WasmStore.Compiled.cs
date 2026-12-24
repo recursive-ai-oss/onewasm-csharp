@@ -30,11 +30,17 @@ public sealed partial class WasmStore
     internal static bool ThrowOnCompileFailure { get; set; }
 
     // Calls of a function, and turns of its loops, before it is compiled under Auto.
-    internal int CallThreshold { get; set; } = 500;
+    internal int CallThreshold { get; set; } = DefaultCallThreshold;
 
-    internal int LoopThreshold { get; set; } = 5_000;
+    internal int LoopThreshold { get; set; } = DefaultLoopThreshold;
 
-    internal bool CompileInBackground { get; set; } = true;
+    internal bool CompileInBackground { get; set; } = DefaultCompileInBackground;
+
+    internal static int DefaultCallThreshold { get; set; } = 500;
+
+    internal static int DefaultLoopThreshold { get; set; } = 5_000;
+
+    internal static bool DefaultCompileInBackground { get; set; } = true;
 
     private bool Compiling =>
         RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
