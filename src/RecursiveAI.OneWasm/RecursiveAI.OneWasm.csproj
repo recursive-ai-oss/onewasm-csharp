@@ -12,6 +12,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="OneWasm.Tests" />
     <InternalsVisibleTo Include="OneWasm.SpecTests" />
+    <InternalsVisibleTo Include="OneWasm.Fuzz" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />

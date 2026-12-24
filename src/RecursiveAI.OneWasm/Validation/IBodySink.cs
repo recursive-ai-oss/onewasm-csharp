@@ -64,7 +64,7 @@ internal readonly ref struct BodyInfo
 
     public required WasmFunctionType Type { get; init; }
 
-    /// <summary>The types of all locals, parameters first.</summary>
+    /// <summary>The types of all locals, parameters first. Empty for <see cref="EmptySink"/>, as is <see cref="LocalSlots"/>.</summary>
     public required ReadOnlySpan<WasmValueType> Locals { get; init; }
 
     /// <summary>The slot of each local.</summary>

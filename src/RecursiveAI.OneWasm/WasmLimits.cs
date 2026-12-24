@@ -29,7 +29,7 @@ public sealed record WasmLimits
 
     /// <summary>
     /// Most value slots (locals and operands of all active calls) in a store. Default 4,194,304. Exceeding it
-    /// is reported as <see cref="WasmLimitKind.CallDepth"/>.
+    /// is reported as <see cref="WasmLimitKind.CallDepth"/>, also when compiling a function that alone needs more.
     /// </summary>
     public int MaxStackSlots { get; init; } = 4 << 20;
 
