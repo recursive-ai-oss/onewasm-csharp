@@ -80,7 +80,13 @@ public class NumericTests
         float single = BitConverter.UInt32BitsToSingle(0xFF80_0001);
         Assert.Equal(Canonical, Bits(Unary("f64.promote_f32", "f32", "f64").Call("f", single)));
         Assert.Equal(0x7FC0_0000u, Bits32(Unary("f32.demote_f64", "f64", "f32").Call("f", payload)));
-        Assert.Equal(0x7F80_0001u, Bits32(Unary("f32.abs", "f32", "f32").Call("f", single)));
+
+        // Passed as integers: the .NET compiler may quiet a signalling NaN it sees as a float constant.
+        WasmInstance abs = Wat.Load("""
+            (module (func (export "f") (param i32) (result i32)
+              local.get 0 f32.reinterpret_i32 f32.abs i32.reinterpret_f32))
+            """);
+        Assert.Equal(0x7F80_0001, abs.Call("f", unchecked((int)0xFF80_0001)).AsInt32());
     }
 
     [Theory]
