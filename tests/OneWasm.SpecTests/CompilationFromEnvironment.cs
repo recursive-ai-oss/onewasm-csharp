@@ -19,9 +19,9 @@ internal static class CompilationFromEnvironment
             WasmStore.ThrowOnCompileFailure = true;
         }
 
-        if (Enum.TryParse(Environment.GetEnvironmentVariable("ONEWASM_COMPILATION"), ignoreCase: true, out WasmCompilation mode))
+        if (Enum.TryParse(Environment.GetEnvironmentVariable("ONEWASM_COMPILATION"), ignoreCase: true, out WasmExecutionMode mode))
         {
-            WasmStore.DefaultCompilation = mode;
+            WasmStore.DefaultExecutionMode = mode;
             WasmStore.ThrowOnCompileFailure = true;
         }
     }

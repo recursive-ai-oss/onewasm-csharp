@@ -41,8 +41,8 @@ public class TierTests
         string test = type == "i64" ? "i64.const 0 i64.ne" : "";
         string text = $"(module (func (export \"f\") (param {type}) (result i32) local.get 0 {operation} {test} "
             + "if (result i32) i32.const 1 else i32.const 0 end))";
-        WasmInstance expected = Wat.Load(text, store: Store(WasmCompilation.InterpreterOnly));
-        WasmInstance actual = Wat.Load(text, store: Store(WasmCompilation.Eager));
+        WasmInstance expected = Wat.Load(text, store: Store(WasmExecutionMode.InterpreterOnly));
+        WasmInstance actual = Wat.Load(text, store: Store(WasmExecutionMode.Eager));
         foreach (long value in (ReadOnlySpan<long>)[0, -1, 1, 5, int.MinValue, long.MinValue])
         {
             WasmValue argument = type == "i64" ? (WasmValue)value : (WasmValue)(int)value;
@@ -65,8 +65,8 @@ public class TierTests
         string text = $"(module (memory 1) (data (i32.const 0) \"\\01\\02\\03\\04\\05\\06\\07\\08\") "
             + $"(data (i32.const 65528) \"\\01\\02\\03\\04\\05\\06\\07\\08\") "
             + $"(func (export \"f\") (param i32) (result {integer}) local.get 0 {load} {type}.reinterpret_{integer} {integer}.reinterpret_{type}))";
-        WasmInstance expected = Wat.Load(text, store: Store(WasmCompilation.InterpreterOnly));
-        WasmInstance actual = Wat.Load(text, store: Store(WasmCompilation.Eager));
+        WasmInstance expected = Wat.Load(text, store: Store(WasmExecutionMode.InterpreterOnly));
+        WasmInstance actual = Wat.Load(text, store: Store(WasmExecutionMode.Eager));
         foreach (int address in (ReadOnlySpan<int>)[0, 65534])
         {
             Assert.Equal(expected.Call("f", address), actual.Call("f", address));
@@ -81,20 +81,20 @@ public class TierTests
     [InlineData("v128.const i64x2 0 0 drop")]
     public void WhatCannotBeCompiledYetStaysInterpreted(string body)
     {
-        WasmStore store = Store(WasmCompilation.Eager);
+        WasmStore store = Store(WasmExecutionMode.Eager);
         WasmInstance instance = Wat.Load($"(module (func (export \"f\") {body}))", store: store);
         WasmValue[] arguments = [.. instance.GetFunction("f").FunctionType.Parameters.Select(WasmValue.Default)];
         instance.Call("f", arguments);
         Assert.Null(instance.GetFunction("f").Compiled);
     }
 
-    private static WasmStore Store(WasmCompilation compilation, WasmLimits? limits = null) =>
-        new(limits) { Compilation = compilation, CompileInBackground = false };
+    private static WasmStore Store(WasmExecutionMode compilation, WasmLimits? limits = null) =>
+        new(limits) { ExecutionMode = compilation, CompileInBackground = false };
 
     // Only loop headers compile, from the first turn.
     private static WasmStore AtLoops() => new()
     {
-        Compilation = WasmCompilation.Auto,
+        ExecutionMode = WasmExecutionMode.Auto,
         CompileInBackground = false,
         CallThreshold = int.MaxValue,
         CompileLoopsAtOnce = true,
@@ -105,8 +105,8 @@ public class TierTests
     [InlineData(true)]
     public void CompiledCodeGivesTheSameResultsAndWork(bool atLoops)
     {
-        WasmStore interpreter = Store(WasmCompilation.InterpreterOnly);
-        WasmStore compiled = atLoops ? AtLoops() : Store(WasmCompilation.Eager);
+        WasmStore interpreter = Store(WasmExecutionMode.InterpreterOnly);
+        WasmStore compiled = atLoops ? AtLoops() : Store(WasmExecutionMode.Eager);
         WasmInstance expected = Wat.Load(Loops, store: interpreter);
         WasmInstance actual = Wat.Load(Loops, store: compiled);
 
@@ -121,7 +121,7 @@ public class TierTests
     [Fact]
     public void DeepRecursionContinuesInTheInterpreter()
     {
-        WasmStore store = Store(WasmCompilation.Eager, new WasmLimits { MaxCallDepth = 100_000 });
+        WasmStore store = Store(WasmExecutionMode.Eager, new WasmLimits { MaxCallDepth = 100_000 });
         WasmInstance instance = Wat.Load(Loops, store: store);
         Assert.Equal(90_000, instance.Call("down", 90_000).AsInt32());
         Assert.Equal(
@@ -134,7 +134,7 @@ public class TierTests
     {
         string body = string.Concat(Enumerable.Repeat("local.get 0 i32.const 1 i32.add local.set 0 ", 6000));
         WasmInstance instance = Wat.Load(
-            $"(module (func (export \"f\") (param i32) (result i32) {body} local.get 0))", store: Store(WasmCompilation.Eager));
+            $"(module (func (export \"f\") (param i32) (result i32) {body} local.get 0))", store: Store(WasmExecutionMode.Eager));
         Assert.Equal(6000, instance.Call("f", 0).AsInt32());
         Assert.Null(instance.GetFunction("f").Compiled);
     }
@@ -142,8 +142,8 @@ public class TierTests
     [Fact]
     public void CompiledCodeIsChargedAndLeftOutWhenTheStoreIsFull()
     {
-        WasmStore interpreter = Store(WasmCompilation.InterpreterOnly);
-        WasmStore eager = Store(WasmCompilation.Eager);
+        WasmStore interpreter = Store(WasmExecutionMode.InterpreterOnly);
+        WasmStore eager = Store(WasmExecutionMode.Eager);
         WasmModule module = WasmModule.Compile(WasmText.ToBinary(Loops));
         interpreter.Instantiate(module).GetFunction("down").Invoke(1);
         WasmInstance first = eager.Instantiate(module);
@@ -151,7 +151,7 @@ public class TierTests
         Assert.True(eager.AllocatedBytes > interpreter.AllocatedBytes);
 
         // Room for what interpreting takes and no more.
-        WasmStore full = Store(WasmCompilation.Eager, new WasmLimits { MaxStoreBytes = interpreter.AllocatedBytes });
+        WasmStore full = Store(WasmExecutionMode.Eager, new WasmLimits { MaxStoreBytes = interpreter.AllocatedBytes });
         WasmInstance second = full.Instantiate(module);
         Assert.Equal(1, second.Call("down", 1).AsInt32());
         Assert.Null(second.GetFunction("down").Compiled);
@@ -178,7 +178,7 @@ public class TierTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CompileAndDrop()
     {
-        WasmInstance instance = Wat.Load(Loops, store: Store(WasmCompilation.Eager));
+        WasmInstance instance = Wat.Load(Loops, store: Store(WasmExecutionMode.Eager));
         instance.Call("down", 1);
         return new WeakReference(instance.GetFunction("down").Compiled!.Method);
     }
@@ -186,7 +186,7 @@ public class TierTests
     [Fact]
     public void BackgroundCompilingTakesOverWhenReady()
     {
-        var store = new WasmStore { Compilation = WasmCompilation.Auto, CallThreshold = 2 };
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.Auto, CallThreshold = 2 };
         WasmInstance instance = Wat.Load(Loops, store: store);
         for (int i = 0; i < 1000 && instance.GetFunction("down").Compiled is null; i++)
         {

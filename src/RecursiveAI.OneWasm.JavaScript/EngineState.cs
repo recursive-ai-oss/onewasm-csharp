@@ -13,10 +13,10 @@ internal sealed partial class EngineState
     // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
     private const int WorkPerStopCheck = 500_000;
 
-    public EngineState(ScriptEngine engine, WasmLimits limits)
+    public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
     {
         Limits = limits;
-        Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck };
+        Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck, ExecutionMode = executionMode };
 
         // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
         // chunk of 4,096 steps, so running that many steps makes it look now. The call is made every time, not

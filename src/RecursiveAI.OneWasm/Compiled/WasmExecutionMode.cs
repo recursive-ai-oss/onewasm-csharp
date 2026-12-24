@@ -5,7 +5,7 @@ namespace RecursiveAI.OneWasm;
 /// counts; they differ in speed. Where the runtime cannot generate code (NativeAOT, for one), all of them
 /// interpret.
 /// </summary>
-public enum WasmCompilation
+public enum WasmExecutionMode
 {
     /// <summary>Interpret, and compile functions and loops that turn out to be hot on a background thread.</summary>
     Auto,

@@ -21,6 +21,13 @@ public sealed record WasmJavaScriptOptions
     public WasmLimits Limits { get; init; } = WasmLimits.Default;
 
     /// <summary>
+    /// How WebAssembly code is run, as <see cref="WasmStore.ExecutionMode"/>: every choice gives the same results
+    /// and differs in speed. Default <see cref="WasmExecutionMode.Auto"/>. Like <see cref="Limits"/>, it is that
+    /// of the first call for the realm's engine.
+    /// </summary>
+    public WasmExecutionMode ExecutionMode { get; init; } = WasmExecutionMode.Auto;
+
+    /// <summary>
     /// How compile promises are delivered. Default null: the engine's own host tasks, which the host pumps with
     /// <see cref="ScriptEngine.RunHostCompletions"/> or <see cref="ScriptEngine.RunUntilIdle"/>.
     /// </summary>

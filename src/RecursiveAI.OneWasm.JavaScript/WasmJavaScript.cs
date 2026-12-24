@@ -31,8 +31,8 @@ public static class WasmJavaScript
     /// </summary>
     /// <param name="realm">The realm.</param>
     /// <param name="options">
-    /// Defaults when null. The limits are those of the first call for the realm's engine; later calls cannot change
-    /// them.
+    /// Defaults when null. The limits and execution mode are those of the first call for the realm's engine; later
+    /// calls cannot change them.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="realm"/> is null.</exception>
     public static void Install(JsRealm realm, WasmJavaScriptOptions? options = null)
@@ -46,7 +46,7 @@ public static class WasmJavaScript
         options ??= new WasmJavaScriptOptions();
         if (!Engines.TryGetValue(realm.Engine, out EngineState? engine))
         {
-            engine = new EngineState(realm.Engine, options.Limits);
+            engine = new EngineState(realm.Engine, options.Limits, options.ExecutionMode);
             Engines.Add(realm.Engine, engine);
         }
 

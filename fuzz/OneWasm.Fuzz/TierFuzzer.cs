@@ -65,8 +65,8 @@ internal static class TierFuzzer
     {
         var store = new WasmStore(new WasmLimits { MaxCallDepth = 60 })
         {
-            Compilation = tier == Tier.Interpreter ? WasmCompilation.InterpreterOnly
-                : tier == Tier.Eager ? WasmCompilation.Eager : WasmCompilation.Auto,
+            ExecutionMode = tier == Tier.Interpreter ? WasmExecutionMode.InterpreterOnly
+                : tier == Tier.Eager ? WasmExecutionMode.Eager : WasmExecutionMode.Auto,
             CompileInBackground = false,
             CallThreshold = int.MaxValue,
             CompileLoopsAtOnce = true,

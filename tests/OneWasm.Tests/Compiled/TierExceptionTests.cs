@@ -30,10 +30,10 @@ public class TierExceptionTests
     [InlineData(true)]
     public void ExceptionsCrossCompiledFramesAtTheSameCost(bool atLoops)
     {
-        var interpreter = new WasmStore { Compilation = WasmCompilation.InterpreterOnly };
+        var interpreter = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
         var compiled = atLoops
-            ? new WasmStore { CallThreshold = int.MaxValue, CompileLoopsAtOnce = true, CompileInBackground = false, Compilation = WasmCompilation.Auto }
-            : new WasmStore { Compilation = WasmCompilation.Eager };
+            ? new WasmStore { CallThreshold = int.MaxValue, CompileLoopsAtOnce = true, CompileInBackground = false, ExecutionMode = WasmExecutionMode.Auto }
+            : new WasmStore { ExecutionMode = WasmExecutionMode.Eager };
         WasmInstance expected = Wat.Load(Module, store: interpreter);
         WasmInstance actual = Wat.Load(Module, store: compiled);
 

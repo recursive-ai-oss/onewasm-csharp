@@ -26,11 +26,11 @@ public sealed partial class WasmStore
 
     private int _hostStack;
 
-    /// <summary>How code is run; default <see cref="WasmCompilation.Auto"/>. It applies to calls made after it is set.</summary>
-    public WasmCompilation Compilation { get; set; } = DefaultCompilation;
+    /// <summary>How code is run; default <see cref="WasmExecutionMode.Auto"/>. It applies to calls made after it is set.</summary>
+    public WasmExecutionMode ExecutionMode { get; set; } = DefaultExecutionMode;
 
     // What tests set to run every test through compiled code.
-    internal static WasmCompilation DefaultCompilation { get; set; }
+    internal static WasmExecutionMode DefaultExecutionMode { get; set; }
 
     // Tests set this so that a fault in the compiler is seen; otherwise the function just stays interpreted.
     internal static bool ThrowOnCompileFailure { get; set; }
@@ -51,7 +51,7 @@ public sealed partial class WasmStore
 
     private bool Compiling =>
         RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
-        && Compilation != WasmCompilation.InterpreterOnly;
+        && ExecutionMode != WasmExecutionMode.InterpreterOnly;
 
     // A call whose arguments are at fp, from compiled code.
     private void Dispatch(WasmFunction callee, WasmInstance caller, int fp)
@@ -142,7 +142,7 @@ public sealed partial class WasmStore
         CompiledBody? body = tiering.Body;
         if (body is null)
         {
-            if (tiering.Requested || (Compilation != WasmCompilation.Eager && ++tiering.Calls < CallThreshold))
+            if (tiering.Requested || (ExecutionMode != WasmExecutionMode.Eager && ++tiering.Calls < CallThreshold))
             {
                 return null;
             }
@@ -276,7 +276,7 @@ public sealed partial class WasmStore
             return;
         }
 
-        if (CompileInBackground && Compilation != WasmCompilation.Eager)
+        if (CompileInBackground && ExecutionMode != WasmExecutionMode.Eager)
         {
             CompileQueue.Add(() =>
             {
