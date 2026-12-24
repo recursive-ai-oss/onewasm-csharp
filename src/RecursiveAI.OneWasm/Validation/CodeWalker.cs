@@ -1,0 +1,1006 @@
+using System.Collections.Immutable;
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Runtime;
+
+namespace RecursiveAI.OneWasm.Validation;
+
+/// <summary>
+/// Walks function bodies of one module, reusing its stacks from one body to the next. It follows the
+/// validation algorithm in the specification's appendix: a stack of operand types and a stack of open blocks,
+/// with no recursion. <c>default(WasmValueType)</c> stands for the unknown type of unreachable code.
+/// </summary>
+internal sealed class CodeWalker(ModuleData module)
+{
+    private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
+
+    private readonly ModuleData _module = module;
+
+    private Reader _reader;
+
+    private WasmValueType[] _operands = new WasmValueType[16];
+    private int _count;
+    private int _slots;
+    private int _peakSlots;
+    private int _operandBase;
+
+    private Frame[] _frames = new Frame[8];
+    private int _frameCount;
+
+    // Locals are kept as the runs the binary declares, so that validating a function costs what its bytes
+    // cost and not its number of locals.
+    private LocalRun[] _runs = new LocalRun[8];
+    private int _runCount;
+    private int _localCount;
+
+    private bool Live => _frames[_frameCount - 1] is { Reported: true, Unreachable: false };
+
+    private int Top => _operandBase + _slots;
+
+    /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
+    public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken)
+        where TSink : struct, IBodySink
+    {
+        WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]];
+        ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
+        _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length);
+        ReadLocals(type);
+        _count = _slots = _peakSlots = 0;
+        _frameCount = 0;
+        PushFrame(LabelKind.Function, [], type.Results, true);
+
+        // Only a sink that builds something needs every local spelled out.
+        WasmValueType[] locals = [];
+        int[] localSlots = [];
+        if (typeof(TSink) != typeof(EmptySink))
+        {
+            (locals, localSlots) = ExpandLocals();
+        }
+
+        sink.BeginBody(new BodyInfo
+        {
+            FunctionIndex = functionIndex,
+            Type = type,
+            Locals = locals,
+            LocalSlots = localSlots,
+            OperandBase = _operandBase,
+        });
+
+        int untilCheck = 0;
+        while (_frameCount != 0)
+        {
+            if (--untilCheck < 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                untilCheck = 0x10000;
+            }
+
+            Instruction(ref sink);
+        }
+
+        if (!_reader.AtEnd)
+        {
+            throw _reader.Error("section size mismatch");
+        }
+
+        sink.EndBody(_operandBase + _peakSlots);
+    }
+
+    private void ReadLocals(WasmFunctionType type)
+    {
+        _runCount = 0;
+        long count = 0;
+        long slots = 0;
+        foreach (WasmValueType parameter in type.Parameters)
+        {
+            AddRun(parameter, 1, ref count, ref slots);
+        }
+
+        for (int groups = _reader.Count(2); groups > 0; groups--)
+        {
+            uint number = _reader.U32();
+            AddRun(_reader.ValueType(), number, ref count, ref slots);
+        }
+
+        if (count - type.Parameters.Length > uint.MaxValue)
+        {
+            throw _reader.Error("too many locals");
+        }
+
+        if (count > _module.Limits.MaxLocals)
+        {
+            throw new WasmLimitException(WasmLimitKind.Locals, $"A function has more than {_module.Limits.MaxLocals} locals.");
+        }
+
+        CheckStack(slots);
+        _localCount = (int)count;
+        _operandBase = (int)slots;
+    }
+
+    private void AddRun(WasmValueType type, uint number, ref long count, ref long slots)
+    {
+        if (number == 0)
+        {
+            return;
+        }
+
+        if (_runCount == _runs.Length)
+        {
+            Array.Resize(ref _runs, _runCount * 2);
+        }
+
+        // The casts may truncate only when the total is past the limit, which is refused before any use.
+        _runs[_runCount++] = new LocalRun((int)Math.Min(count + number, int.MaxValue), (int)count, (int)slots, type);
+        count += number;
+        slots += (long)number * FrameLayout.Width(type);
+    }
+
+    private (WasmValueType[] Types, int[] Slots) ExpandLocals()
+    {
+        var types = new WasmValueType[_localCount];
+        int[] slots = new int[_localCount];
+        for (int r = 0; r < _runCount; r++)
+        {
+            LocalRun run = _runs[r];
+            for (int i = run.Start; i < run.End; i++)
+            {
+                types[i] = run.Type;
+                slots[i] = run.Slot + ((i - run.Start) * FrameLayout.Width(run.Type));
+            }
+        }
+
+        return (types, slots);
+    }
+
+    private (WasmValueType Type, int Slot, int Index) Local()
+    {
+        uint index = _reader.U32();
+        if (index >= (uint)_localCount)
+        {
+            throw _reader.Error("unknown local");
+        }
+
+        int low = 0;
+        int high = _runCount - 1;
+        while (low < high)
+        {
+            int middle = (low + high) >> 1;
+            if (index < _runs[middle].End)
+            {
+                high = middle;
+            }
+            else
+            {
+                low = middle + 1;
+            }
+        }
+
+        LocalRun run = _runs[low];
+        return (run.Type, run.Slot + (((int)index - run.Start) * FrameLayout.Width(run.Type)), (int)index);
+    }
+
+    private void CheckStack(long slots)
+    {
+        if (slots > _module.Limits.MaxStackSlots)
+        {
+            throw new WasmLimitException(
+                WasmLimitKind.CallDepth, $"A function needs more than {_module.Limits.MaxStackSlots} stack slots.");
+        }
+    }
+
+    private void Push(WasmValueType type)
+    {
+        if (_count == _operands.Length)
+        {
+            Array.Resize(ref _operands, _count * 2);
+        }
+
+        _operands[_count++] = type;
+        _slots += FrameLayout.Width(type);
+        if (_slots > _peakSlots)
+        {
+            _peakSlots = _slots;
+            CheckStack((long)_operandBase + _slots);
+        }
+    }
+
+    private void Push(ReadOnlySpan<WasmValueType> types)
+    {
+        foreach (WasmValueType type in types)
+        {
+            Push(type);
+        }
+    }
+
+    private WasmValueType Pop()
+    {
+        ref readonly Frame frame = ref _frames[_frameCount - 1];
+        if (_count == frame.Height)
+        {
+            return frame.Unreachable ? default : throw _reader.Error("type mismatch");
+        }
+
+        WasmValueType type = _operands[--_count];
+        _slots -= FrameLayout.Width(type);
+        return type;
+    }
+
+    private WasmValueType Pop(WasmValueType expected)
+    {
+        WasmValueType actual = Pop();
+        return actual == expected || actual == default ? actual : throw _reader.Error("type mismatch");
+    }
+
+    private void Pop(ReadOnlySpan<WasmValueType> types)
+    {
+        for (int i = types.Length - 1; i >= 0; i--)
+        {
+            Pop(types[i]);
+        }
+    }
+
+    private void SetUnreachable()
+    {
+        ref Frame frame = ref _frames[_frameCount - 1];
+        _count = frame.Height;
+        _slots = frame.SlotHeight;
+        frame.Unreachable = true;
+    }
+
+    private void PushFrame(
+        LabelKind kind, ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results, bool reported)
+    {
+        if (_frameCount > _module.Limits.MaxNestingDepth)
+        {
+            throw new WasmLimitException(
+                WasmLimitKind.Nesting, $"Blocks are nested more than {_module.Limits.MaxNestingDepth} deep.");
+        }
+
+        if (_frameCount == _frames.Length)
+        {
+            Array.Resize(ref _frames, _frameCount * 2);
+        }
+
+        _frames[_frameCount++] = new Frame
+        {
+            Kind = kind,
+            Parameters = parameters,
+            Results = results,
+            Height = _count,
+            SlotHeight = _slots,
+            Reported = reported,
+        };
+        Push(parameters.AsSpan());
+    }
+
+    private (ImmutableArray<WasmValueType> Parameters, ImmutableArray<WasmValueType> Results) BlockType()
+    {
+        byte first = _reader.Peek();
+        if (first == 0x40)
+        {
+            _reader.Position++;
+            return ([], []);
+        }
+
+        // A single byte with bit 6 set and bit 7 clear is a negative number: a value type, not a type index.
+        if ((first & 0xC0) == 0x40)
+        {
+            return ([], Single[_reader.ValueType().Code]);
+        }
+
+        long index = _reader.S33();
+        if (index < 0)
+        {
+            throw _reader.Error("malformed value type");
+        }
+
+        if (index >= _module.Types.Length)
+        {
+            throw _reader.Error("unknown type");
+        }
+
+        WasmFunctionType type = _module.Types[(int)index];
+        return (type.Parameters, type.Results);
+    }
+
+    private BlockInfo Info(int depth, bool fallsThrough = false, int conditionSlot = 0)
+    {
+        ref readonly Frame frame = ref _frames[depth];
+        return new BlockInfo
+        {
+            Kind = frame.Kind,
+            Depth = depth,
+            BaseSlot = _operandBase + frame.SlotHeight,
+            Parameters = frame.Parameters.AsSpan(),
+            Results = frame.Results.AsSpan(),
+            ConditionSlot = conditionSlot,
+            FallsThrough = fallsThrough,
+        };
+    }
+
+    /// <summary>The depth of the block a label names (0 is the innermost label).</summary>
+    private int Label()
+    {
+        uint label = _reader.U32();
+        return label < (uint)_frameCount ? _frameCount - 1 - (int)label : throw _reader.Error("unknown label");
+    }
+
+    private ImmutableArray<WasmValueType> LabelTypes(int depth) =>
+        _frames[depth].Kind == LabelKind.Loop ? _frames[depth].Parameters : _frames[depth].Results;
+
+    // The values a branch carries are on top of the stack.
+    private BranchInfo BranchTo(int depth)
+    {
+        ImmutableArray<WasmValueType> types = LabelTypes(depth);
+        return new BranchInfo
+        {
+            Depth = depth,
+            TargetKind = _frames[depth].Kind,
+            SourceSlot = Top - FrameLayout.Width(types.AsSpan()),
+            TargetSlot = _operandBase + _frames[depth].SlotHeight,
+            Values = types.AsSpan(),
+        };
+    }
+
+    // Checks a br_table label against the stack without changing it, so the next label sees the same stack.
+    private void CheckLabel(ImmutableArray<WasmValueType> types)
+    {
+        ref readonly Frame frame = ref _frames[_frameCount - 1];
+        int available = _count - frame.Height;
+        if (available < types.Length && !frame.Unreachable)
+        {
+            throw _reader.Error("type mismatch");
+        }
+
+        for (int i = 1; i <= Math.Min(available, types.Length); i++)
+        {
+            WasmValueType actual = _operands[_count - i];
+            if (actual != default && actual != types[^i])
+            {
+                throw _reader.Error("type mismatch");
+            }
+        }
+    }
+
+    private void CheckBlockEnd(in Frame frame)
+    {
+        Pop(frame.Results.AsSpan());
+        if (_count != frame.Height)
+        {
+            throw _reader.Error("type mismatch");
+        }
+    }
+
+    private int Index(int count, string unknown)
+    {
+        uint index = _reader.U32();
+        return index < (uint)count ? (int)index : throw _reader.Error(unknown);
+    }
+
+    private int Table() => Index(_module.Tables.Length, "unknown table");
+
+    private int ElementSegment() => Index(_module.Elements.Length, "unknown elem segment");
+
+    private int DataSegment()
+    {
+        uint index = _reader.U32();
+        if (_module.DataCount < 0)
+        {
+            throw _reader.Error("data count section required");
+        }
+
+        return index < (uint)_module.DataCount ? (int)index : throw _reader.Error("unknown data segment");
+    }
+
+    private void RequireMemory()
+    {
+        if (_module.Memories.Length == 0)
+        {
+            throw _reader.Error("unknown memory");
+        }
+    }
+
+    private void ReservedMemoryIndex()
+    {
+        if (_reader.Byte() != 0)
+        {
+            throw _reader.Error("zero byte expected");
+        }
+
+        RequireMemory();
+    }
+
+    private uint MemoryArgument(int naturalAlignment)
+    {
+        uint alignment = _reader.U32();
+        uint offset = _reader.U32();
+        RequireMemory();
+        return alignment <= (uint)naturalAlignment
+            ? offset
+            : throw _reader.Error("alignment must not be larger than natural");
+    }
+
+    private void Instruction<TSink>(ref TSink sink)
+        where TSink : struct, IBodySink
+    {
+        int offset = _reader.Position;
+        if (_reader.AtEnd)
+        {
+            throw _reader.Error("unexpected end of section or function: END opcode expected");
+        }
+
+        int code = _reader.Byte();
+        if (code == 0xFC)
+        {
+            uint extended = _reader.U32();
+            code = extended <= 0x11 ? (0xFC << 16) | (int)extended : throw Reader.Error("illegal opcode", offset);
+        }
+
+        var opcode = (Opcode)code;
+        bool live = Live;
+        int top = Top;
+        WasmValueType valueType = default;
+        int index = 0;
+        int index2 = 0;
+        ulong value = 0;
+        switch (opcode)
+        {
+            case Opcode.Unreachable:
+                Emit(ref sink, live, opcode, offset, top);
+                SetUnreachable();
+                return;
+
+            case Opcode.Nop:
+                break;
+
+            case Opcode.Block:
+            case Opcode.Loop:
+            case Opcode.If:
+            {
+                (ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results) = BlockType();
+                int condition = 0;
+                if (opcode == Opcode.If)
+                {
+                    Pop(WasmValueType.I32);
+                    condition = Top;
+                }
+
+                Pop(parameters.AsSpan());
+                LabelKind kind = opcode == Opcode.Block ? LabelKind.Block
+                    : opcode == Opcode.Loop ? LabelKind.Loop : LabelKind.If;
+                PushFrame(kind, parameters, results, live);
+                if (live)
+                {
+                    BlockInfo info = Info(_frameCount - 1, true, condition);
+                    if (kind == LabelKind.Block)
+                    {
+                        sink.Block(info);
+                    }
+                    else if (kind == LabelKind.Loop)
+                    {
+                        sink.Loop(info);
+                    }
+                    else
+                    {
+                        sink.If(info);
+                    }
+                }
+
+                return;
+            }
+
+            case Opcode.Else:
+            {
+                ref Frame frame = ref _frames[_frameCount - 1];
+                if (frame.Kind != LabelKind.If || frame.HasElse)
+                {
+                    throw Reader.Error("unexpected else", offset);
+                }
+
+                bool fallsThrough = !frame.Unreachable;
+                CheckBlockEnd(frame);
+                _slots = frame.SlotHeight;
+                frame.Unreachable = false;
+                frame.HasElse = true;
+                if (frame.Reported)
+                {
+                    sink.Else(Info(_frameCount - 1, fallsThrough));
+                }
+
+                Push(frame.Parameters.AsSpan());
+                return;
+            }
+
+            case Opcode.End:
+            {
+                Frame frame = _frames[_frameCount - 1];
+                bool fallsThrough = !frame.Unreachable;
+                CheckBlockEnd(frame);
+
+                // Without an else, the parameters are what a false condition leaves as results.
+                if (frame.Kind == LabelKind.If && !frame.HasElse
+                    && !frame.Parameters.AsSpan().SequenceEqual(frame.Results.AsSpan()))
+                {
+                    throw Reader.Error("type mismatch", offset);
+                }
+
+                if (frame.Reported)
+                {
+                    sink.End(Info(_frameCount - 1, fallsThrough));
+                }
+
+                if (--_frameCount != 0)
+                {
+                    Push(frame.Results.AsSpan());
+                }
+
+                return;
+            }
+
+            case Opcode.Br:
+            case Opcode.Return:
+            {
+                int depth = opcode == Opcode.Br ? Label() : 0;
+                ImmutableArray<WasmValueType> types = LabelTypes(depth);
+                CheckLabel(types);
+                if (live)
+                {
+                    sink.Branch(BranchTo(depth));
+                }
+
+                SetUnreachable();
+                return;
+            }
+
+            case Opcode.BrIf:
+            {
+                int depth = Label();
+                Pop(WasmValueType.I32);
+                int condition = Top;
+                ImmutableArray<WasmValueType> types = LabelTypes(depth);
+                Pop(types.AsSpan());
+                Push(types.AsSpan());
+                if (live)
+                {
+                    sink.BranchIf(condition, BranchTo(depth));
+                }
+
+                return;
+            }
+
+            case Opcode.BrTable:
+            {
+                // The targets and the default each take at least one byte.
+                int targets = _reader.Count();
+                Pop(WasmValueType.I32);
+                if (live)
+                {
+                    sink.BranchTable(Top, targets);
+                }
+
+                int arity = -1;
+                for (int i = 0; i <= targets; i++)
+                {
+                    int depth = Label();
+                    ImmutableArray<WasmValueType> types = LabelTypes(depth);
+                    if (arity >= 0 && types.Length != arity)
+                    {
+                        throw _reader.Error("type mismatch");
+                    }
+
+                    arity = types.Length;
+                    CheckLabel(types);
+                    if (live)
+                    {
+                        sink.BranchTableTarget(i, BranchTo(depth));
+                    }
+                }
+
+                SetUnreachable();
+                return;
+            }
+
+            case Opcode.Call:
+            case Opcode.CallIndirect:
+            {
+                WasmFunctionType callee;
+                if (opcode == Opcode.Call)
+                {
+                    index = Index(_module.FunctionTypes.Length, "unknown function");
+                    callee = _module.Types[_module.FunctionTypes[index]];
+                }
+                else
+                {
+                    index = Index(_module.Types.Length, "unknown type");
+                    index2 = Table();
+                    if (_module.Tables[index2].ElementType != WasmValueType.FuncRef)
+                    {
+                        throw _reader.Error("type mismatch");
+                    }
+
+                    callee = _module.Types[index];
+                    Pop(WasmValueType.I32);
+                }
+
+                Pop(callee.Parameters.AsSpan());
+                value = (ulong)Top;
+                Push(callee.Results.AsSpan());
+                break;
+            }
+
+            case Opcode.Drop:
+                valueType = Pop();
+                break;
+
+            case Opcode.Select:
+            {
+                Pop(WasmValueType.I32);
+                WasmValueType second = Pop();
+                WasmValueType first = Pop();
+                if (first.IsReference || second.IsReference || (first != second && first != default && second != default))
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                valueType = first == default ? second : first;
+                Push(valueType);
+                break;
+            }
+
+            case Opcode.SelectTyped:
+                if (_reader.U32() != 1)
+                {
+                    throw _reader.Error("invalid result arity");
+                }
+
+                valueType = _reader.ValueType();
+                Pop(WasmValueType.I32);
+                Pop(valueType);
+                Pop(valueType);
+                Push(valueType);
+                break;
+
+            case Opcode.LocalGet:
+            case Opcode.LocalSet:
+            case Opcode.LocalTee:
+            {
+                (valueType, int slot, index) = Local();
+                value = (ulong)slot;
+                if (opcode != Opcode.LocalGet)
+                {
+                    Pop(valueType);
+                }
+
+                if (opcode != Opcode.LocalSet)
+                {
+                    Push(valueType);
+                }
+
+                break;
+            }
+
+            case Opcode.GlobalGet:
+            case Opcode.GlobalSet:
+            {
+                index = Index(_module.Globals.Length, "unknown global");
+                WasmGlobalType global = _module.Globals[index].Type;
+                valueType = global.ValueType;
+                if (opcode == Opcode.GlobalGet)
+                {
+                    Push(valueType);
+                }
+                else
+                {
+                    if (!global.Mutable)
+                    {
+                        throw _reader.Error("global is immutable");
+                    }
+
+                    Pop(valueType);
+                }
+
+                break;
+            }
+
+            case Opcode.TableGet:
+            case Opcode.TableSet:
+                index = Table();
+                valueType = _module.Tables[index].ElementType;
+                if (opcode == Opcode.TableGet)
+                {
+                    Pop(WasmValueType.I32);
+                    Push(valueType);
+                }
+                else
+                {
+                    Pop(valueType);
+                    Pop(WasmValueType.I32);
+                }
+
+                break;
+
+            case >= Opcode.I32Load and <= Opcode.I64Load32U:
+                value = MemoryArgument(opcode switch
+                {
+                    Opcode.I64Load or Opcode.F64Load => 3,
+                    Opcode.I32Load or Opcode.F32Load or Opcode.I64Load32S or Opcode.I64Load32U => 2,
+                    Opcode.I32Load16S or Opcode.I32Load16U or Opcode.I64Load16S or Opcode.I64Load16U => 1,
+                    _ => 0,
+                });
+                Pop(WasmValueType.I32);
+                Push(opcode switch
+                {
+                    Opcode.F32Load => WasmValueType.F32,
+                    Opcode.F64Load => WasmValueType.F64,
+                    Opcode.I32Load or (>= Opcode.I32Load8S and <= Opcode.I32Load16U) => WasmValueType.I32,
+                    _ => WasmValueType.I64,
+                });
+                break;
+
+            case >= Opcode.I32Store and <= Opcode.I64Store32:
+                value = MemoryArgument(opcode switch
+                {
+                    Opcode.I64Store or Opcode.F64Store => 3,
+                    Opcode.I32Store or Opcode.F32Store or Opcode.I64Store32 => 2,
+                    Opcode.I32Store16 or Opcode.I64Store16 => 1,
+                    _ => 0,
+                });
+                Pop(opcode switch
+                {
+                    Opcode.F32Store => WasmValueType.F32,
+                    Opcode.F64Store => WasmValueType.F64,
+                    Opcode.I32Store or Opcode.I32Store8 or Opcode.I32Store16 => WasmValueType.I32,
+                    _ => WasmValueType.I64,
+                });
+                Pop(WasmValueType.I32);
+                break;
+
+            case Opcode.MemorySize:
+                ReservedMemoryIndex();
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.MemoryGrow:
+                ReservedMemoryIndex();
+                Pop(WasmValueType.I32);
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.I32Const:
+                value = (uint)_reader.S32();
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.I64Const:
+                value = (ulong)_reader.S64();
+                Push(WasmValueType.I64);
+                break;
+
+            case Opcode.F32Const:
+                value = _reader.Fixed32();
+                Push(WasmValueType.F32);
+                break;
+
+            case Opcode.F64Const:
+                value = _reader.Fixed64();
+                Push(WasmValueType.F64);
+                break;
+
+            case Opcode.RefNull:
+                valueType = _reader.ReferenceType();
+                Push(valueType);
+                break;
+
+            case Opcode.RefIsNull:
+                valueType = Pop();
+                if (valueType != default && !valueType.IsReference)
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.RefFunc:
+                index = Index(_module.FunctionTypes.Length, "unknown function");
+                if (!_module.IsDeclaredFunction(index))
+                {
+                    throw _reader.Error("undeclared function reference");
+                }
+
+                Push(WasmValueType.FuncRef);
+                break;
+
+            case Opcode.MemoryInit:
+                index = DataSegment();
+                ReservedMemoryIndex();
+                PopThree(WasmValueType.I32);
+                break;
+
+            case Opcode.DataDrop:
+                index = DataSegment();
+                break;
+
+            case Opcode.MemoryCopy:
+                ReservedMemoryIndex();
+                ReservedMemoryIndex();
+                PopThree(WasmValueType.I32);
+                break;
+
+            case Opcode.MemoryFill:
+                ReservedMemoryIndex();
+                PopThree(WasmValueType.I32);
+                break;
+
+            case Opcode.TableInit:
+                index = ElementSegment();
+                index2 = Table();
+                valueType = _module.Tables[index2].ElementType;
+                if (_module.Elements[index].Type != valueType)
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                PopThree(WasmValueType.I32);
+                break;
+
+            case Opcode.ElemDrop:
+                index = ElementSegment();
+                break;
+
+            case Opcode.TableCopy:
+                index = Table();
+                index2 = Table();
+                valueType = _module.Tables[index].ElementType;
+                if (_module.Tables[index2].ElementType != valueType)
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                PopThree(WasmValueType.I32);
+                break;
+
+            case Opcode.TableGrow:
+                index = Table();
+                valueType = _module.Tables[index].ElementType;
+                Pop(WasmValueType.I32);
+                Pop(valueType);
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.TableSize:
+                index = Table();
+                valueType = _module.Tables[index].ElementType;
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.TableFill:
+                index = Table();
+                valueType = _module.Tables[index].ElementType;
+                Pop(WasmValueType.I32);
+                Pop(valueType);
+                Pop(WasmValueType.I32);
+                break;
+
+            default:
+                Numeric(code, offset);
+                break;
+        }
+
+        Emit(ref sink, live, opcode, offset, top, valueType, index, index2, value);
+    }
+
+    private static void Emit<TSink>(
+        ref TSink sink, bool live, Opcode opcode, int offset, int top,
+        WasmValueType valueType = default, int index = 0, int index2 = 0, ulong value = 0)
+        where TSink : struct, IBodySink
+    {
+        if (live)
+        {
+            sink.Instruction(new InstructionInfo
+            {
+                Opcode = opcode,
+                Offset = offset,
+                Top = top,
+                ValueType = valueType,
+                Index = index,
+                Index2 = index2,
+                Value = value,
+            });
+        }
+    }
+
+    private void PopThree(WasmValueType type)
+    {
+        Pop(type);
+        Pop(type);
+        Pop(type);
+    }
+
+    private void Unary(WasmValueType operand, WasmValueType result)
+    {
+        Pop(operand);
+        Push(result);
+    }
+
+    private void Binary(WasmValueType operand, WasmValueType result)
+    {
+        Pop(operand);
+        Pop(operand);
+        Push(result);
+    }
+
+    // Instructions without immediates, by the opcode ranges of the binary format.
+    private void Numeric(int code, int offset)
+    {
+        WasmValueType i32 = WasmValueType.I32;
+        WasmValueType i64 = WasmValueType.I64;
+        WasmValueType f32 = WasmValueType.F32;
+        WasmValueType f64 = WasmValueType.F64;
+        switch (code)
+        {
+            case 0x45: Unary(i32, i32); break;
+            case >= 0x46 and <= 0x4F: Binary(i32, i32); break;
+            case 0x50: Unary(i64, i32); break;
+            case >= 0x51 and <= 0x5A: Binary(i64, i32); break;
+            case >= 0x5B and <= 0x60: Binary(f32, i32); break;
+            case >= 0x61 and <= 0x66: Binary(f64, i32); break;
+            case >= 0x67 and <= 0x69: Unary(i32, i32); break;
+            case >= 0x6A and <= 0x78: Binary(i32, i32); break;
+            case >= 0x79 and <= 0x7B: Unary(i64, i64); break;
+            case >= 0x7C and <= 0x8A: Binary(i64, i64); break;
+            case >= 0x8B and <= 0x91: Unary(f32, f32); break;
+            case >= 0x92 and <= 0x98: Binary(f32, f32); break;
+            case >= 0x99 and <= 0x9F: Unary(f64, f64); break;
+            case >= 0xA0 and <= 0xA6: Binary(f64, f64); break;
+            case 0xA7: Unary(i64, i32); break;
+            case 0xA8 or 0xA9: Unary(f32, i32); break;
+            case 0xAA or 0xAB: Unary(f64, i32); break;
+            case 0xAC or 0xAD: Unary(i32, i64); break;
+            case 0xAE or 0xAF: Unary(f32, i64); break;
+            case 0xB0 or 0xB1: Unary(f64, i64); break;
+            case 0xB2 or 0xB3: Unary(i32, f32); break;
+            case 0xB4 or 0xB5: Unary(i64, f32); break;
+            case 0xB6: Unary(f64, f32); break;
+            case 0xB7 or 0xB8: Unary(i32, f64); break;
+            case 0xB9 or 0xBA: Unary(i64, f64); break;
+            case 0xBB: Unary(f32, f64); break;
+            case 0xBC: Unary(f32, i32); break;
+            case 0xBD: Unary(f64, i64); break;
+            case 0xBE: Unary(i32, f32); break;
+            case 0xBF: Unary(i64, f64); break;
+            case 0xC0 or 0xC1: Unary(i32, i32); break;
+            case >= 0xC2 and <= 0xC4: Unary(i64, i64); break;
+            case 0xFC0000 or 0xFC0001: Unary(f32, i32); break;
+            case 0xFC0002 or 0xFC0003: Unary(f64, i32); break;
+            case 0xFC0004 or 0xFC0005: Unary(f32, i64); break;
+            case 0xFC0006 or 0xFC0007: Unary(f64, i64); break;
+            default: throw Reader.Error("illegal opcode", offset);
+        }
+    }
+
+    private static ImmutableArray<WasmValueType>[] MakeSingles()
+    {
+        var singles = new ImmutableArray<WasmValueType>[0x80];
+        foreach (WasmValueType type in (ReadOnlySpan<WasmValueType>)
+            [WasmValueType.I32, WasmValueType.I64, WasmValueType.F32, WasmValueType.F64, WasmValueType.FuncRef, WasmValueType.ExternRef])
+        {
+            singles[type.Code] = [type];
+        }
+
+        return singles;
+    }
+
+    private readonly record struct LocalRun(int End, int Start, int Slot, WasmValueType Type);
+
+    private struct Frame
+    {
+        public LabelKind Kind;
+        public ImmutableArray<WasmValueType> Parameters;
+        public ImmutableArray<WasmValueType> Results;
+        public int Height;
+        public int SlotHeight;
+        public bool Reported;
+        public bool Unreachable;
+        public bool HasElse;
+    }
+}
