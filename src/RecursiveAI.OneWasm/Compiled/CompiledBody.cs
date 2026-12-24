@@ -7,6 +7,12 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// </summary>
 internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, int fp);
 
+/// <summary>What a direct method and its entry are closed over: the host stack one activation takes.</summary>
+internal sealed class FrameEstimate
+{
+    public int Bytes;
+}
+
 /// <summary>A compiled method and what it costs.</summary>
 /// <param name="Method">The code.</param>
 /// <param name="Direct">
@@ -15,7 +21,7 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 /// function does. Null for a loop's header, and for a function with too many parameters.
 /// </param>
 /// <param name="Bytes">What a store is charged for using it: an estimate of the machine code and metadata.</param>
-/// <param name="StackBytes">An estimate of the host stack one activation takes, with the call that made it.</param>
+/// <param name="StackBytes">The most host stack one activation takes, with the call that made it.</param>
 internal sealed record CompiledBody(CompiledMethod Method, Delegate? Direct, int Bytes, int StackBytes)
 {
     private const int MaxIlBytes = 256 * 1024;

@@ -15,6 +15,11 @@ public sealed partial class WasmStore
     // from deep down finds about as much room in either tier.
     private const int HostStackBudget = 512 * 1024;
 
+    // The same for calls from one direct method to the next. Estimates are upper bounds, several times what
+    // frames take as a rule, and a smaller budget would leave ordinary recursion to the interpreter; the looks at
+    // the thread's stack are what keep these calls inside it.
+    private const int DirectStackBudget = 4 * HostStackBudget;
+
     // What an interpreter loop entered from compiled code takes.
     private const int InterpreterStackBytes = 1024;
 
@@ -29,8 +34,11 @@ public sealed partial class WasmStore
     // The host stack direct methods may reach before they look again at how much the thread has left.
     private int _hostLimit;
 
-    // How much of the estimate they use between those looks; a look ensures far more than this.
+    // How much of the estimate they use between those looks, and how far above the current frame the limit may
+    // stay. A look ensures 192 KB: the window, a frame not yet checked (64 KB at most, see IlCompiler) and 48 KB
+    // for what that calls.
     private const int HostStackStep = 16 * 1024;
+    private const int HostStackWindow = 80 * 1024;
 
     // The most entries at loop headers that one function gets.
     internal const int MaxLoopEntries = 4;
@@ -146,6 +154,7 @@ public sealed partial class WasmStore
         int frames = _depth - (depth - 1);
         _depth = depth - 1;
         _hostStack = hostStack;
+        Settle(hostStack);
         return frames;
     }
 
@@ -167,6 +176,7 @@ public sealed partial class WasmStore
 
         body.Method(this, instance, fp);
         _hostStack = stack;
+        Settle(stack);
         return true;
     }
 
@@ -335,6 +345,12 @@ public sealed partial class WasmStore
             return;
         }
 
+        // Compiling on this thread takes stack of its own, and code may be asked for deep in a recursion.
+        if (!background && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            return;
+        }
+
         unit.Requested = true;
         if (loop >= 0)
         {
@@ -415,18 +431,18 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool MoreHostStack(int stack)
     {
-        if (stack > HostStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack() || !HasRoomToSpare())
+        if (stack > DirectStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack() || !HasRoomToSpare())
         {
             return false;
         }
 
-        _hostLimit = Math.Min(HostStackBudget, stack + HostStackStep);
+        _hostLimit = Math.Min(DirectStackBudget, stack + HostStackStep);
         return true;
     }
 
     // Whether there is room for more than the interpreter and the host need: direct calls stop while there
-    // still is, so that what they hand over to can run as it would without them. The caller has made sure of the
-    // room this takes.
+    // still is, so that what they hand over to can run as it would without them. With the look the caller has
+    // made, which also covers the room this takes, it ensures 192 KB.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasRoomToSpare()
     {
@@ -439,11 +455,17 @@ public sealed partial class WasmStore
     private void LeaveDirect(int stackBytes)
     {
         _depth--;
-        int stack = _hostStack -= stackBytes;
+        Settle(_hostStack -= stackBytes);
+    }
 
-        // What a look found holds near where it was made. Far below, the next climb may be through larger frames
-        // than the estimate was right about, so it looks again.
-        if (_hostLimit - stack > 2 * HostStackStep)
+    // What a look found holds near where it was made. Frames take no more than their estimates, so from a frame
+    // below, a climb of HostStackWindow adds no more than that to what was in use at the look; far further below,
+    // the limit comes down, and the next climb looks again. The window is wider than the largest frame, so that
+    // calling a large function over and over does not look each time.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Settle(int stack)
+    {
+        if (_hostLimit - stack > HostStackWindow)
         {
             _hostLimit = stack + HostStackStep;
         }
