@@ -55,10 +55,10 @@ public sealed partial class WasmStore
     public long AllocatedBytes => _account.Bytes;
 
     /// <summary>
-    /// Called while code runs, at a call or loop turn, each time another <see cref="CheckpointInterval"/> of
-    /// work is done; default null. For a watchdog that stops code: an exception it throws passes through the
-    /// running calls unchanged, and the store stays usable. It must not call into the store or change anything
-    /// in it.
+    /// Called while code runs, at a call, loop turn or long search for an exception's handler, each time another
+    /// <see cref="CheckpointInterval"/> of work is done; default null. For a watchdog that stops code: an exception it
+    /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
+    /// or change anything in it.
     /// </summary>
     public Action? Checkpoint { get; set; }
 

@@ -223,7 +223,7 @@ internal static class ModuleParser
                 case 4:
                     int tag = ReadTag(ref section, module);
                     tags.Add(tag);
-                    type = new WasmTagType(module.Types[tag].Parameters.AsSpan());
+                    type = module.TagType(tag);
                     break;
                 default:
                     throw section.Error("malformed import kind");
