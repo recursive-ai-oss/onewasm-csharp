@@ -114,6 +114,13 @@ internal sealed partial class RealmBinding
             JsObject descriptor = Descriptor(args, member);
             RequireAddress32(descriptor, member);
             (uint initial, uint? maximum) = Limits(descriptor, member);
+
+            // Refused rather than ignored: a page asks for a shared memory to learn whether there is one.
+            if (JsRealm.ToBoolean(_realm.Get(descriptor, "shared")))
+            {
+                throw TypeError($"{member}: shared memory is not supported.");
+            }
+
             if (initial > MaxPages || maximum > MaxPages || maximum < initial)
             {
                 throw RangeError($"{member}: the limits are not valid for a memory.");

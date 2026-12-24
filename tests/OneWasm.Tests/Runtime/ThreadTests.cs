@@ -132,6 +132,18 @@ public class ThreadTests
     }
 
     [Fact]
+    public void TheWorkBudgetEndsAWaitThatNothingElseWould()
+    {
+        (WasmInstance instance, WasmStore store) = Load(NewMemory(), new WasmLimits { MaxWork = 100_000 });
+        WasmLimitException stopped = Assert.Throws<WasmLimitException>(
+            () => instance.Call("wait", 128, -1L));
+        Assert.Equal(WasmLimitKind.Work, stopped.Kind);
+        Assert.Equal(0, store.RemainingWork);
+        store.RemainingWork = 1_000;
+        Assert.Equal(0, instance.Call("notify", 128, 1).AsInt32());
+    }
+
+    [Fact]
     public void CountersAndALockHoldUpUnderSeveralThreads()
     {
         const int Threads = 6;
