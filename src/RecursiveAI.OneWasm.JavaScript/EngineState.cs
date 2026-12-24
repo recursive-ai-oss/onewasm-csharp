@@ -81,6 +81,13 @@ internal sealed record TableBox(WasmTable Table);
 
 internal sealed record GlobalBox(WasmGlobal Global);
 
+/// <summary>
+/// A <c>Memory</c> made with <c>shared: true</c>, which is for script alone: no module that uses a shared memory
+/// compiles for script, and no other may import one. Loaders make one for its buffer, to sleep with
+/// <c>Atomics.wait</c>.
+/// </summary>
+internal sealed record ScriptSharedMemory(JsObject Buffer, ulong Pages, bool Is64);
+
 /// <summary>A memory, its <c>Memory</c> object and the <c>ArrayBuffer</c> over its current bytes.</summary>
 internal sealed class MemoryBox
 {
