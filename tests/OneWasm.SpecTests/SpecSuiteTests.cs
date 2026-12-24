@@ -13,6 +13,7 @@ public class SpecSuiteTests
     [Theory]
     [InlineData("wg-1.0")]
     [InlineData("wg-3.0")]
+    [InlineData(SpecSuite.Threads)]
     public async Task Release(string tag)
     {
         Assert.SkipWhen(SpecSuite.Location is null, NotFetched);
@@ -50,6 +51,7 @@ public class SpecSuiteTests
     [Theory]
     [InlineData("wg-1.0")]
     [InlineData("wg-3.0")]
+    [InlineData(SpecSuite.Threads)]
     public void TextModulesParse(string tag)
     {
         Assert.SkipWhen(SpecSuite.Location is null, NotFetched);

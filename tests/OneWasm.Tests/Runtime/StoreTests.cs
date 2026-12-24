@@ -285,18 +285,17 @@ public class StoreTests
         function.Call(arguments, []);
         arguments[0] = 100_000;
 
-        // A collection that other tests set off can add what was left of this thread's allocation buffer to its
-        // count, a few kilobytes. What the call itself allocates shows in every run; that does not.
-        long allocated = long.MaxValue;
-        int runs = 0;
-        for (; runs < 10 && allocated != 0; runs++)
+        // The least of a few calls: a collection that another test causes can show up as allocated bytes, while an
+        // allocation of the loop's own is there every time.
+        long least = long.MaxValue;
+        for (int i = 0; i < 3; i++)
         {
             long before = GC.GetAllocatedBytesForCurrentThread();
             function.Call(arguments, []);
-            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
-        Assert.Equal(0, allocated);
-        Assert.Equal(unchecked((int)(55 + (runs * 5_000_050_000L))), seen);
+        Assert.Equal(0, least);
+        Assert.Equal(unchecked((int)(55 + (3 * 5_000_050_000L))), seen);
     }
 }

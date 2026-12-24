@@ -444,7 +444,7 @@ internal sealed partial class ModuleEncoder
                 }
 
             case "memory":
-                Limits(into, AddressType());
+                MemoryLimits(into, AddressType());
                 break;
             case "global":
                 GlobalType(into);
@@ -533,9 +533,19 @@ internal sealed partial class ModuleEncoder
         WriteLimits(into, wide, minimum, maximum);
     }
 
-    private static void WriteLimits(ByteWriter into, bool wide, ulong minimum, ulong? maximum)
+    // A memory's limits may end in "shared" (threads proposal, "Text Format").
+    private void MemoryLimits(ByteWriter into, bool wide)
     {
-        into.Byte((wide ? 4 : 0) | (maximum is null ? 0 : 1));
+        ulong minimum = Unsigned(ulong.MaxValue);
+        ulong? maximum = AtNumber() ? Unsigned(ulong.MaxValue) : null;
+        bool shared = IsWord("shared");
+        _at += shared ? 1 : 0;
+        WriteLimits(into, wide, minimum, maximum, shared);
+    }
+
+    private static void WriteLimits(ByteWriter into, bool wide, ulong minimum, ulong? maximum, bool shared = false)
+    {
+        into.Byte((wide ? 4 : 0) | (shared ? 2 : 0) | (maximum is null ? 0 : 1));
         into.Unsigned(minimum);
         if (maximum is { } max)
         {
@@ -622,7 +632,7 @@ internal sealed partial class ModuleEncoder
         bool wide = AddressType();
         if (!TryOpen("data"))
         {
-            Limits(_memorySection.Bytes, wide);
+            MemoryLimits(_memorySection.Bytes, wide);
             return;
         }
 

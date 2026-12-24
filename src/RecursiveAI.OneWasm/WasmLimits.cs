@@ -25,6 +25,9 @@ public sealed record WasmLimits
     /// <summary>Most types a module may define.</summary>
     internal const int MaxTypes = 1_000_000;
 
+    // Imports and definitions together, as in the JavaScript API's limits.
+    internal const int MaxMemories = 100;
+
     /// <summary>Most fields in a structure type, and most operands of one <c>array.new_fixed</c>.</summary>
     internal const int MaxFields = 10_000;
 
@@ -51,12 +54,23 @@ public sealed record WasmLimits
     /// </summary>
     public long MaxStoreBytes { get; init; } = 2L << 30;
 
+    /// <summary>
+    /// Most bytes of address space a store reserves, beyond their initial sizes, for the shared memories it makes
+    /// to grow into. A shared memory never moves, so what it may grow by is reserved when it is made: the system
+    /// may count this as committed memory, though only pages in use take physical memory. A memory that gets less
+    /// than its maximum refuses the growth beyond. Default null, and at most: half of
+    /// <see cref="WasmSharedMemory.MaxProcessReserve"/>, which all stores share.
+    /// </summary>
+    public long? MaxSharedMemoryReserve { get; init; }
+
     /// <summary>Most elements in one table. Default 10,000,000.</summary>
     public int MaxTableElements { get; init; } = 10_000_000;
 
     /// <summary>
     /// The work a new store may do, counted at calls and loop turns. Default <see cref="long.MaxValue"/>,
-    /// which in practice is no bound.
+    /// which in practice is no bound. A thread that stays blocked in <c>memory.atomic.wait32</c> or <c>wait64</c>
+    /// uses a unit for every microsecond, counted in slices of 20 ms (a wait notified within the first uses none
+    /// for its time), so a bounded budget also ends a wait with no timeout.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 

@@ -35,11 +35,20 @@ public sealed record WasmJavaScriptOptions
 
     /// <summary>
     /// Asked on the engine's thread before script has a module's bytes compiled (<c>compile</c>, <c>instantiate</c>
-    /// with bytes and <c>new Module</c>; not <c>validate</c>, and not <c>instantiate</c> with a <c>Module</c>).
+    /// with bytes, the streaming forms and <c>new Module</c>; not <c>validate</c>, and not <c>instantiate</c> with a <c>Module</c>).
     /// Returning a message refuses: nothing is compiled and script gets a <c>CompileError</c> carrying it; null
     /// allows. A replayable host gives the same answers in a replay. Default null: everything is allowed.
     /// </summary>
     public Func<string?>? RefuseCompile { get; init; }
+
+    /// <summary>
+    /// Where <c>compileStreaming</c> and <c>instantiateStreaming</c> get a response's bytes, for a host that has a
+    /// web platform. Default null: the two functions do not exist. The module is compiled while the bytes arrive,
+    /// within <see cref="Limits"/>, and its promise is delivered by <see cref="TaskBridge"/>.
+    /// <see cref="RefuseCompile"/> is asked after the source has accepted a response and before its body is read.
+    /// A replayable host hands over the same bytes in a replay.
+    /// </summary>
+    public WasmStreamingSource? StreamingSource { get; init; }
 
     /// <summary>
     /// Put off building the namespace until script first reads <c>WebAssembly</c>, so that a realm which never does
