@@ -42,7 +42,10 @@ public sealed class WasmInstance
     /// <summary>Memory 0, or null: the one that nearly every instruction uses.</summary>
     internal WasmMemory? Memory;
 
-    internal byte[] MemoryBytes => Memory?.Bytes ?? [];
+    internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;
+
+    /// <summary>The array of an ordinary memory, for compiled code; empty when the memory is shared.</summary>
+    internal byte[] UnsharedBytes => Memory?.Bytes ?? [];
 
     /// <summary>For each structure and array type of the module, what its objects carry.</summary>
     internal RuntimeType?[] Types { get; }

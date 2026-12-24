@@ -105,6 +105,11 @@ public sealed record WasmMemoryType(ulong Minimum, ulong? Maximum = null) : Wasm
     /// <summary>Whether the memory's addresses are <c>i64</c> rather than <c>i32</c>. Default false.</summary>
     public bool Is64 { get; init; }
 
+    /// <summary>
+    /// Whether several threads can use the memory (threads proposal); such a type has a maximum. Default false.
+    /// </summary>
+    public bool Shared { get; init; }
+
     /// <inheritdoc/>
     public override WasmExternalKind Kind => WasmExternalKind.Memory;
 }

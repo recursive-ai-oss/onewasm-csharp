@@ -20,6 +20,9 @@ internal static class Traps
         WasmTrapKind.NullReference => "null reference",
         WasmTrapKind.CastFailure => "cast failure",
         WasmTrapKind.ArrayOutOfBounds => "out of bounds array access",
+        WasmTrapKind.UnalignedAtomic => "unaligned atomic",
+        WasmTrapKind.ExpectedSharedMemory => "expected shared memory",
+        WasmTrapKind.WaitNotAllowed => "atomics wait is not allowed here",
         _ => "trap",
     });
 

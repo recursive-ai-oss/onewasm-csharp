@@ -124,4 +124,59 @@ public class AddressTests
         Assert.Throws<WasmLinkException>(() => Wat.Load("(module (import \"m\" \"m\" (memory 1)))", imports, store));
         Wat.Load("(module (import \"m\" \"m\" (memory i64 1)))", imports, store);
     }
+
+    // Shared memories among several, with both address types, grown by another store while this one runs.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ASharedMemoryIsAsLongAsItIsNow(WasmExecutionMode mode)
+    {
+        var owner = new WasmStore();
+        WasmMemory narrow = owner.CreateMemory(new WasmMemoryType(1, 4) { Shared = true });
+        WasmMemory wide = owner.CreateMemory(new WasmMemoryType(1, 1UL << 40) { Shared = true, Is64 = true });
+        var store = new WasmStore { ExecutionMode = mode };
+        WasmImports imports = new WasmImports()
+            .Add("m", "n", store.ImportMemory(narrow.Shared!))
+            .Add("m", "w", store.ImportMemory(wide.Shared!));
+        WasmInstance instance = Wat.Load("""
+            (module
+              (import "m" "n" (memory $n 1 4 shared))
+              (import "m" "w" (memory $w i64 1 0x100_0000_0000 shared))
+              (memory $own 1)
+              (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))
+              (func (export "wide") (param i64) (result i32) (i32.load $w (local.get 0)))
+              (func (export "own") (param i32) (result i32) (i32.load $own (local.get 0)))
+              (func (export "store") (param i64) (i32.store $w (local.get 0) (i32.const 3)) (i32.store8 (i32.const 0) (i32.const 4)))
+              (func (export "vector") (param i64) (v128.store $w (local.get 0) (v128.load $w (i64.const 0))))
+              (func (export "copy") (param i64) (memory.copy $n $w (i32.const 0) (local.get 0) (i32.const 4)))
+              (func (export "atomic") (param i64) (result i32) (i32.atomic.rmw.add $w (local.get 0) (i32.const 1)))
+              (func (export "notify") (param i64) (result i32) (memory.atomic.notify $w (local.get 0) (i32.const 1)))
+              (func (export "sizes") (result i64)
+                (i64.add (i64.mul (memory.size $w) (i64.const 100))
+                  (i64.extend_i32_u (i32.add (i32.mul (memory.size $n) (i32.const 10)) (memory.size $own))))))
+            """, imports, store);
+        const int past = 65536;
+        Assert.Equal(WasmTrapKind.MemoryOutOfBounds, instance.Trap("load", past));
+        foreach (string name in (string[])["wide", "store", "vector", "copy", "atomic", "notify"])
+        {
+            Assert.Equal(WasmTrapKind.MemoryOutOfBounds, instance.Trap(name, (long)past));
+            Assert.Equal(WasmTrapKind.MemoryOutOfBounds, instance.Trap(name, 1L << 32));
+        }
+
+        Assert.Equal(WasmTrapKind.UnalignedAtomic, instance.Trap("atomic", (1L << 32) + 2));
+        Assert.Equal(111L, instance.Call("sizes").AsInt64());
+        Assert.Equal(1, narrow.Grow(1));
+        Assert.Equal(1, wide.Grow(1));
+        Assert.Equal(0, instance.Call("load", past).AsInt32());
+        instance.Call("store", (long)past);
+        Assert.Equal(3, instance.Call("wide", (long)past).AsInt32());
+        Assert.Equal(3, instance.Call("atomic", (long)past).AsInt32());
+        instance.Call("vector", (long)past);
+        instance.Call("copy", (long)past);
+        Assert.Equal(0, instance.Call("notify", (long)past).AsInt32());
+        Assert.Equal(221L, instance.Call("sizes").AsInt64());
+        Assert.Equal(WasmTrapKind.MemoryOutOfBounds, instance.Trap("own", past));
+        Assert.Equal(0, narrow.Span[0]);
+        Assert.True(((WasmMemoryType)wide.Type).Is64);
+    }
 }

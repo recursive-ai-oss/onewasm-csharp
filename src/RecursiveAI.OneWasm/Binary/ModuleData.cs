@@ -3,12 +3,13 @@ using RecursiveAI.OneWasm.Types;
 namespace RecursiveAI.OneWasm.Binary;
 
 /// <summary>
-/// A decoded module: the sections as compact arrays over the one copy of its bytes. Index spaces (functions,
+/// A decoded module: the sections as compact arrays over the one copy of its bytes (replaced by a
+/// longer one while the bytes still arrive). Index spaces (functions,
 /// tables, memories, globals) list imports first. Nothing is built per function body beyond its range.
 /// </summary>
 internal sealed class ModuleData
 {
-    public required byte[] Bytes { get; init; }
+    public required byte[] Bytes { get; set; }
 
     /// <summary>The limits it was compiled with.</summary>
     public required WasmLimits Limits { get; init; }
@@ -32,7 +33,21 @@ internal sealed class ModuleData
     /// <summary>A defined table's initial element, or empty for null. Indexed like <see cref="Tables"/>.</summary>
     public ByteRange[] TableInitializers { get; set; } = [];
 
-    public WasmMemoryType[] Memories { get; set; } = [];
+    public WasmMemoryType[] Memories
+    {
+        get;
+        set
+        {
+            field = value;
+            SharesMemory = Array.Exists(value, m => m.Shared);
+        }
+    } = [];
+
+    /// <summary>
+    /// Whether a memory of the module, defined or imported, is shared. Such a module is only interpreted, and its
+    /// accesses are translated to ones that look up the memory's size.
+    /// </summary>
+    public bool SharesMemory { get; private set; }
 
     // 0 until asked, then 1 for no and 2 for yes: asked for each function compiled, and tables can be many.
     private int _severalOrWide;

@@ -469,7 +469,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     // Specification section "Memory Instructions": bit 6 of the alignment field says that a memory index
     // follows, and the offset is as wide as the memory's addresses.
     [MethodImpl(Optimized)]
-    private ulong MemoryArgument(int naturalAlignment, out int memory, out WasmValueType address)
+    private ulong MemoryArgument(int naturalAlignment, out int memory, out WasmValueType address, bool atomic = false)
     {
         uint alignment = _reader.U32();
         uint index = 0;
@@ -496,6 +496,11 @@ internal sealed partial class CodeWalker(ModuleData module)
         if (!wide && offset > uint.MaxValue)
         {
             throw _reader.Error("offset out of range");
+        }
+
+        if (atomic)
+        {
+            return alignment == (uint)naturalAlignment ? offset : throw _reader.Error("atomic alignment must be natural");
         }
 
         return alignment <= (uint)naturalAlignment
@@ -547,6 +552,15 @@ internal sealed partial class CodeWalker(ModuleData module)
             }
 
             Vector(ref sink, code, offset, Live, Top);
+            return;
+        }
+
+        else if (code == 0xFE && (_module.Features & WasmFeatures.Threads) != 0)
+        {
+            uint extended = _reader.U32();
+            code = AtomicCodes.IsDefined(extended)
+                ? (int)Opcode.Atomic | (int)extended : throw Reader.Error("illegal opcode", offset);
+            Atomic(ref sink, code, offset, Live, Top);
             return;
         }
 

@@ -32,6 +32,11 @@ internal sealed partial class RealmBinding
 
     private JsObject MemoryObject(WasmMemory memory)
     {
+        if (memory.Shared is not null)
+        {
+            throw TypeError("A shared WebAssembly.Memory is not supported yet.");
+        }
+
         if (_engine.Memories.TryGetValue(memory, out MemoryBox? existing))
         {
             return existing.Object!;
@@ -56,7 +61,8 @@ internal sealed partial class RealmBinding
     {
         if (wide)
         {
-            System.Numerics.BigInteger big = _realm.Call(_exactBigInt, JsValue.Undefined, value).AsBigInt;
+            System.Numerics.BigInteger big = value.IsBigInt
+                ? value.AsBigInt : _realm.Call(_exactBigInt, JsValue.Undefined, value).AsBigInt;
             return big >= 0 && big <= ulong.MaxValue
                 ? (ulong)big
                 : throw TypeError($"{member}: the value must be an integer from 0 to 2^64 - 1.");

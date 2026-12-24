@@ -55,4 +55,22 @@ public class AddressTests
             [x.memory.buffer.byteLength, x.other.buffer.byteLength, x.table.length.toString(), typeof x.table.length,
              thrown(() => narrow.grow(1n))].join()
             """));
+
+    // Numbers far past 64 bits, given as they are or by valueOf, are refused and not cut down to a small one.
+    [Fact]
+    public void AHugeBigIntIsRefused() => Assert.Equal(
+        "0",
+        Run("""
+            const big = 2n ** 1048576n;
+            const m = new WebAssembly.Memory({ address: 'i64', initial: 1n });
+            const t = new WebAssembly.Table({ address: 'i64', element: 'anyfunc', initial: 1n });
+            const values = [big + 1n, -big + 1n, { valueOf: () => big + 1n }];
+            const calls = [
+              v => new WebAssembly.Memory({ address: 'i64', initial: v }),
+              v => new WebAssembly.Memory({ address: 'i64', initial: 0n, maximum: v }),
+              v => new WebAssembly.Table({ address: 'i64', element: 'anyfunc', initial: v }),
+              v => m.grow(v), v => t.grow(v), v => t.get(v), v => t.set(v, null),
+            ];
+            String(values.flatMap(v => calls.map(c => thrown(() => c(v)))).filter(r => r !== 'TypeError').length)
+            """));
 }

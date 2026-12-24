@@ -24,9 +24,9 @@ internal sealed partial class ScriptRunner
             {
                 value = Spectest(import.Name);
             }
-            else if (_registered.TryGetValue(import.Module, out WasmInstance? instance))
+            else if (_registered.TryGetValue(import.Module, out Func<string, WasmExtern?>? exports))
             {
-                instance.TryGetExport(import.Name, out value);
+                value = exports(import.Name);
             }
 
             imports.Add(value ?? throw new WasmLinkException($"unknown import {import.Module}.{import.Name}"));

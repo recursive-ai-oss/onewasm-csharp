@@ -441,9 +441,17 @@ internal partial struct Translator : IBodySink
                 break;
 
             case Opcode.MemorySize:
-                Use(index);
-                Emit(Op.MemorySize, top, 0, 0);
-                Done(index);
+                if (_module.SharesMemory)
+                {
+                    Emit(Op.SharedMemorySize, top, index, 0);
+                }
+                else
+                {
+                    Use(index);
+                    Emit(Op.MemorySize, top, 0, 0);
+                    Done(index);
+                }
+
                 break;
             case Opcode.MemoryGrow:
                 {
@@ -543,6 +551,25 @@ internal partial struct Translator : IBodySink
                 Clamp(_module.Memories[index].Is64, top - 1);
                 Emit(Op.MemoryFill, top - 3, index, 0);
                 break;
+
+            case >= Opcode.Atomic:
+                {
+                    int code = (int)instruction.Opcode - (int)Opcode.Atomic;
+                    int operands = code == AtomicCodes.Fence ? 0
+                        : AtomicCodes.Kind(code) switch
+                        {
+                            AtomicKind.Load => 1,
+                            AtomicKind.CompareExchange or AtomicKind.Wait => 3,
+                            _ => 2,
+                        };
+
+                    // Atomic instructions read their operands from the operands' own slots, one each.
+                    Flush();
+                    // Cut short with the low bits kept, which decide whether the access is aligned.
+                    ulong offset = Math.Min(instruction.Value, 0xFFFF_FFF0UL | (instruction.Value & 15));
+                    Emit(Op.Atomic, top - operands, code | (index << 16), (int)(uint)offset);
+                    break;
+                }
 
             case >= Opcode.Vector:
                 Vector(in instruction);
@@ -742,13 +769,14 @@ internal partial struct Translator : IBodySink
     {
         if (memory != 0)
         {
-            Emit(Op.UseMemory, memory, 0, 0);
+            // A shared memory's accesses run outside the dispatch loop, and are told the memory another way.
+            Emit(_module.SharesMemory ? Op.SharedSelect : Op.UseMemory, memory, 0, 0);
         }
     }
 
     private void Done(int memory)
     {
-        if (memory != 0)
+        if (memory != 0 && !_module.SharesMemory)
         {
             Emit(Op.UseMemory, 0, 0, 0);
         }
@@ -777,7 +805,7 @@ internal partial struct Translator : IBodySink
         int slot = top - 1;
         int address = Address(Register(Consume(slot), slot), slot, memory);
         Use(memory);
-        Emit(op, slot, address, Offset(offset));
+        Emit(_module.SharesMemory ? Shared(op) : op, slot, address, Offset(offset));
         Done(memory);
     }
 
@@ -787,17 +815,34 @@ internal partial struct Translator : IBodySink
         Operand address = Consume(top - 2);
         int addressRegister = Address(Register(address, top - 2), top - 2, memory);
         Use(memory);
-        if (value.IsConstant && op is Op.Store8 or Op.Store32)
+        if (value.IsConstant && op is Op.Store8 or Op.Store32 && !_module.SharesMemory)
         {
             Emit(op == Op.Store8 ? Op.Store8Imm : Op.Store32Imm, addressRegister, (int)value.Constant, Offset(offset));
         }
         else
         {
-            Emit(op, addressRegister, Register(value, top - 1), Offset(offset));
+            Emit(_module.SharesMemory ? Shared(op) : op, addressRegister, Register(value, top - 1), Offset(offset));
         }
 
         Done(memory);
     }
+
+    // Which accesses are to a shared memory is known from the module, so those of an ordinary one cost nothing more.
+    private static Op Shared(Op op) => op switch
+    {
+        Op.Load8S => Op.SharedLoad8S,
+        Op.Load8U => Op.SharedLoad8U,
+        Op.Load16S => Op.SharedLoad16S,
+        Op.Load16U => Op.SharedLoad16U,
+        Op.Load32 => Op.SharedLoad32,
+        Op.Load32S => Op.SharedLoad32S,
+        Op.Load64 => Op.SharedLoad64,
+        Op.Store8 => Op.SharedStore8,
+        Op.Store16 => Op.SharedStore16,
+        Op.Store32 => Op.SharedStore32,
+        Op.Store64 => Op.SharedStore64,
+        _ => throw new InvalidOperationException($"Not an access: {op}."),
+    };
 
     private void Select(int top, WasmValueType type)
     {

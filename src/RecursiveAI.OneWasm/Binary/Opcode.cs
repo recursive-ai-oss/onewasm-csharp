@@ -260,4 +260,7 @@ internal enum Opcode
     /// <summary>The first vector instruction, <c>v128.load</c>; every one is at or above it.</summary>
     Vector = 0xFD0000,
     V128Const = 0xFD000C,
+
+    /// <summary>The first atomic instruction; every one is at or above it. See <see cref="AtomicCodes"/>.</summary>
+    Atomic = 0xFE0000,
 }

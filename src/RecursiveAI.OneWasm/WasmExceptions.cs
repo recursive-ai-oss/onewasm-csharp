@@ -117,6 +117,15 @@ public enum WasmTrapKind
 
     /// <summary>An array index or range past its end.</summary>
     ArrayOutOfBounds,
+
+    /// <summary>An atomic access at an address that is not a multiple of its size.</summary>
+    UnalignedAtomic,
+
+    /// <summary>A wait on a memory that is not shared.</summary>
+    ExpectedSharedMemory,
+
+    /// <summary>A wait where <see cref="WasmStore.CanWait"/> is false.</summary>
+    WaitNotAllowed,
 }
 
 /// <summary>Execution trapped, as the specification requires.</summary>

@@ -168,7 +168,7 @@ public sealed partial class WasmStore
         (WasmTableType actual, WasmTableType wanted) => actual.ElementType == wanted.ElementType
             && actual.Is64 == wanted.Is64
             && LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
-        (WasmMemoryType actual, WasmMemoryType wanted) => actual.Is64 == wanted.Is64 &&
+        (WasmMemoryType actual, WasmMemoryType wanted) => actual.Is64 == wanted.Is64 && actual.Shared == wanted.Shared &&
             LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
         (WasmGlobalType actual, WasmGlobalType wanted) => actual.Mutable == wanted.Mutable
             && (wanted.Mutable ? actual.ValueType == wanted.ValueType : actual.ValueType.Matches(wanted.ValueType)),
@@ -248,13 +248,13 @@ public sealed partial class WasmStore
             }
 
             uint offset = SegmentOffset(instance, segment.Offset, data.Memories[segment.Memory].Is64);
-            byte[] memory = instance.Memories[segment.Memory].Bytes;
+            Span<byte> memory = instance.Memories[segment.Memory].Span;
             if (offset + (ulong)segment.Bytes.Length > (ulong)memory.Length)
             {
                 Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
             }
 
-            data.Bytes.AsSpan(segment.Bytes.Offset, segment.Bytes.Length).CopyTo(memory.AsSpan((int)offset));
+            data.Bytes.AsSpan(segment.Bytes.Offset, segment.Bytes.Length).CopyTo(memory[(int)offset..]);
             instance.DroppedData[i] = true;
         }
     }

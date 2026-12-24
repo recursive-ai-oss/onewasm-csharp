@@ -2,3 +2,5 @@
 # One file per line: <release>/<path under test/core>[:<lines>], lines as 12,20-35, each the first line of a
 # command; a range covers the commands that start in it. Without lines every command is expected to fail.
 # '#' starts a comment. A run writes the current lists as expected-failures-<release>.actual.txt beside itself.
+# The proposal's copy of an older suite calls these numbers malformed; 3.0 has 64-bit memories and reads them.
+threads/memory.wast:83-91
