@@ -20,8 +20,9 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// </remarks>
 public static class WasmJavaScript
 {
+    private static readonly ConditionalWeakTable<ScriptEngine, WasmLimits> ConfiguredLimits = [];
     private static readonly ConditionalWeakTable<ScriptEngine, EngineState> Engines = [];
-    private static readonly ConditionalWeakTable<JsRealm, RealmBinding> Realms = [];
+    private static readonly ConditionalWeakTable<JsRealm, object> Installed = [];
 
     /// <summary>
     /// Defines the <c>WebAssembly</c> namespace on a realm's global object. A second call for the same realm does
@@ -37,18 +38,75 @@ public static class WasmJavaScript
     public static void Install(JsRealm realm, WasmJavaScriptOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(realm);
-        if (Realms.TryGetValue(realm, out _))
+        if (Installed.TryGetValue(realm, out _))
         {
             return;
         }
 
         options ??= new WasmJavaScriptOptions();
-        if (!Engines.TryGetValue(realm.Engine, out EngineState? engine))
+        ConfiguredLimits.TryAdd(realm.Engine, options.Limits);
+        JsValue[] intrinsics = RealmBinding.Intrinsics(realm);
+        if (options.DeferUntilUsed)
         {
-            engine = new EngineState(realm.Engine, options.Limits);
-            Engines.Add(realm.Engine, engine);
+            DefineAccessor(realm, options, intrinsics);
+        }
+        else
+        {
+            Build(realm, options, intrinsics, exposeOnGlobal: true);
         }
 
-        Realms.Add(realm, new RealmBinding(realm, engine, options));
+        Installed.Add(realm, options);
+    }
+
+    private static RealmBinding Build(
+        JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics, bool exposeOnGlobal)
+    {
+        EngineState engine = Engines.GetValue(
+            realm.Engine, static e => new EngineState(e, ConfiguredLimits.TryGetValue(e, out WasmLimits? l) ? l : WasmLimits.Default));
+        return new RealmBinding(realm, engine, options, intrinsics, exposeOnGlobal);
+    }
+
+    // The stand-in for the namespace: the first read or write makes it an ordinary data property.
+    private static void DefineAccessor(JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics)
+    {
+        const string Name = "WebAssembly";
+        JsValue describe = realm.Get(realm.Get(realm.Global, "Object").AsObject!, "getOwnPropertyDescriptor");
+        RealmBinding? binding = null;
+        JsObject? getter = null;
+
+        // Script may hold the accessor's functions and call them after replacing or deleting the property, which
+        // must then stay as script left it.
+        void Replace(JsValue value)
+        {
+            JsValue property = realm.Call(
+                describe, JsValue.Undefined, JsValue.FromObject(realm.Global), JsValue.FromString(Name));
+            if (property.IsObject && realm.Get(property.AsObject!, "get") is { IsObject: true } current
+                && ReferenceEquals(current.AsObject, getter))
+            {
+                realm.DefineData(realm.Global, Name, value, JsAttributes.Method);
+            }
+        }
+
+        getter = realm.NewFunction(
+            "get WebAssembly",
+            0,
+            (_, _) =>
+            {
+                binding ??= Build(realm, options, intrinsics, exposeOnGlobal: false);
+                JsValue ns = JsValue.FromObject(binding.Namespace);
+                Replace(ns);
+                return ns;
+            },
+            runAgainInReplay: true);
+        JsObject setter = realm.NewFunction(
+            "set WebAssembly",
+            1,
+            (_, args) =>
+            {
+                Replace(args.Length > 0 ? args[0] : JsValue.Undefined);
+                return JsValue.Undefined;
+            },
+            runAgainInReplay: true);
+        realm.DefineAccessor(realm.Global, Name, getter, setter, JsAttributes.Configurable);
     }
 }

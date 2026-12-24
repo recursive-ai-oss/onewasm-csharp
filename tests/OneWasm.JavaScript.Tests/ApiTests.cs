@@ -47,6 +47,47 @@ public class ApiTests
              typeof WebAssembly.instantiate, typeof globalThis.Module].join()
             """));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefusalStopsEveryCompileAndNothingElse(bool deferred)
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(
+                e.MainRealm, new WasmJavaScriptOptions { DeferUntilUsed = deferred, RefuseCompile = () => "refused here" }),
+        });
+        engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
+        engine.Evaluate(
+            """
+            var log = [String(WebAssembly.validate(Trap)), thrown(() => new WebAssembly.Module(Trap))];
+            for (const p of [WebAssembly.compile(Trap), WebAssembly.instantiate(Trap)]) p.catch(e => log.push(e.constructor.name));
+            """,
+            cancellationToken: TestContext.Current.CancellationToken);
+        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        Assert.Equal("true,CompileError,CompileError,CompileError", Run(engine, "log.join()"));
+    }
+
+    [Fact]
+    public void ADeferredNamespaceAppearsAtFirstUseWithTheBuiltInsOfTheInstall()
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { DeferUntilUsed = true }),
+        });
+        Assert.Equal(
+            "function,true,[object WebAssembly],true,false,true,7",
+            Run(engine, """
+                const real = Error, before = Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
+                globalThis.Error = globalThis.Reflect = globalThis.Promise = null;
+                const ns = WebAssembly, after = Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
+                const native = new ns.CompileError('m') instanceof real;
+                WebAssembly = 7;
+                [typeof before.get, after.value === ns, String(ns), native, after.enumerable, after.writable,
+                 (before.get.call(globalThis), WebAssembly)].join()
+                """));
+    }
+
     [Fact]
     public void ErrorsAreNativeLikeConstructors() => Assert.Equal(
         "true,true,CompileError,m,1,LinkError,true,false",

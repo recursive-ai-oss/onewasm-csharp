@@ -8,7 +8,7 @@ internal sealed partial class RealmBinding
     private JsValue Validate(ReadOnlySpan<JsValue> args)
     {
         Require(args, 1, "WebAssembly.validate");
-        byte[] bytes = CopyBytes(args[0], "WebAssembly.validate");
+        byte[] bytes = CopyBytes(args[0], "WebAssembly.validate", compiles: false);
         return JsValue.FromBoolean(WasmModule.Validate(bytes, _engine.Limits));
     }
 

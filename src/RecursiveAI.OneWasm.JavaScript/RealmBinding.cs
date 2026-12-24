@@ -5,25 +5,25 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// <summary>The <c>WebAssembly</c> namespace of one realm (WebAssembly JavaScript Interface).</summary>
 internal sealed partial class RealmBinding
 {
-    // What is simpler or only possible in script: the three error constructors (callable without new), the class
-    // strings, and the intrinsics, captured before page script can replace them.
+    // What is simpler or only possible in script: the three error constructors (callable without new) and the class
+    // strings. It names no global, since page script may have replaced any of them by the time it runs: what it
+    // needs of them is passed in, as Intrinsics captured it.
     private const string Script = """
-        (function (ns, interfaces) {
+        (function (ns, interfaces, construct, define, create, setPrototypeOf, freeze, from, asIntN, iterator,
+                   toStringTag, PromiseConstructor, promiseResolve, then, apply, ErrorConstructor, TypeErrorConstructor) {
           'use strict';
-          const construct = Reflect.construct, define = Object.defineProperty, create = Object.create;
-          const freeze = Object.freeze, from = Array.from, asIntN = BigInt.asIntN, iterator = Symbol.iterator;
-          const resolve = Promise.resolve.bind(Promise), then = Promise.prototype.then, apply = Reflect.apply;
+          const resolve = v => apply(promiseResolve, PromiseConstructor, [v]);
           for (const i of interfaces) {
-            define(i.prototype, Symbol.toStringTag, { value: 'WebAssembly.' + i.name, configurable: true });
+            define(i.prototype, toStringTag, { value: 'WebAssembly.' + i.name, configurable: true });
             define(ns, i.name, { value: i, writable: true, configurable: true });
           }
           const errors = [];
           for (const name of ['CompileError', 'LinkError', 'RuntimeError']) {
             const C = function (message, ...rest) {
-              return construct(Error, [message, rest[0]], new.target || C);
+              return construct(ErrorConstructor, [message, rest[0]], new.target || C);
             };
-            Object.setPrototypeOf(C, Error);
-            const prototype = create(Error.prototype, {
+            setPrototypeOf(C, ErrorConstructor);
+            const prototype = create(ErrorConstructor.prototype, {
               constructor: { value: C, writable: true, configurable: true },
               name: { value: name, writable: true, configurable: true },
               message: { value: '', writable: true, configurable: true },
@@ -42,7 +42,7 @@ internal sealed partial class RealmBinding
             string: v => `${v}`,
             sequence(v) {
               const method = v === null || v === undefined ? undefined : v[iterator];
-              if (typeof method !== 'function') throw new TypeError('the import did not return an iterable of results');
+              if (typeof method !== 'function') throw new TypeErrorConstructor('the import did not return an iterable of results');
               return from({ [iterator]: () => apply(method, v, []) });
             },
             chain: (promise, next) => apply(then, promise, [next]),
@@ -54,6 +54,7 @@ internal sealed partial class RealmBinding
     private readonly JsRealm _realm;
     private readonly EngineState _engine;
     private readonly WasmTaskBridge _bridge;
+    private readonly Func<string?>? _refuseCompile;
 
     private readonly JsObject _compileError;
     private readonly JsObject _linkError;
@@ -71,14 +72,38 @@ internal sealed partial class RealmBinding
     private readonly JsInterface _table;
     private readonly JsInterface _global;
 
-    public RealmBinding(JsRealm realm, EngineState engine, WasmJavaScriptOptions options)
+    // The paths of the intrinsics the script takes after its first two parameters, in their order.
+    private static readonly string[][] IntrinsicPaths =
+    [
+        ["Reflect", "construct"], ["Object", "defineProperty"], ["Object", "create"], ["Object", "setPrototypeOf"],
+        ["Object", "freeze"], ["Array", "from"], ["BigInt", "asIntN"], ["Symbol", "iterator"], ["Symbol", "toStringTag"],
+        ["Promise"], ["Promise", "resolve"], ["Promise", "prototype", "then"], ["Reflect", "apply"], ["Error"], ["TypeError"],
+    ];
+
+    /// <summary>The built-ins the namespace uses, read while the realm's globals are still its own.</summary>
+    public static JsValue[] Intrinsics(JsRealm realm) => System.Array.ConvertAll(IntrinsicPaths, path =>
+    {
+        JsValue value = JsValue.FromObject(realm.Global);
+        foreach (string name in path)
+        {
+            value = realm.Get(value.AsObject!, name);
+        }
+
+        return value;
+    });
+
+    public RealmBinding(
+        JsRealm realm, EngineState engine, WasmJavaScriptOptions options, JsValue[] intrinsics, bool exposeOnGlobal)
     {
         _realm = realm;
         _engine = engine;
         _bridge = options.TaskBridge
             ?? ((r, start, complete) => JsMarshal.FromTask(r, "WebAssembly.compile", start, (_, result) => complete(result)));
 
-        JsNamespace ns = realm.DefineNamespace("WebAssembly");
+        _refuseCompile = options.RefuseCompile;
+
+        JsNamespace ns = realm.DefineNamespace("WebAssembly", exposeOnGlobal);
+        Namespace = ns.ScriptObject;
         ns.Operation("validate", 1, (_, args) => Validate(args));
         ns.Operation("compile", 1, (_, args) => Compile(args), JsExtendedAttributes.ReturnsPromise);
         ns.Operation("instantiate", 1, (_, args) => Instantiate(args), JsExtendedAttributes.ReturnsPromise);
@@ -93,7 +118,7 @@ internal sealed partial class RealmBinding
         JsValue interfaces = JsValue.FromObject(realm.NewArray(
             new[] { _module, _instance, _memory, _table, _global }.Select(i => JsValue.FromObject(i.Constructor))));
         JsObject helpers = realm.Call(
-            setUp, JsValue.Undefined, realm.Get(realm.Global, "WebAssembly"), interfaces).AsObject!;
+            setUp, JsValue.Undefined, [JsValue.FromObject(Namespace), interfaces, .. intrinsics]).AsObject!;
 
         _compileError = realm.Get(helpers, "compileError").AsObject!;
         _linkError = realm.Get(helpers, "linkError").AsObject!;
@@ -105,6 +130,8 @@ internal sealed partial class RealmBinding
         _chain = realm.Get(helpers, "chain");
         _later = realm.Get(helpers, "later");
     }
+
+    public JsObject Namespace { get; }
 
     private JsInterface Interface(string name, int length, HostConstructor construct) =>
         _realm.DefineInterface(new JsInterfaceDefinition(name, new JsBrand(name))
@@ -165,7 +192,7 @@ internal sealed partial class RealmBinding
         Platform<T>(value) ?? throw TypeError($"{member}: the argument is not a WebAssembly.{type} object.");
 
     /// <summary>"Get a copy of the bytes held by the buffer source" (Web IDL); a shared buffer is not allowed.</summary>
-    private byte[] CopyBytes(JsValue value, string member)
+    private byte[] CopyBytes(JsValue value, string member, bool compiles = true)
     {
         if (!value.IsObject || !JsRealm.IsBufferSource(value.AsObject!))
         {
@@ -179,6 +206,12 @@ internal sealed partial class RealmBinding
         if (JsRealm.IsSharedArrayBuffer(buffer))
         {
             throw TypeError($"{member}: the bytes must not be shared.");
+        }
+
+        // Before the bytes are copied or looked at: a host's refusal costs nothing.
+        if (compiles && _refuseCompile?.Invoke() is { } refusal)
+        {
+            throw CompileError($"{member}: {refusal}");
         }
 
         if (JsRealm.IsDetached(source) || (source != buffer && JsRealm.GetViewInfo(source).IsOutOfBounds))
