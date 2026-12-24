@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace RecursiveAI.OneWasm.Runtime;
 
 /// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
-internal sealed class Account(long limit)
+internal sealed class Account(long limit, bool collects = true)
 {
     private long _bytes;
 
@@ -12,6 +12,9 @@ internal sealed class Account(long limit)
     private long _collectedAt;
 
     public long Bytes => Interlocked.Read(ref _bytes);
+
+    /// <summary>Gives back what collected objects held; run after a collection and before refusing.</summary>
+    public Action? Census { get; set; }
 
     /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
     public bool TryAdd(long bytes)
@@ -27,6 +30,12 @@ internal sealed class Account(long limit)
             return true;
         }
 
+        if (!collects)
+        {
+            Interlocked.Add(ref _bytes, -bytes);
+            return false;
+        }
+
         // A full collection is slow and a module can ask again and again, so it is not repeated until there is
         // new allocation that could have become garbage, or some time has passed.
         if (_collectedAt != 0 && _added < Math.Min(limit / 16, 64 << 20)
@@ -40,6 +49,7 @@ internal sealed class Account(long limit)
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+        Census?.Invoke();
         _collectedAt = Stopwatch.GetTimestamp();
         _added = 0;
         if (Bytes <= limit)
@@ -51,6 +61,9 @@ internal sealed class Account(long limit)
         Interlocked.Add(ref _bytes, -bytes);
         return false;
     }
+
+    /// <summary>Lets the next refusal collect at once, after references have been dropped.</summary>
+    public void CollectAgain() => _collectedAt = 0;
 
     public void Remove(long bytes) => Interlocked.Add(ref _bytes, -bytes);
 }
@@ -77,6 +90,9 @@ internal sealed class Charge(Account account)
         _bytes = bytes;
         return true;
     }
+
+    /// <summary>Adds to the charge, or with a negative number gives some back; false past the limit.</summary>
+    public bool TryGrow(long bytes) => TryResize(_bytes + bytes);
 
     public void Grow(long bytes)
     {

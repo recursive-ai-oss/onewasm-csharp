@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Tests.Runtime;
 using RecursiveAI.OneWasm.Text;
 
@@ -115,7 +116,7 @@ public class TierTests
         Assert.Equal(interpreter.RemainingWork, compiled.RemainingWork);
 
         var code = actual.GetFunction("sum").Code!.Tiering;
-        Assert.NotNull(atLoops ? code.Loops![1] ?? code.Loops[0] : code.Body);
+        Assert.NotNull(atLoops ? code.Loops![1]?.Body ?? code.Loops[0]?.Body : code.Entry.Body);
     }
 
     [Fact]
@@ -140,26 +141,20 @@ public class TierTests
     }
 
     [Fact]
-    public void CompiledCodeIsChargedAndLeftOutWhenTheStoreIsFull()
+    public void EveryInstanceThatUsesCompiledCodePaysForIt()
     {
-        WasmStore interpreter = Store(WasmExecutionMode.InterpreterOnly);
-        WasmStore eager = Store(WasmExecutionMode.Eager);
+        WasmStore store = Store(WasmExecutionMode.Eager);
         WasmModule module = WasmModule.Compile(WasmText.ToBinary(Loops));
-        interpreter.Instantiate(module).GetFunction("down").Invoke(1);
-        WasmInstance first = eager.Instantiate(module);
+        WasmInstance first = store.Instantiate(module);
         first.GetFunction("down").Invoke(1);
-        Assert.True(eager.AllocatedBytes > interpreter.AllocatedBytes);
-
-        // Room for what interpreting takes and no more.
-        WasmStore full = Store(WasmExecutionMode.Eager, new WasmLimits { MaxStoreBytes = interpreter.AllocatedBytes });
-        WasmInstance second = full.Instantiate(module);
-        Assert.Equal(1, second.Call("down", 1).AsInt32());
-        Assert.Null(second.GetFunction("down").Compiled);
+        long one = store.CompiledBytes;
+        Assert.True(one > 0);
 
         // The compiled method itself belongs to the module, so a second instance shares it.
-        WasmInstance third = eager.Instantiate(module);
-        third.GetFunction("down").Invoke(1);
-        Assert.Same(first.GetFunction("down").Compiled, third.GetFunction("down").Compiled);
+        WasmInstance second = store.Instantiate(module);
+        second.GetFunction("down").Invoke(1);
+        Assert.Same(first.GetFunction("down").Compiled, second.GetFunction("down").Compiled);
+        Assert.Equal(2 * one, store.CompiledBytes);
     }
 
     [Fact]
@@ -196,5 +191,96 @@ public class TierTests
 
         Assert.NotNull(instance.GetFunction("down").Compiled);
         Assert.Equal(3, instance.Call("down", 3).AsInt32());
+    }
+
+    [Fact]
+    public void AFunctionGetsFewEntriesAtItsLoops()
+    {
+        // One loop in each arm, so that every call runs a loop that no compiled code has taken over.
+        const int Count = 12;
+        string arms = string.Concat(Enumerable.Range(0, Count).Select(i =>
+            $"local.get 0 i32.const {i} i32.eq if loop local.get 1 i32.const 1 i32.add local.tee 1 i32.const 100 i32.lt_u br_if 0 end end "));
+        WasmInstance instance = Wat.Load(
+            $"(module (func (export \"f\") (param i32) (result i32) (local i32) {arms} local.get 1))", store: AtLoops());
+        for (int i = 0; i < Count; i++)
+        {
+            Assert.Equal(100, instance.Call("f", i).AsInt32());
+        }
+
+        var units = instance.GetFunction("f").Code!.Tiering.Loops!;
+        Assert.Equal(WasmStore.MaxLoopEntries, units.Count(u => u?.Body is not null));
+    }
+
+    // Each target of the table would move or return hundreds of values: far more IL than the module is large.
+    [Fact]
+    public void ABranchTableThatWouldGrowHugeStaysInterpreted()
+    {
+        string results = string.Concat(Enumerable.Repeat(" i32", 500));
+        string labels = string.Concat(Enumerable.Repeat(" 0", 30_000));
+        WasmInstance instance = Wat.Load(
+            $"(module (func $values (result{results}) unreachable) "
+            + $"(func (export \"f\") (param i32) (result{results}) call $values local.get 0 br_table{labels}))",
+            store: Store(WasmExecutionMode.Eager));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(WasmTrapKind.Unreachable, instance.Trap("f", 0));
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 64 << 20);
+        Assert.Null(instance.GetFunction("f").Compiled);
+    }
+
+    [Fact]
+    public void CompiledCodeTakesNothingFromWhatTheModuleMayUse()
+    {
+        string body = string.Concat(Enumerable.Repeat("global.get 0 i32.const 1 i32.add global.set 0 ", 100));
+        string functions = string.Concat(Enumerable.Range(0, 500).Select(i => $"(func (export \"f{i}\") {body})"));
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary(
+            $"(module (memory (export \"m\") 1) (global (mut i32) (i32.const 0)) {functions} "
+            + "(func (export \"grow\") (param i32) (result i32) local.get 0 memory.grow))"));
+        var limits = new WasmLimits { MaxStoreBytes = 8 << 20 };
+        WasmStore interpreter = Store(WasmExecutionMode.InterpreterOnly, limits);
+        WasmStore eager = Store(WasmExecutionMode.Eager, limits);
+        WasmInstance expected = interpreter.Instantiate(module);
+        WasmInstance actual = eager.Instantiate(module);
+        for (int i = 0; i < 500; i++)
+        {
+            expected.Call($"f{i}");
+            actual.Call($"f{i}");
+        }
+
+        Assert.True(eager.CompiledBytes > 0);
+        Assert.True(eager.CompiledBytes <= limits.MaxStoreBytes / 8);
+        Assert.Equal(interpreter.AllocatedBytes, eager.AllocatedBytes);
+        Assert.Null(actual.GetFunction("f499").Compiled);
+        Assert.Equal(expected.Call("grow", 60), actual.Call("grow", 60));
+    }
+
+    [Fact]
+    public void NothingIsCompiledThatHasNotBeenPaidFor()
+    {
+        WasmStore store = Store(WasmExecutionMode.Eager, new WasmLimits { MaxStoreBytes = 96 << 10 });
+        WasmInstance instance = Wat.Load("(module (func (export \"f\") (result i32) i32.const 7))", store: store);
+        Assert.Equal(7, instance.Call("f").AsInt32());
+        Assert.False(instance.GetFunction("f").Code!.Tiering.Entry.Requested);
+        Assert.Equal(0, store.CompiledBytes);
+    }
+
+    [Fact]
+    public void AStoreHasOnlySoManyCompilationsWaiting()
+    {
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.Auto, CompileInBackground = true, CallThreshold = 1 };
+        WasmInstance instance = Wat.Load("(module (func (export \"f\") (result i32) i32.const 7))", store: store);
+        store.Requests.Waiting = CompileRequests.MaxWaiting;
+        Assert.Equal(7, instance.Call("f").AsInt32());
+        Assert.False(instance.GetFunction("f").Code!.Tiering.Entry.Requested);
+    }
+
+    [Fact]
+    public void AFunctionThatTakesAReferenceToAFunctionIsCompiled()
+    {
+        WasmInstance instance = Wat.Load(
+            "(module (table 1 funcref) (func $g) (elem declare func $g) "
+            + "(func (export \"f\") i32.const 0 ref.func $g table.set 0))",
+            store: Store(WasmExecutionMode.Eager));
+        instance.Call("f");
+        Assert.NotNull(instance.GetFunction("f").Compiled);
     }
 }

@@ -20,7 +20,6 @@ internal sealed class IlCompiler
     // a frame with thousands of locals would use much of the host stack.
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
-    private const int MaxIlBytes = 256 * 1024;
 
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
@@ -30,6 +29,7 @@ internal sealed class IlCompiler
     private readonly DynamicMethod _method;
     private readonly ILGenerator _il;
     private readonly int _loop;
+    private readonly int _maxIl;
     private readonly bool _hasMemory;
 
     // The type each operand slot holds, as of the instruction being translated.
@@ -49,10 +49,11 @@ internal sealed class IlCompiler
     private Label[] _table = [];
     private Label _tableDefault;
 
-    private IlCompiler(ModuleData module, int frameSlots, int loop)
+    private IlCompiler(ModuleData module, int frameSlots, int loop, int maxIl)
     {
         _module = module;
         _loop = loop;
+        _maxIl = maxIl;
         _hasMemory = module.Memories.Length != 0;
         _types = new WasmValueType[frameSlots + 1];
         _method = new DynamicMethod(
@@ -83,7 +84,7 @@ internal sealed class IlCompiler
             return null;
         }
 
-        var compiler = new IlCompiler(module, code.FrameSlots, loop);
+        var compiler = new IlCompiler(module, code.FrameSlots, loop, CompiledBody.MaxIl(length, code.FrameSlots));
         var sink = new Sink(compiler);
         try
         {
@@ -96,14 +97,22 @@ internal sealed class IlCompiler
 
         ILGenerator il = compiler._il;
         il.Emit(OpCodes.Ret);
-        if (il.ILOffset > MaxIlBytes)
+        if (il.ILOffset > compiler._maxIl)
         {
             return null;
         }
 
         var method = compiler._method.CreateDelegate<CompiledMethod>();
         method(null!, null!, 0);
-        return new CompiledBody(method, 512 + (il.ILOffset * 6), 192 + (code.FrameSlots * 24));
+        return new CompiledBody(method, CompiledBody.Cost(il.ILOffset), 192 + (code.FrameSlots * 24));
+    }
+
+    private void CheckSize()
+    {
+        if (_il.ILOffset > _maxIl)
+        {
+            throw new LeftInterpretedException();
+        }
     }
 
     private static Dictionary<Opcode, (MethodInfo, WasmValueType[], WasmValueType)> MakeCalls()
@@ -426,6 +435,9 @@ internal sealed class IlCompiler
 
     private void Branch(in BranchInfo branch)
     {
+        // A br_table has a branch for each target, and each may move hundreds of values.
+        CheckSize();
+
         if (branch.Depth == 0)
         {
             Return(branch.SourceSlot, branch.Values);
@@ -785,18 +797,16 @@ internal sealed class IlCompiler
 
     private void Instruction(in InstructionInfo instruction)
     {
-        if (_il.ILOffset > MaxIlBytes)
-        {
-            // Branches that carry many values make the IL grow as their product; stop before it gets large.
-            throw new LeftInterpretedException();
-        }
+        CheckSize();
 
         Opcode opcode = instruction.Opcode;
         int top = instruction.Top;
         int index = instruction.Index;
         WasmValueType type = instruction.ValueType;
         WasmValueType i32 = WasmValueType.I32;
-        if (type != default && !Supports(type))
+        // ref.func gives the function's own type, which compiled code holds as a funcref: whatever would need the
+        // exact type does not have a compiled form, and finds that out by itself.
+        if (type != default && opcode != Opcode.RefFunc && !Supports(type))
         {
             throw new LeftInterpretedException();
         }
@@ -813,10 +823,10 @@ internal sealed class IlCompiler
                 break;
 
             case Opcode.Call:
-                Call(_module.Types[_module.FunctionTypes[index]], (int)instruction.Value, instruction);
+                Call(_module.Types[_module.FunctionTypes[index]].Function!, (int)instruction.Value, instruction);
                 break;
             case Opcode.CallIndirect:
-                Call(_module.Types[index], (int)instruction.Value, instruction);
+                Call(_module.Types[index].Function!, (int)instruction.Value, instruction);
                 break;
 
             case Opcode.Select:

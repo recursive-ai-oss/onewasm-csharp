@@ -2,7 +2,8 @@ namespace RecursiveAI.OneWasm.Fuzz;
 
 /// <summary>
 /// Writes a random valid module: a few functions of typed random code over locals, globals, one memory, one
-/// table, blocks, loops and branches of every kind, direct and indirect calls, and one host import.
+/// table, blocks, loops and branches of every kind, direct and indirect calls, and one host import. Some functions
+/// also throw, catch and make tail calls, between others that do not.
 /// </summary>
 internal sealed class ModuleGenerator(Random random)
 {
@@ -11,6 +12,7 @@ internal sealed class ModuleGenerator(Random random)
     private const byte F32 = 0x7D;
     private const byte F64 = 0x7C;
     private const byte FuncRef = 0x70;
+    private const byte ExnRef = 0x69;
 
     private static readonly byte[] Numbers = [I32, I64, F32, F64];
 
@@ -25,6 +27,7 @@ internal sealed class ModuleGenerator(Random random)
         ([F32, I32], [F32]),
         ([I32, F32], [I32, F32]),
         ([], [I32]),
+        ([I32], []),
     ];
 
     // Opcode (0x100 and up stands for the 0xFC prefix), operand types, result type.
@@ -35,6 +38,10 @@ internal sealed class ModuleGenerator(Random random)
     private byte[] _locals = [];
     private int[] _functions = [];
     private int _budget;
+    private byte[] _results = [];
+
+    // Whether the function being written may use exceptions and tail calls.
+    private bool _exotic;
 
     public static long Interesting(Random random) => random.Next(8) switch
     {
@@ -85,6 +92,7 @@ internal sealed class ModuleGenerator(Random random)
         }
 
         var exports = new List<byte[]> { Export("m", 2, 0), Export("g0", 3, 0), Export("g1", 3, 1), Export("g2", 3, 2), Export("g3", 3, 3) };
+        exports.Add(Export("t", 4, 0));
         exports.AddRange(_functions.Select((_, i) => Export($"f{i}", 0, i + 1)));
 
         return
@@ -95,6 +103,8 @@ internal sealed class ModuleGenerator(Random random)
             .. Section(3, Vector(_functions.Select(t => (byte[])[(byte)t]))),
             .. Section(4, [1, FuncRef, 1, 8, 16]),
             .. Section(5, [1, 1, 1, 4]),
+            // Tag 0 carries an i32, tag 1 nothing.
+            .. Section(13, [2, 0, (byte)(Types.Length - 1), 0, 2]),
             .. Section(6, [4, I32, 1, 0x41, 5, 0x0B, I64, 1, 0x42, 9, 0x0B, F32, 1, 0x43, 0, 0, 0x80, 0x3F, 0x0B, F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F, 0x0B]),
             .. Section(7, Vector(exports)),
             .. Section(9, [1, 0, 0x41, 0, 0x0B, .. Vector(Enumerable.Range(0, 6).Select(_ => Leb((ulong)random.Next(_functions.Length + 1))))]),
@@ -201,6 +211,8 @@ internal sealed class ModuleGenerator(Random random)
         _labels.Clear();
         _labels.Add((results, false));
         _budget = 60 + random.Next(200);
+        _results = results;
+        _exotic = random.Next(3) == 0;
         Statements(0);
         foreach (byte result in results)
         {
@@ -234,6 +246,11 @@ internal sealed class ModuleGenerator(Random random)
     private bool Statement(int depth)
     {
         _budget--;
+        if (_exotic && random.Next(5) == 0)
+        {
+            return Exotic(depth);
+        }
+
         byte type = Numbers[random.Next(4)];
         switch (random.Next(depth < 4 ? 20 : 9))
         {
@@ -415,6 +432,91 @@ internal sealed class ModuleGenerator(Random random)
         }
     }
 
+    // A throw, a catch or a tail call; false when what follows cannot be reached.
+    private bool Exotic(int depth)
+    {
+        switch (random.Next(depth < 4 ? 4 : 2))
+        {
+            case 0:
+                // Throws one time in a few.
+                Value(I32, depth + 1);
+                Emit(0x41, 3, 0x71, 0x45, 0x04, 0x40);
+                _labels.Add(([], false));
+                if (random.Next(2) == 0)
+                {
+                    Value(I32, depth + 1);
+                    Emit(0x08, 0);
+                }
+                else
+                {
+                    Emit(0x08, 1);
+                }
+
+                Emit(0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            case 1:
+            {
+                int[] alike = [.. Enumerable.Range(0, _functions.Length).Where(i => Types[_functions[i]].Results.SequenceEqual(_results))];
+                if (alike.Length == 0 || _budget <= 0 || depth > 6)
+                {
+                    return true;
+                }
+
+                _budget -= 3;
+                int callee = alike[random.Next(alike.Length)];
+                Value(I32, depth + 1);
+                Emit(0x04, 0x40);
+                _labels.Add(([], false));
+                foreach (byte parameter in Types[_functions[callee]].Parameters)
+                {
+                    Value(parameter, depth + 1);
+                }
+
+                if (random.Next(3) == 0)
+                {
+                    Emit(0x41, (byte)random.Next(7), 0x13, (byte)_functions[callee], 0);
+                }
+                else
+                {
+                    Emit(0x12, (byte)(callee + 1));
+                }
+
+                Emit(0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            }
+
+            case 2:
+                // try_table with a clause for each tag and one for the rest.
+                Emit(0x02, 0x40, 0x02, 0x40, 0x02, I32);
+                _labels.Add(([], false));
+                _labels.Add(([], false));
+                _labels.Add(([I32], false));
+                Emit(0x1F, 0x40, 3, 0, 0, 0, 0, 1, 1, 2, 1);
+                Nested([], false, depth);
+                Emit(0x0C, 2, 0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                Emit(0x24, (byte)Array.IndexOf(Numbers, I32), 0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                Emit(0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            default:
+                // Catch whatever comes as a reference, and throw it on or drop it.
+                Emit(0x02, 0x40, 0x02, ExnRef);
+                _labels.Add(([], false));
+                _labels.Add(([ExnRef], false));
+                Emit(0x1F, 0x40, 1, 3, 0);
+                Nested([], false, depth);
+                Emit(0x0C, 1, 0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                Emit(random.Next(2) == 0 ? (byte)0x0A : (byte)0x1A, 0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+        }
+    }
+
     private void Nested(byte[] carried, bool loop, int depth)
     {
         _labels.Add((carried, loop));
@@ -519,6 +621,12 @@ internal sealed class ModuleGenerator(Random random)
 
     private void Leaf(byte type)
     {
+        if (type == ExnRef)
+        {
+            Emit(0xD0, ExnRef);
+            return;
+        }
+
         if (random.Next(3) != 0 && Local(type) is >= 0 and int local)
         {
             Emit(0x20, (byte)local);
@@ -536,7 +644,7 @@ internal sealed class ModuleGenerator(Random random)
     // Writes instructions that leave one value of the type.
     private void Value(byte type, int depth)
     {
-        if (--_budget <= 0 || depth > 7)
+        if (--_budget <= 0 || depth > 7 || type == ExnRef)
         {
             Leaf(type);
             return;

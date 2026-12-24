@@ -11,21 +11,50 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 /// <param name="Method">The code.</param>
 /// <param name="Bytes">What a store is charged for using it: an estimate of the machine code and metadata.</param>
 /// <param name="StackBytes">An estimate of the host stack one activation takes, with the call that made it.</param>
-internal sealed record CompiledBody(CompiledMethod Method, int Bytes, int StackBytes);
+internal sealed record CompiledBody(CompiledMethod Method, int Bytes, int StackBytes)
+{
+    private const int MaxIlBytes = 256 * 1024;
+
+    /// <summary>
+    /// The most IL a function may become: in proportion to its own size, so that what compiling takes is known
+    /// before it starts. Real code stays well inside; calls and branches that carry hundreds of values do not.
+    /// </summary>
+    public static int MaxIl(int bodyLength, int frameSlots) =>
+        (int)Math.Min(MaxIlBytes, 4096 + (32L * bodyLength) + (16L * frameSlots));
+
+    /// <summary>An estimate of the machine code and metadata of this much IL.</summary>
+    public static int Cost(int ilBytes) => 512 + (ilBytes * 6);
+}
+
+/// <summary>
+/// One way into a function's compiled code, its start or one loop header, shared by every store that runs its
+/// module.
+/// </summary>
+internal sealed class CompiledUnit
+{
+    public volatile CompiledBody? Body;
+    public volatile bool Requested;
+
+    /// <summary>The compiler left the function interpreted.</summary>
+    public volatile bool Failed;
+
+    /// <summary>For a loop, the times it has been seen running.</summary>
+    public int Looks;
+}
 
 /// <summary>
 /// The compiled state of one translated function, shared by every store that runs its module. The counters are
-/// updated without locks: a lost update only moves the moment of compiling.
+/// updated without locks where a lost update only moves the moment of compiling.
 /// </summary>
 internal sealed class Tiering
 {
     public int Calls;
-    public int LoopTurnsSeen;
-    public bool Requested;
-    public volatile CompiledBody? Body;
 
-    /// <summary>One entry per loop of the function, made when the first loop gets hot.</summary>
-    public CompiledBody?[]? Loops;
+    /// <summary>How many loops have had code asked for.</summary>
+    public int LoopEntries;
 
-    public bool[]? LoopsRequested;
+    public CompiledUnit Entry { get; } = new();
+
+    /// <summary>One place per loop of the function, made when the first loop gets hot.</summary>
+    public CompiledUnit?[]? Loops;
 }

@@ -46,8 +46,8 @@ public sealed class WasmFunction : WasmExtern
 
     internal WasmHostCallback? Host { get; init; }
 
-    /// <summary>The store's id of its type, which <c>call_indirect</c> compares.</summary>
-    internal int TypeId { get; init; }
+    /// <summary>Its defined type, which calls through tables and casts compare.</summary>
+    internal Types.TypeDefinition DefinedType { get; init; } = null!;
 
     /// <summary>A host function's part of the store's bytes; an instance's functions are in its own.</summary>
     internal Runtime.Charge? Charge { get; init; }

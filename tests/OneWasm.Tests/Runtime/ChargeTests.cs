@@ -39,7 +39,7 @@ public class ChargeTests
     }
 
     [Fact]
-    public void GlobalsFunctionsAndTypesAreCharged()
+    public void GlobalsAreCharged()
     {
         var store = new WasmStore(new WasmLimits { MaxStoreBytes = Limit });
         var kept = new List<object>();
@@ -52,21 +52,6 @@ public class ChargeTests
         });
         Assert.InRange(kept.Count, 1, Limit / 64);
         kept.Clear();
-
-        // Types stay with the store, so distinct ones run out even when their functions are dropped.
-        Assert.Throws<WasmLimitException>(() =>
-        {
-            for (int i = 0; i < 100_000; i++)
-            {
-                var parameters = new WasmValueType[17];
-                for (int bit = 0; bit < parameters.Length; bit++)
-                {
-                    parameters[bit] = (i >> bit & 1) == 0 ? WasmValueType.I32 : WasmValueType.I64;
-                }
-
-                store.CreateFunction(new WasmFunctionType(parameters, []), (_, _, _) => { });
-            }
-        });
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

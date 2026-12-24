@@ -274,6 +274,16 @@ public sealed partial class WasmStore
                     calleeBase = fp + i.A;
                     goto Call;
 
+                case Op.CallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    goto Call;
+
+                case Op.ReturnCallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    goto TailCall;
+
                 case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
                 case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
                 case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
@@ -432,6 +442,13 @@ public sealed partial class WasmStore
                     if (i.Op <= Op.LastProducer)
                     {
                         f[i.A] = Compute(i.Op, f[i.B], f[i.C]);
+                        continue;
+                    }
+
+                    // Making objects never replaces the stack or the memory, so nothing is loaded again.
+                    if (i.Op >= Op.StructGet)
+                    {
+                        Object(instance, in i, f, fp);
                         continue;
                     }
 

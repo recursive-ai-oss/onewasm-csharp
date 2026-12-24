@@ -3,6 +3,17 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace RecursiveAI.OneWasm.Runtime.Compiled;
 
+/// <summary>What one store has waiting in the queue.</summary>
+internal sealed class CompileRequests
+{
+    public const int MaxWaiting = 64;
+
+    public int Waiting;
+
+    /// <summary>Set when the store is terminated: what it asked for is dropped.</summary>
+    public volatile bool Stopped;
+}
+
 /// <summary>Background compiling: a queue drained by at most two thread-pool workers, however many stores ask.</summary>
 internal static class CompileQueue
 {

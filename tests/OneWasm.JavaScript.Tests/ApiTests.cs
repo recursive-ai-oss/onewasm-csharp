@@ -1,4 +1,5 @@
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
@@ -108,6 +109,27 @@ public class ApiTests
              thrown(() => Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, 'buffer').get.call({})),
              thrown(() => new WebAssembly.Memory({})), thrown(() => new WebAssembly.Memory({ initial: 2, maximum: 1 }))].join()
             """));
+
+    // Pages pick their build by these answers, so what script cannot use must not validate.
+    [Theory]
+    [InlineData("(module (type (struct)))")]
+    [InlineData("(module (type (array i8)))")]
+    [InlineData("(module (rec (type (func))))")]
+    [InlineData("(module (func (param anyref)))")]
+    [InlineData("(module (type $f (func)) (func (param (ref null $f))))")]
+    [InlineData("(module (func (drop (ref.i31 (i32.const 0)))))")]
+    [InlineData("(module (func (drop (ref.eq (ref.null func) (ref.null func)))))")]
+    [InlineData("(module (func (drop (ref.as_non_null (ref.null func)))))")]
+    public void CollectedObjectsAreNotOfferedToScript(string text)
+    {
+        byte[] module = WasmText.ToBinary(text);
+        string bytes = string.Join(',', module);
+        ScriptEngine engine = Engine();
+        Assert.Equal("false", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
+        Assert.Equal(
+            "CompileError",
+            Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
+    }
 
     [Fact]
     public void ScriptExceptionFromAnImportKeepsItsIdentity() => Assert.Equal(

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.SpecTests;
@@ -98,14 +99,19 @@ internal sealed partial class ScriptRunner
                     return WasmValue.FromVector128(Vector128.Create((ReadOnlySpan<byte>)bytes));
                 }
 
-            case "ref.null" when node.Items.Count > 1 && node[1].Atom == "func":
-                return WasmValue.FromFunction(null);
-            case "ref.null" when node.Items.Count > 1 && node[1].Atom == "extern":
-                return WasmValue.FromExternal(null);
-            case "ref.null" when node.Items.Count > 1 && node[1].Atom == "exn":
-                return WasmValue.FromException(null);
+            case "ref.null" when node.Items.Count > 1:
+                return node[1].Atom switch
+                {
+                    "func" or "nofunc" => WasmValue.FromFunction(null),
+                    "extern" or "noextern" => WasmValue.FromExternal(null),
+                    "any" or "eq" or "i31" or "struct" or "array" or "none" => WasmValue.FromReference(WasmValueType.AnyRef, null),
+                    "exn" or "noexn" => WasmValue.FromException(null),
+                    _ => throw new UnsupportedException($"a null {node[1].Atom} argument"),
+                };
             case "ref.extern":
                 return WasmValue.FromExternal(Reference(node[1].Atom!));
+            case "ref.host":
+                return WasmValue.FromReference(WasmValueType.AnyRef, Reference(node[1].Atom!));
             default:
                 throw new UnsupportedException($"argument {node.Head}");
         }
@@ -179,20 +185,38 @@ internal sealed partial class ScriptRunner
                     return true;
                 }
 
-            case "ref.null":
-                string? heap = expected.Items.Count > 1 ? expected[1].Atom : null;
-                return actual.Type.IsReference && actual == WasmValue.Default(actual.Type)
-                    && (heap != "func" || actual.Type == WasmValueType.FuncRef)
-                    && (heap != "extern" || actual.Type == WasmValueType.ExternRef)
-                    && (heap != "exn" || actual.Type == WasmValueType.ExnRef);
-            case "ref.func":
-                return actual.Type == WasmValueType.FuncRef && actual.AsFunction() is not null;
-            case "ref.extern":
-                return actual.Type == WasmValueType.ExternRef && (expected.Items.Count > 1
-                    ? ReferenceEquals(actual.AsExternal(), Reference(expected[1].Atom!))
-                    : actual.AsExternal() is not null);
             default:
-                // Collected references have no type in the API yet.
+                return MatchesReference(expected, actual);
+        }
+    }
+
+    private bool MatchesReference(Node expected, WasmValue actual)
+    {
+        if (!actual.Type.IsReference)
+        {
+            return false;
+        }
+
+        object? reference = actual.AsReference();
+        switch (expected.Head)
+        {
+            case "ref.null":
+                return reference is null;
+            case "ref.func":
+                return reference is WasmFunction;
+            case "ref.extern" or "ref.host":
+                return expected.Items.Count > 1 ? ReferenceEquals(reference, Reference(expected[1].Atom!)) : reference is not null;
+            case "ref.i31":
+                return reference is I31;
+            case "ref.struct":
+                return reference is WasmStruct;
+            case "ref.array":
+                return reference is WasmArray;
+            case "ref.eq":
+                return reference is I31 or WasmObject;
+            case "ref.any":
+                return reference is not null;
+            default:
                 throw new UnsupportedException($"result {expected.Head}");
         }
     }

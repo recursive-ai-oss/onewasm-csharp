@@ -1,6 +1,7 @@
 using System.Runtime.Intrinsics;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm;
 
@@ -26,6 +27,7 @@ public sealed partial class WasmStore
         _account = new Account(Limits.MaxStoreBytes);
         _stackCharge = new Charge(_account);
         _typeCharge = new Charge(_account);
+        _heap = new ObjectHeap(_account, Limits.MaxStoreBytes);
         _reserve = Math.Max(0, Limits.MaxWork);
         _maxCallDepth = Limits.MaxCallDepth;
     }
@@ -54,7 +56,7 @@ public sealed partial class WasmStore
     }
 
     /// <summary>
-    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>. The charge for something no
+    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>, compiled code not among them. The charge for something no
     /// longer reachable is given back some time after it is garbage collected.
     /// </summary>
     public long AllocatedBytes => _account.Bytes;
@@ -90,6 +92,7 @@ public sealed partial class WasmStore
     {
         _terminated = true;
         _attention = true;
+        _requests.Stopped = true;
     }
 
     /// <summary>Makes a tag, to give to modules that import one or to throw from host functions.</summary>
@@ -242,7 +245,8 @@ public sealed partial class WasmStore
         ArgumentNullException.ThrowIfNull(callback);
         var charge = new Charge(_account);
         charge.Grow(160);
-        return new WasmFunction(this, type, 0) { Host = callback, TypeId = TypeId(type), Charge = charge };
+        TypeDefinition defined = type.Definition ?? TypeDefinition.Of(type);
+        return new WasmFunction(this, type, 0) { Host = callback, DefinedType = defined, Charge = charge };
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>

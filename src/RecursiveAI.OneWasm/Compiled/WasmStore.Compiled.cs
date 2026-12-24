@@ -26,6 +26,21 @@ public sealed partial class WasmStore
 
     private int _hostStack;
 
+    // The most entries at loop headers that one function gets.
+    internal const int MaxLoopEntries = 4;
+
+    // Compiled code may take this fraction of the store's memory limit, on top of it.
+    private const int CodeShare = 8;
+
+    private readonly CompileRequests _requests = new();
+
+    private Account? _codeAccount;
+
+    internal CompileRequests Requests => _requests;
+
+    /// <summary>What compiled code is charged to.</summary>
+    internal long CompiledBytes => _codeAccount?.Bytes ?? 0;
+
     /// <summary>How code is run; default <see cref="WasmExecutionMode.Auto"/>. It applies to calls made after it is set.</summary>
     public WasmExecutionMode ExecutionMode { get; set; } = DefaultExecutionMode;
 
@@ -136,50 +151,76 @@ public sealed partial class WasmStore
         return true;
     }
 
+    // The function's compiled code, once it is hot enough and there is code to use.
     private CompiledBody? TierUp(WasmFunction function, WasmInstance instance, FunctionCode code)
     {
         Tiering tiering = code.Tiering;
-        CompiledBody? body = tiering.Body;
-        if (body is null)
+        CompiledUnit unit = tiering.Entry;
+        if (function.NotCompilable
+            || (!unit.Requested && ExecutionMode != WasmExecutionMode.Eager && ++tiering.Calls < CallThreshold))
         {
-            if (tiering.Requested || (ExecutionMode != WasmExecutionMode.Eager && ++tiering.Calls < CallThreshold))
+            return null;
+        }
+
+        CompiledBody? body = Obtain(instance, code, unit, -1);
+        function.Compiled = body;
+        function.NotCompilable = unit.Failed;
+        return body;
+    }
+
+    // The code of one way into a function, if it is there and the instance has paid for it; else asks for it.
+    // The instance pays before the code is made, the most it can come to, and gets the difference back once it
+    // is there. Compiled code has its own share of the store's limit, so that it never takes memory the module
+    // could use when interpreted; when the share is used up, the function stays interpreted.
+    private CompiledBody? Obtain(WasmInstance instance, FunctionCode code, CompiledUnit unit, int loop)
+    {
+        Dictionary<CompiledUnit, long> paid = instance.CompiledCharges;
+        Charge charge = instance.CompiledCharge ??= new Charge(_codeAccount ??= new Account(Limits.MaxStoreBytes / CodeShare, collects: false));
+        if (unit.Failed)
+        {
+            if (paid.Remove(unit, out long refund))
+            {
+                charge.TryGrow(-refund);
+            }
+
+            return null;
+        }
+
+        ModuleData module = instance.Module.Data;
+        CompiledBody? body = unit.Body;
+        if (!paid.TryGetValue(unit, out long charged))
+        {
+            charged = body?.Bytes
+                ?? CompiledBody.Cost(CompiledBody.MaxIl(module.Bodies[code.FunctionIndex - module.ImportedFunctionCount].Length, code.FrameSlots));
+            if (!charge.TryGrow(charged))
             {
                 return null;
             }
 
-            Request(instance.Module.Data, function.Index, code, -1);
-            body = tiering.Body;
+            paid.Add(unit, charged);
         }
 
-        if (body is null || function.NotCompilable || !Adopt(instance, body))
+        if (body is null)
         {
-            function.NotCompilable |= body is not null;
-            return null;
+            if (!unit.Requested)
+            {
+                Request(module, code, unit, loop);
+                body = unit.Body;
+            }
+
+            if (body is null)
+            {
+                return null;
+            }
         }
 
-        function.Compiled = body;
+        if (body.Bytes < charged)
+        {
+            charge.TryGrow(body.Bytes - charged);
+            paid[unit] = body.Bytes;
+        }
+
         return body;
-    }
-
-    // Charges an instance, once, for code it is about to use. A store at its limit keeps interpreting.
-    private static bool Adopt(WasmInstance instance, CompiledBody body)
-    {
-        if (instance.CompiledBodies.Contains(body))
-        {
-            return true;
-        }
-
-        try
-        {
-            instance.CodeCharge.Grow(body.Bytes);
-        }
-        catch (WasmLimitException)
-        {
-            return false;
-        }
-
-        instance.CompiledBodies.Add(body);
-        return true;
     }
 
     // A loop turn of the interpreter that needs more than counting. True when compiled code has taken the frame
@@ -227,90 +268,98 @@ public sealed partial class WasmStore
 
     private bool TryEnterLoop(WasmInstance instance, FunctionCode code, int start, int fp)
     {
-        Tiering tiering = code.Tiering;
         int loop = Array.IndexOf(code.LoopStarts, start);
-
-        // One look may be chance; compiling waits for a second.
-        if (loop < 0 || (++tiering.LoopTurnsSeen < 2 && !CompileLoopsAtOnce))
+        if (loop < 0)
         {
             return false;
         }
 
-        CompiledBody?[] loops = tiering.Loops ?? Interlocked.CompareExchange(
-            ref tiering.Loops, new CompiledBody?[code.LoopStarts.Length], null) ?? tiering.Loops;
-        bool[] requested = tiering.LoopsRequested ?? Interlocked.CompareExchange(
-            ref tiering.LoopsRequested, new bool[code.LoopStarts.Length], null) ?? tiering.LoopsRequested;
-        CompiledBody? body = Volatile.Read(ref loops[loop]);
-        if (body is null)
+        Tiering tiering = code.Tiering;
+        CompiledUnit?[] loops = tiering.Loops ?? Interlocked.CompareExchange(
+            ref tiering.Loops, new CompiledUnit?[code.LoopStarts.Length], null) ?? tiering.Loops;
+        CompiledUnit unit = Volatile.Read(ref loops[loop])
+            ?? Interlocked.CompareExchange(ref loops[loop], new CompiledUnit(), null) ?? loops[loop]!;
+        if (!unit.Requested)
         {
-            if (!requested[loop])
-            {
-                Request(instance.Module.Data, code.FunctionIndex, code, loop);
-                body = Volatile.Read(ref loops[loop]);
-            }
-
-            if (body is null)
+            // Each loop entry is the whole function compiled once more, so there are few, and each one after the
+            // first needs a loop that has been seen much hotter: 2 looks, then 8, 32 and 128. One may be chance.
+            int entries = tiering.LoopEntries;
+            if (entries >= MaxLoopEntries || (!CompileLoopsAtOnce && ++unit.Looks < 2 << (2 * entries)))
             {
                 return false;
             }
         }
 
-        return Adopt(instance, body) && TryInvoke(body, instance, fp);
+        CompiledBody? body = Obtain(instance, code, unit, loop);
+        return body is not null && TryInvoke(body, instance, fp);
     }
 
-    // Compiles the function, from its start (loop -1) or from a loop header.
-    private void Request(ModuleData module, int functionIndex, FunctionCode code, int loop)
+    // Compiles the function, from its start (loop -1) or from a loop header. A store has only so many requests
+    // waiting; one that is turned away is made again when the function or the loop is next looked at.
+    private void Request(ModuleData module, FunctionCode code, CompiledUnit unit, int loop)
     {
-        if (loop < 0)
-        {
-            code.Tiering.Requested = true;
-        }
-        else
-        {
-            code.Tiering.LoopsRequested![loop] = true;
-        }
-
         // Checked again here for the analysis of trimmed and native builds.
         if (!RuntimeFeature.IsDynamicCodeSupported)
         {
             return;
         }
 
-        if (CompileInBackground && ExecutionMode != WasmExecutionMode.Eager)
+        bool background = CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
+        CompileRequests requests = _requests;
+        if (background && Volatile.Read(ref requests.Waiting) >= CompileRequests.MaxWaiting)
         {
-            CompileQueue.Add(() =>
+            return;
+        }
+
+        unit.Requested = true;
+        if (loop >= 0)
+        {
+            Interlocked.Increment(ref code.Tiering.LoopEntries);
+        }
+
+        if (!background)
+        {
+            Compile(module, code, unit, loop);
+            return;
+        }
+
+        // The queued work holds no store, so that one that is dropped can be collected.
+        Interlocked.Increment(ref requests.Waiting);
+        CompileQueue.Add(() =>
+        {
+            if (requests.Stopped)
             {
-                if (RuntimeFeature.IsDynamicCodeSupported)
+                // Another store of the module may still want it.
+                if (loop >= 0)
                 {
-                    Compile(module, functionIndex, code, loop);
+                    Interlocked.Decrement(ref code.Tiering.LoopEntries);
                 }
-            });
-        }
-        else
-        {
-            Compile(module, functionIndex, code, loop);
-        }
+
+                unit.Requested = false;
+            }
+            else if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                Compile(module, code, unit, loop);
+            }
+
+            Interlocked.Decrement(ref requests.Waiting);
+        });
     }
 
     [RequiresDynamicCode("Emits IL.")]
-    private static void Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
+    private static void Compile(ModuleData module, FunctionCode code, CompiledUnit unit, int loop)
     {
         try
         {
-            CompiledBody? body = IlCompiler.Compile(module, functionIndex, code, loop);
-            if (loop < 0)
-            {
-                code.Tiering.Body = body;
-            }
-            else
-            {
-                Volatile.Write(ref code.Tiering.Loops![loop], body);
-            }
+            CompiledBody? body = IlCompiler.Compile(module, code.FunctionIndex, code, loop);
+            unit.Body = body;
+            unit.Failed = body is null;
         }
         // Whatever goes wrong, the function still runs: interpreted. On a background thread an exception would
         // also end the process.
         catch (Exception) when (!ThrowOnCompileFailure)
         {
+            unit.Failed = true;
         }
     }
 

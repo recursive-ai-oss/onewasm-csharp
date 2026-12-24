@@ -29,11 +29,11 @@ internal static class TierFuzzer
             byte[] bytes = new ModuleGenerator(new Random(seed)).Module();
             try
             {
-                var module = WasmModule.Compile(bytes);
-                string interpreted = Outcome(module, seed, Tier.Interpreter, ends);
+                // A module for each tier: stores of one module share its compiled code.
+                string interpreted = Outcome(WasmModule.Compile(bytes), seed, Tier.Interpreter, ends);
                 foreach (Tier tier in (ReadOnlySpan<Tier>)[Tier.Eager, Tier.Loops])
                 {
-                    string other = Outcome(module, seed, tier, null);
+                    string other = Outcome(WasmModule.Compile(bytes), seed, tier, null);
                     if (other != interpreted)
                     {
                         return Fail(seed, bytes, $"{tier} differs\n--- interpreter\n{interpreted}--- {tier}\n{other}");
@@ -82,6 +82,11 @@ internal static class TierFuzzer
             (caller, arguments, results) =>
             {
                 int value = arguments[0].AsInt32();
+                if ((value & 7) == 6 && instance is not null)
+                {
+                    throw new WasmThrownException(instance.GetTag("t"), value);
+                }
+
                 if ((value & 3) == 0 && caller.Instance is { } from)
                 {
                     from.GetMemory("m").Grow(1);
@@ -171,6 +176,11 @@ internal static class TierFuzzer
         catch (WasmLimitException limit)
         {
             text = end = limit.Kind.ToString();
+        }
+        catch (WasmThrownException thrown)
+        {
+            end = "threw";
+            text = $"threw {thrown.Tag.TagType.Parameters.Length} {string.Join(' ', thrown.Values.ToArray())}";
         }
 
         if (ends is not null)

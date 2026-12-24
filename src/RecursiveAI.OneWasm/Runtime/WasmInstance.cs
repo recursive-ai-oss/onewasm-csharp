@@ -22,7 +22,7 @@ public sealed class WasmInstance
         Tables = new WasmTable[data.Tables.Length];
         Globals = new WasmGlobal[data.Globals.Length];
         Tags = new WasmTag[data.Tags.Length];
-        TypeIds = new int[data.Types.Length];
+        Types = new RuntimeType?[data.Types.Length];
         ElementSegments = new object?[data.Elements.Length][];
         DroppedData = new bool[data.Data.Length];
     }
@@ -41,7 +41,8 @@ public sealed class WasmInstance
 
     internal byte[] MemoryBytes => Memory?.Bytes ?? [];
 
-    internal int[] TypeIds { get; }
+    /// <summary>For each structure and array type of the module, what its objects carry.</summary>
+    internal RuntimeType?[] Types { get; }
 
     /// <summary>Each element segment's references; empty once dropped.</summary>
     internal object?[][] ElementSegments { get; }
@@ -51,8 +52,11 @@ public sealed class WasmInstance
     /// <summary>What the instance, its functions and globals and their translations are charged to.</summary>
     internal Charge CodeCharge { get; }
 
-    /// <summary>The compiled code it has been charged for.</summary>
-    internal HashSet<Runtime.Compiled.CompiledBody> CompiledBodies { get; } = [];
+    /// <summary>What it has paid for each way into compiled code that it uses or has asked for.</summary>
+    internal Dictionary<Runtime.Compiled.CompiledUnit, long> CompiledCharges { get; } = [];
+
+    /// <summary>The sum of those, made with the first.</summary>
+    internal Charge? CompiledCharge { get; set; }
 
     internal void SetExports(WasmExport[] exports)
     {
