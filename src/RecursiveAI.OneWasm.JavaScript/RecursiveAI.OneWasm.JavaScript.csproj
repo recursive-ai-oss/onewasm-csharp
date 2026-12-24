@@ -3,7 +3,8 @@
     <AssemblyName>$(PackagePrefix).OneWasm.JavaScript</AssemblyName>
     <RootNamespace>$(PackagePrefix).OneWasm.JavaScript</RootNamespace>
     <PackageId>$(PackagePrefix).OneWasm.JavaScript</PackageId>
-    <Description>The WebAssembly JavaScript API for OneEcma, on the OneWasm engine.</Description>
+    <Description>The WebAssembly JavaScript API (the WebAssembly object) for OneEcma, the JavaScript engine for .NET, on the OneWasm engine.</Description>
+    <PackageTags>webassembly;wasm;javascript;webassembly-js-api;oneecma;nativeaot</PackageTags>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -15,7 +16,8 @@
     <InternalsVisibleTo Include="OneWasm.JavaScript.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="PACKAGE.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
   </ItemGroup>

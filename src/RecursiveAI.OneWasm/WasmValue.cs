@@ -61,7 +61,7 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     /// <summary>Makes an <c>externref</c>; null is the null reference.</summary>
     public static WasmValue FromExternal(object? value) => new(WasmValueType.ExternRef, 0, 0, value);
 
-    /// <summary>An <c>exnref</c>; null is the null reference.</summary>
+    /// <summary>Makes an <c>exnref</c>; null is the null reference.</summary>
     public static WasmValue FromException(WasmThrownException? exception) => new(WasmValueType.ExnRef, 0, 0, exception);
 
     /// <summary>The zero or null value of a type.</summary>
