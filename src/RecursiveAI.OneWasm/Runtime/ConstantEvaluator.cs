@@ -35,6 +35,10 @@ internal struct ConstantEvaluator : IBodySink
             case Opcode.F64Const:
                 Set(top, instruction.Value);
                 break;
+            case Opcode.V128Const:
+                Set(top, instruction.Value);
+                Set(top + 1, instruction.High);
+                break;
             case Opcode.GlobalGet:
                 WasmGlobal global = _instance.Globals[instruction.Index];
                 Set(top, global.Low);
@@ -111,6 +115,26 @@ internal struct ConstantEvaluator : IBodySink
     }
 
     public readonly void EndBody(int frameSlots)
+    {
+    }
+
+    public readonly void Try(in BlockInfo block)
+    {
+    }
+
+    public readonly void CatchClause(in CatchInfo clause)
+    {
+    }
+
+    public readonly void TryTable(in BlockInfo block)
+    {
+    }
+
+    public readonly void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+    {
+    }
+
+    public readonly void Delegate(in BlockInfo block, int targetDepth)
     {
     }
 

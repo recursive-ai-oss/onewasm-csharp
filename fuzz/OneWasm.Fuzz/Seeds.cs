@@ -1,3 +1,5 @@
+using RecursiveAI.OneWasm.Text;
+
 namespace RecursiveAI.OneWasm.Fuzz;
 
 /// <summary>Valid modules to mutate, which between them use every section and most instructions.</summary>
@@ -10,7 +12,33 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions()];
+
+    // Vector instructions of every shape.
+    private static byte[] Vectors() => WasmText.ToBinary(
+        """
+        (module
+          (memory 1)
+          (global $g (mut v128) (v128.const i32x4 1 2 3 4))
+          (func $f (param i32 v128) (result v128) (local v128)
+            (local.set 2 (v128.load offset=3 (local.get 0)))
+            (v128.store (local.get 0) (i8x16.add (local.get 1) (local.get 2)))
+            (local.set 2 (v128.load8_lane 3 (local.get 0) (local.get 2)))
+            (v128.store32_lane offset=8 2 (i32.const 0) (local.get 2))
+            (local.set 2 (v128.load32_splat (i32.const 0)))
+            (local.set 2 (v128.load8x8_s (i32.const 8)))
+            (local.set 2 (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 31 (local.get 1) (local.get 2)))
+            (local.set 2 (i32x4.replace_lane 1 (local.get 2) (i32x4.extract_lane 2 (local.get 1))))
+            (local.set 2 (f64x2.replace_lane 0 (local.get 2) (f64.const 1.5)))
+            (local.set 2 (i64x2.shl (i64x2.splat (i64.const 5)) (i32.const 3)))
+            (local.set 2 (v128.bitselect (local.get 1) (local.get 2) (global.get $g)))
+            (local.set 2 (f32x4.relaxed_madd (local.get 1) (local.get 2) (f32x4.splat (f32.const 2))))
+            (local.set 2 (i32x4.trunc_sat_f64x2_u_zero (f64x2.sqrt (local.get 2))))
+            (global.set $g (i16x8.narrow_i32x4_u (local.get 2) (i16x8.q15mulr_sat_s (local.get 1) (local.get 2))))
+            (select (global.get $g) (local.get 2) (v128.any_true (local.get 1))))
+          (func (export "run") (param i32) (result v128)
+            (call $f (local.get 0) (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))))
+        """);
 
     private static byte[] Everything()
     {
@@ -60,6 +88,32 @@ internal static class Seeds
             Section(12, 3),
             Section(10, [1, .. Leb(body.Length), .. body]),
             Section(11, 3, 0, 0x41, 0, 0x0B, 1, 7, 1, 2, 7, 8, 2, 0, 0x41, 1, 0x0B, 0));
+    }
+
+    // Both forms of exception handling and both tail calls.
+    private static byte[] Exceptions()
+    {
+        byte[] code =
+        [
+            0,
+            0x02, 0x40, 0x02, I32, 0x02, 0x69,
+            0x1F, 0x40, 3, 0, 1, 1, 2, 2, 3, 0, 0x41, 5, 0x08, 1, 0x0B,
+            0x00, 0x0B, 0x0A, 0x0B, 0x1A, 0x0B,
+            0x06, I32, 0x06, 0x40, 0x08, 0, 0x18, 0, 0x41, 1,
+            0x07, 1, 0x06, 0x40, 0x08, 0, 0x19, 0x09, 1, 0x0B,
+            0x19, 0x41, 2, 0x0B, 0x1A,
+            0x12, 1,
+            0x0B,
+        ];
+        byte[] callee = [0, 0x41, 0, 0x13, 0, 0, 0x0B];
+        return Module(
+            Section(1, 3, 0x60, 0, 1, I32, 0x60, 1, I32, 0, 0x60, 0, 0),
+            Section(3, 2, 0, 0),
+            Section(4, 1, FuncRef, 0, 1),
+            Section(13, 2, 0, 2, 0, 1),
+            Section(7, 1, 1, (byte)'t', 4, 0),
+            Section(9, 1, 0, 0x41, 0, 0x0B, 1, 0),
+            Section(10, [2, .. Leb(code.Length), .. code, .. Leb(callee.Length), .. callee]));
     }
 
     private static byte[] Numbers()

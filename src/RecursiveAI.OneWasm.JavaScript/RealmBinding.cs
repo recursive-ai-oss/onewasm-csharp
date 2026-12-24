@@ -121,10 +121,11 @@ internal sealed partial class RealmBinding
         _memory = DefineMemory();
         _table = DefineTable();
         _global = DefineGlobal();
+        JsInterface[] exceptions = DefineExceptions(ns);
 
         JsValue setUp = realm.Evaluate(Script, "webassembly");
         JsValue interfaces = JsValue.FromObject(realm.NewArray(
-            new[] { _module, _instance, _memory, _table, _global }.Select(i => JsValue.FromObject(i.Constructor))));
+            new[] { _module, _instance, _memory, _table, _global }.Concat(exceptions).Select(i => JsValue.FromObject(i.Constructor))));
         JsObject helpers = realm.Call(
             setUp, JsValue.Undefined, [JsValue.FromObject(Namespace), interfaces, .. intrinsics]).AsObject!;
 
@@ -166,6 +167,7 @@ internal sealed partial class RealmBinding
     private Exception Translate(WasmException error) => error switch
     {
         WasmTrapException => Error(_runtimeError, "RuntimeError", error.Message),
+        WasmThrownException thrown => Escaped(thrown),
         WasmLinkException => LinkError(error.Message),
         WasmCompileException => CompileError(error.Message),
         WasmLimitException { Kind: WasmLimitKind.CallDepth } => RangeError("Maximum call stack size exceeded"),

@@ -8,7 +8,7 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// "WebAssembly JS Object Caches". The caches are weak in the WebAssembly object, so an instance nothing reaches
 /// is collected together with its JavaScript objects.
 /// </summary>
-internal sealed class EngineState
+internal sealed partial class EngineState
 {
     // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
     private const int WorkPerStopCheck = 500_000;

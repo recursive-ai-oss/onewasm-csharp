@@ -61,6 +61,9 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     /// <summary>Makes an <c>externref</c>; null is the null reference.</summary>
     public static WasmValue FromExternal(object? value) => new(WasmValueType.ExternRef, 0, 0, value);
 
+    /// <summary>An <c>exnref</c>; null is the null reference.</summary>
+    public static WasmValue FromException(WasmThrownException? exception) => new(WasmValueType.ExnRef, 0, 0, exception);
+
     /// <summary>The zero or null value of a type.</summary>
     public static WasmValue Default(WasmValueType type) => new(type, 0);
 
@@ -109,6 +112,10 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     /// <summary>The function of a <c>funcref</c>, or null.</summary>
     /// <exception cref="InvalidOperationException">The value has another type.</exception>
     public WasmFunction? AsFunction() => (WasmFunction?)Require(WasmValueType.FuncRef)._reference;
+
+    /// <summary>The exception an <c>exnref</c> refers to, or null.</summary>
+    /// <exception cref="InvalidOperationException">The value is not an <c>exnref</c>.</exception>
+    public WasmThrownException? AsException() => (WasmThrownException?)Require(WasmValueType.ExnRef)._reference;
 
     /// <summary>The object of an <c>externref</c>, or null.</summary>
     /// <exception cref="InvalidOperationException">The value has another type.</exception>

@@ -21,6 +21,7 @@ public sealed partial class WasmStore
         int functions = 0;
         int tables = 0;
         int globals = 0;
+        int tags = 0;
         for (int i = 0; i < data.Imports.Length; i++)
         {
             ImportEntry entry = data.Imports[i];
@@ -45,7 +46,19 @@ public sealed partial class WasmStore
                 case WasmGlobal global:
                     instance.Globals[globals++] = global;
                     break;
+                case WasmTag tag:
+                    instance.Tags[tags++] = tag;
+                    break;
             }
+        }
+
+        for (; tags < instance.Tags.Length; tags++)
+        {
+            // Its charge is part of the instance's, which lasts as long as any of these tags.
+            instance.Tags[tags] = new WasmTag(this, data.TagType(data.Tags[tags]))
+            {
+                Charge = charge,
+            };
         }
 
         for (; functions < instance.Functions.Length; functions++)
@@ -88,6 +101,7 @@ public sealed partial class WasmStore
             WasmExternalKind.Function => instance.Functions[export.Index],
             WasmExternalKind.Table => instance.Tables[export.Index],
             WasmExternalKind.Memory => instance.Memory!,
+            WasmExternalKind.Tag => instance.Tags[export.Index],
             _ => (WasmExtern)instance.Globals[export.Index],
         })));
 
@@ -110,7 +124,9 @@ public sealed partial class WasmStore
             + (8L * data.Globals.Length) + (64L * (data.Globals.Length - data.ImportedGlobalCount))
             + (8L * data.Tables.Length) + (96L * (data.Tables.Length - data.ImportedTableCount))
             + (96L * (data.Memories.Length - data.ImportedMemoryCount))
-            + (4L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length;
+            + (4L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length
+            + (8L * data.Tags.Length) + (96L * (data.Tags.Length - data.ImportedTagCount));
+
         foreach (ElementSegment segment in data.Elements)
         {
             // The references of a segment that is not passive are dropped during instantiation.
@@ -130,6 +146,7 @@ public sealed partial class WasmStore
         (WasmMemoryType actual, WasmMemoryType wanted) =>
             LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
         (WasmGlobalType actual, WasmGlobalType wanted) => actual == wanted,
+        (WasmTagType actual, WasmTagType wanted) => actual.Equals(wanted),
         _ => false,
     };
 

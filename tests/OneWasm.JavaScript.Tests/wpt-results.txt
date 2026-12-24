@@ -46,32 +46,12 @@ wasm/jsapi/esm-integration/v128-tdz.tentative.any.js: 0/1
   v128 global exports should cause TDZ errors | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/mutable-global-export.wasm'"
 wasm/jsapi/esm-integration/wasm-import-wasm-export.tentative.any.js: 0/1
   Check import and export between WebAssembly modules | promise_test: Unhandled rejection with value: object "Error: Cannot find module './resources/wasm-import-from-wasm.wasm'"
-wasm/jsapi/exception/basic.tentative.any.js: 0/5
-  Wasm function throws argument | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 25)"
-  Wasm function throws null | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 24)"
-  Wasm function throws integer | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 24)"
-  Imported JS function throws | promise_test: Unhandled rejection with value: object "CompileError: malformed section id (at byte 43)"
-  Imported JS function throws, Wasm catches and rethrows | promise_test: Unhandled rejection with value: object "CompileError: illegal opcode (at byte 65)"
-wasm/jsapi/exception/constructor.tentative.any.js: 2/6
-  name | Cannot convert undefined or null to object
-  length | Cannot convert undefined or null to object
-  Calling | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/getArg.tentative.any.js: 0/5
-  Missing arguments | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-  Index out of bounds | WebAssembly.Tag is not a constructor
-  Getting out-of-range argument | WebAssembly.Tag is not a constructor
-  getArg | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/identity.tentative.any.js: 0/1
-  Identity check | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/is.tentative.any.js: 0/3
-  Missing arguments | WebAssembly.Tag is not a constructor
-  Invalid exception argument | WebAssembly.Tag is not a constructor
-  is | WebAssembly.Tag is not a constructor
-wasm/jsapi/exception/toString.tentative.any.js: 0/2
-  Object.prototype.toString on an Exception | WebAssembly.Tag is not a constructor
-  @@toStringTag exists on the prototype with the appropriate descriptor | Cannot read properties of undefined (reading 'prototype')
+wasm/jsapi/exception/basic.tentative.any.js: 5/5
+wasm/jsapi/exception/constructor.tentative.any.js: 6/6
+wasm/jsapi/exception/getArg.tentative.any.js: 5/5
+wasm/jsapi/exception/identity.tentative.any.js: 1/1
+wasm/jsapi/exception/is.tentative.any.js: 3/3
+wasm/jsapi/exception/toString.tentative.any.js: 2/2
 wasm/jsapi/function/call.tentative.any.js: 0/2
   test calling function | WebAssembly.Function is not a constructor
   test constructing function | WebAssembly.Function is not a constructor
@@ -113,25 +93,9 @@ wasm/jsapi/global/type.tentative.any.js: 0/13
   key ordering | myglobal.type is not a function
 wasm/jsapi/global/value-get-set.any.js: 68/68
 wasm/jsapi/global/valueOf.any.js: 2/2
-wasm/jsapi/idlharness.any.js: 73/91
-  WebAssembly namespace: attribute JSTag | assert_own_property: WebAssembly does not have property "JSTag" expected property "JSTag" missing
+wasm/jsapi/idlharness.any.js: 89/91
   Memory interface: operation toResizableBuffer() | assert_own_property: interface prototype object missing non-static operation expected property "toResizableBuffer" missing
   Memory interface: [object WebAssembly.Memory] must inherit property "toResizableBuffer()" with the proper type | assert_inherits: property "toResizableBuffer" not found in prototype chain
-  Tag interface: existence and properties of interface object | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface object length | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface object name | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object's "constructor" property | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Tag interface: existence and properties of interface prototype object's @@unscopables property | assert_own_property: WebAssembly does not have own property "Tag" expected property "Tag" missing
-  Exception interface: existence and properties of interface object | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface object length | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface object name | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object's "constructor" property | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: existence and properties of interface prototype object's @@unscopables property | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: operation getArg(Tag, unsigned long) | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: operation is(Tag) | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
-  Exception interface: attribute stack | assert_own_property: WebAssembly does not have own property "Exception" expected property "Exception" missing
 wasm/jsapi/instance/constructor-bad-imports.any.js: 106/106
 wasm/jsapi/instance/constructor-caching.any.js: 1/1
 wasm/jsapi/instance/constructor.any.js: 29/29
@@ -183,7 +147,7 @@ wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
   Suspending with mismatched args and via Proxy | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Make sure we actually suspend | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Do suspend even if the import's return value is not a Promise by wrapping it with Promise.resolve | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Catch rejected promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
+  Catch rejected promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Test sandwich with suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Test sandwich with no suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Promising with no return | WebAssembly.promising is not a function
@@ -193,9 +157,9 @@ wasm/jsapi/jspi/notraps.any.js: 0/3
   throw on reentrance | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   unwrapped export | WebAssembly.Suspending is not a constructor
 wasm/jsapi/jspi/rejects.any.js: 0/5
-  Throw after the first suspension | WebAssembly.Tag is not a constructor
-  Throw before suspending | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
-  Throw and propagate via Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Tag is not a constructor"
+  Throw after the first suspension | WebAssembly.Suspending is not a constructor
+  Throw before suspending | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
+  Throw and propagate via Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
   Stack overflow | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
   Try to suspend JS | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
 wasm/jsapi/memory/buffer.any.js: 4/4
@@ -256,13 +220,6 @@ wasm/jsapi/table/type.tentative.any.js: 0/4
   Non-zero initial, no maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
   Zero maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
   Non-zero maximum | WebAssembly.Table: "element" must be "anyfunc" or "externref".
-wasm/jsapi/tag/constructor.tentative.any.js: 4/6
-  name | Cannot convert undefined or null to object
-  length | Cannot convert undefined or null to object
-wasm/jsapi/tag/toString.tentative.any.js: 0/2
-  Object.prototype.toString on a Tag | WebAssembly.Tag is not a constructor
-  @@toStringTag exists on the prototype with the appropriate descriptor | Cannot read properties of undefined (reading 'prototype')
-wasm/jsapi/tag/type.tentative.any.js: 0/3
-  [] | WebAssembly.Tag is not a constructor
-  [i32 i64] | WebAssembly.Tag is not a constructor
-  [i32 i64 f32 f64] | WebAssembly.Tag is not a constructor
+wasm/jsapi/tag/constructor.tentative.any.js: 6/6
+wasm/jsapi/tag/toString.tentative.any.js: 2/2
+wasm/jsapi/tag/type.tentative.any.js: 3/3

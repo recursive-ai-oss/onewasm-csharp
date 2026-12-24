@@ -1,6 +1,6 @@
 namespace RecursiveAI.OneWasm;
 
-/// <summary>Something that can be imported or exported: a function, table, memory or global.</summary>
+/// <summary>Something that can be imported or exported: a function, table, memory, global or tag.</summary>
 public abstract class WasmExtern
 {
     private protected WasmExtern(WasmStore store) => Store = store;

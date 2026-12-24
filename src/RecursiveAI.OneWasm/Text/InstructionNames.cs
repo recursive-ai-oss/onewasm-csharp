@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Text;
 
@@ -57,7 +58,6 @@ internal static class InstructionNames
 {
     private const int Gc = 0xFB0000;
     private const int Misc = 0xFC0000;
-    private const int Vector = 0xFD0000;
 
     public static readonly FrozenDictionary<string, Instruction> ByName = Build();
 
@@ -85,7 +85,10 @@ internal static class InstructionNames
 
         Run(0x00, "unreachable nop");
         Run(0x02, "block loop if else", Immediate.Structured);
+        Run(0x06, "try catch", Immediate.Structured);
         Run(0x08, "throw", Immediate.Tag);
+        Run(0x09, "rethrow", Immediate.Label);
+        Run(0x18, "delegate catch_all", Immediate.Structured);
         Run(0x0A, "throw_ref end");
         all["end"] = new Instruction(Opcode.End, Immediate.Structured);
         Run(0x0C, "br br_if", Immediate.Label);
@@ -173,82 +176,20 @@ internal static class InstructionNames
         Run(Misc + 14, "table.copy", Immediate.TableCopy);
         Run(Misc + 15, "table.grow table.size table.fill", Immediate.Table);
 
-        BuildVector(Run, Shaped);
+        foreach (VectorInstruction vector in VectorTable.All)
+        {
+            Immediate immediate = vector.Shape switch
+            {
+                VectorShape.Load or VectorShape.Store => Immediate.MemoryArgument,
+                VectorShape.LoadLane or VectorShape.StoreLane => Immediate.MemoryLane,
+                VectorShape.Const => Immediate.V128,
+                VectorShape.Shuffle => Immediate.Shuffle,
+                VectorShape.Extract or VectorShape.Replace => Immediate.Lane,
+                _ => Immediate.None,
+            };
+            all.Add(vector.Name, new Instruction(Opcode.Vector + vector.Code, immediate, vector.Align));
+        }
+
         return all.ToFrozenDictionary(StringComparer.Ordinal);
-    }
-
-    private static void BuildVector(Action<int, string, Immediate, int> run, Action<int, string, string> shaped)
-    {
-        const Immediate Access = Immediate.MemoryArgument;
-        run(Vector + 0, "v128.load", Access, 4);
-        run(Vector + 1, "v128.load8x8_s v128.load8x8_u v128.load16x4_s v128.load16x4_u v128.load32x2_s v128.load32x2_u", Access, 3);
-        run(Vector + 7, "v128.load8_splat", Access, 0);
-        run(Vector + 8, "v128.load16_splat", Access, 1);
-        run(Vector + 9, "v128.load32_splat", Access, 2);
-        run(Vector + 10, "v128.load64_splat", Access, 3);
-        run(Vector + 11, "v128.store", Access, 4);
-        run(Vector + 12, "v128.const", Immediate.V128, 0);
-        run(Vector + 13, "i8x16.shuffle", Immediate.Shuffle, 0);
-        run(Vector + 14, "i8x16.swizzle i8x16.splat i16x8.splat i32x4.splat i64x2.splat f32x4.splat f64x2.splat", Immediate.None, 0);
-        run(Vector + 21, "i8x16.extract_lane_s i8x16.extract_lane_u i8x16.replace_lane i16x8.extract_lane_s", Immediate.Lane, 0);
-        run(Vector + 25, "i16x8.extract_lane_u i16x8.replace_lane i32x4.extract_lane i32x4.replace_lane", Immediate.Lane, 0);
-        run(Vector + 29, "i64x2.extract_lane i64x2.replace_lane f32x4.extract_lane f32x4.replace_lane", Immediate.Lane, 0);
-        run(Vector + 33, "f64x2.extract_lane f64x2.replace_lane", Immediate.Lane, 0);
-        const string Comparisons = "eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u";
-        shaped(Vector + 35, "i8x16", Comparisons);
-        shaped(Vector + 45, "i16x8", Comparisons);
-        shaped(Vector + 55, "i32x4", Comparisons);
-        shaped(Vector + 65, "f32x4", "eq ne lt gt le ge");
-        shaped(Vector + 71, "f64x2", "eq ne lt gt le ge");
-        shaped(Vector + 77, "v128", "not and andnot or xor bitselect any_true");
-        run(Vector + 84, "v128.load8_lane", Immediate.MemoryLane, 0);
-        run(Vector + 85, "v128.load16_lane", Immediate.MemoryLane, 1);
-        run(Vector + 86, "v128.load32_lane", Immediate.MemoryLane, 2);
-        run(Vector + 87, "v128.load64_lane", Immediate.MemoryLane, 3);
-        run(Vector + 88, "v128.store8_lane", Immediate.MemoryLane, 0);
-        run(Vector + 89, "v128.store16_lane", Immediate.MemoryLane, 1);
-        run(Vector + 90, "v128.store32_lane", Immediate.MemoryLane, 2);
-        run(Vector + 91, "v128.store64_lane", Immediate.MemoryLane, 3);
-        run(Vector + 92, "v128.load32_zero", Access, 2);
-        run(Vector + 93, "v128.load64_zero", Access, 3);
-        run(Vector + 94, "f32x4.demote_f64x2_zero f64x2.promote_low_f32x4", Immediate.None, 0);
-
-        shaped(Vector + 96, "i8x16", "abs neg popcnt all_true bitmask narrow_i16x8_s narrow_i16x8_u");
-        shaped(Vector + 103, "f32x4", "ceil floor trunc nearest");
-        shaped(Vector + 107, "i8x16", "shl shr_s shr_u add add_sat_s add_sat_u sub sub_sat_s sub_sat_u");
-        shaped(Vector + 116, "f64x2", "ceil floor");
-        shaped(Vector + 118, "i8x16", "min_s min_u max_s max_u");
-        shaped(Vector + 122, "f64x2", "trunc");
-        shaped(Vector + 123, "i8x16", "avgr_u");
-        shaped(Vector + 124, "i16x8", "extadd_pairwise_i8x16_s extadd_pairwise_i8x16_u");
-        shaped(Vector + 126, "i32x4", "extadd_pairwise_i16x8_s extadd_pairwise_i16x8_u");
-        shaped(Vector + 128, "i16x8", "abs neg q15mulr_sat_s all_true bitmask narrow_i32x4_s narrow_i32x4_u "
-            + "extend_low_i8x16_s extend_high_i8x16_s extend_low_i8x16_u extend_high_i8x16_u shl shr_s shr_u "
-            + "add add_sat_s add_sat_u sub sub_sat_s sub_sat_u");
-        shaped(Vector + 148, "f64x2", "nearest");
-        shaped(Vector + 149, "i16x8", "mul min_s min_u max_s max_u - avgr_u "
-            + "extmul_low_i8x16_s extmul_high_i8x16_s extmul_low_i8x16_u extmul_high_i8x16_u");
-        shaped(Vector + 160, "i32x4", "abs neg - all_true bitmask - - "
-            + "extend_low_i16x8_s extend_high_i16x8_s extend_low_i16x8_u extend_high_i16x8_u shl shr_s shr_u add - - "
-            + "sub - - - mul min_s min_u max_s max_u dot_i16x8_s - "
-            + "extmul_low_i16x8_s extmul_high_i16x8_s extmul_low_i16x8_u extmul_high_i16x8_u");
-        shaped(Vector + 192, "i64x2", "abs neg - all_true bitmask - - "
-            + "extend_low_i32x4_s extend_high_i32x4_s extend_low_i32x4_u extend_high_i32x4_u shl shr_s shr_u add - - "
-            + "sub - - - mul eq ne lt_s gt_s le_s ge_s "
-            + "extmul_low_i32x4_s extmul_high_i32x4_s extmul_low_i32x4_u extmul_high_i32x4_u");
-        shaped(Vector + 224, "f32x4", "abs neg - sqrt add sub mul div min max pmin pmax");
-        shaped(Vector + 236, "f64x2", "abs neg - sqrt add sub mul div min max pmin pmax");
-        run(Vector + 248, "i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u", Immediate.None, 0);
-        run(Vector + 252, "i32x4.trunc_sat_f64x2_s_zero i32x4.trunc_sat_f64x2_u_zero", Immediate.None, 0);
-        run(Vector + 254, "f64x2.convert_low_i32x4_s f64x2.convert_low_i32x4_u", Immediate.None, 0);
-
-        // Relaxed operations.
-        run(Vector + 256, "i8x16.relaxed_swizzle i32x4.relaxed_trunc_f32x4_s i32x4.relaxed_trunc_f32x4_u", Immediate.None, 0);
-        run(Vector + 259, "i32x4.relaxed_trunc_f64x2_s_zero i32x4.relaxed_trunc_f64x2_u_zero", Immediate.None, 0);
-        run(Vector + 261, "f32x4.relaxed_madd f32x4.relaxed_nmadd f64x2.relaxed_madd f64x2.relaxed_nmadd", Immediate.None, 0);
-        run(Vector + 265, "i8x16.relaxed_laneselect i16x8.relaxed_laneselect i32x4.relaxed_laneselect", Immediate.None, 0);
-        run(Vector + 268, "i64x2.relaxed_laneselect f32x4.relaxed_min f32x4.relaxed_max f64x2.relaxed_min", Immediate.None, 0);
-        run(Vector + 272, "f64x2.relaxed_max i16x8.relaxed_q15mulr_s i16x8.relaxed_dot_i8x16_i7x16_s", Immediate.None, 0);
-        run(Vector + 275, "i32x4.relaxed_dot_i8x16_i7x16_add_s", Immediate.None, 0);
     }
 }

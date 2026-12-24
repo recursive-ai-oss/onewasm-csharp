@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>$(PackagePrefix).OneWasm.AotSmoke</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <!-- One message per warning, not one per assembly. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/$(PackagePrefix).OneWasm/$(PackagePrefix).OneWasm.csproj" />
+    <ProjectReference Include="../../src/$(PackagePrefix).OneWasm.JavaScript/$(PackagePrefix).OneWasm.JavaScript.csproj" />
+    <!-- Analyse the whole of both libraries, not only what this program reaches. -->
+    <TrimmerRootAssembly Include="$(PackagePrefix).OneWasm" />
+    <TrimmerRootAssembly Include="$(PackagePrefix).OneWasm.JavaScript" />
+  </ItemGroup>
+</Project>

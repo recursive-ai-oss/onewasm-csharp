@@ -18,6 +18,7 @@ internal sealed partial class RealmBinding
         WasmGlobal global => _engine.Globals.TryGetValue(global, out JsObject? g)
             ? g
             : Remember(_engine.Globals, global, _global.NewObject(new GlobalBox(global))),
+        WasmTag tag => TagObject(tag),
         _ => throw new InvalidOperationException("Unknown kind of export."),
     };
 
