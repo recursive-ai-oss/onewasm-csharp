@@ -24,6 +24,18 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     /// <summary>The value's type.</summary>
     public WasmValueType Type { get; }
 
+    internal ulong RawLow => _low;
+
+    internal ulong RawHigh => _high;
+
+    internal object? Reference => _reference;
+
+    /// <summary>A value from the bits and reference a slot holds; what the type does not use is dropped.</summary>
+    internal static WasmValue FromRaw(WasmValueType type, ulong low, ulong high, object? reference) =>
+        type.IsReference ? new(type, 0, 0, reference)
+        : type == WasmValueType.V128 ? new(type, low, high)
+        : new(type, type == WasmValueType.I32 || type == WasmValueType.F32 ? (uint)low : low);
+
     /// <summary>Makes an <c>i32</c>.</summary>
     public static WasmValue FromInt32(int value) => new(WasmValueType.I32, (uint)value);
 

@@ -1,4 +1,6 @@
 using System.Runtime.Intrinsics;
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Runtime;
 
 namespace RecursiveAI.OneWasm;
 
@@ -14,11 +16,18 @@ namespace RecursiveAI.OneWasm;
 /// (<c>funcref</c>) and <see cref="object"/> (<c>externref</c>), and throw <see cref="ArgumentException"/> for
 /// other types. For more parameters or several results use a <see cref="WasmHostCallback"/>.
 /// </remarks>
-public sealed class WasmStore
+public sealed partial class WasmStore
 {
     /// <summary>Makes an empty store.</summary>
     /// <param name="limits">Its bounds; <see cref="WasmLimits.Default"/> when null.</param>
-    public WasmStore(WasmLimits? limits = null) => Limits = limits ?? WasmLimits.Default;
+    public WasmStore(WasmLimits? limits = null)
+    {
+        Limits = limits ?? WasmLimits.Default;
+        _account = new Account(Limits.MaxStoreBytes);
+        _stackCharge = new Charge(_account);
+        _reserve = Math.Max(0, Limits.MaxWork);
+        _maxCallDepth = Limits.MaxCallDepth;
+    }
 
     /// <summary>The store's bounds.</summary>
     public WasmLimits Limits { get; }
@@ -29,15 +38,20 @@ public sealed class WasmStore
     /// </summary>
     public long RemainingWork
     {
-        get => throw new NotImplementedException();
-        set => throw new NotImplementedException();
+        get => _reserve + _fuel;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            EndSlice();
+            _reserve = value;
+        }
     }
 
     /// <summary>
     /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>. The charge for something no
     /// longer reachable is given back some time after it is garbage collected.
     /// </summary>
-    public long AllocatedBytes => throw new NotImplementedException();
+    public long AllocatedBytes => _account.Bytes;
 
     /// <summary>
     /// Called while code runs, at a call or loop turn, each time another <see cref="CheckpointInterval"/> of
@@ -60,13 +74,13 @@ public sealed class WasmStore
     } = 10_000;
 
     /// <summary>Whether <see cref="Terminate"/> was called.</summary>
-    public bool IsTerminated => throw new NotImplementedException();
+    public bool IsTerminated => _terminated;
 
     /// <summary>
     /// Stops running code at its next call or loop turn with a <see cref="WasmLimitException"/>, and refuses
     /// later calls. May be called from any thread; it cannot be undone.
     /// </summary>
-    public void Terminate() => throw new NotImplementedException();
+    public void Terminate() => _terminated = true;
 
     /// <summary>Links a module's imports, creates its memories, tables and globals, and runs its start function.</summary>
     /// <param name="module">The module.</param>
@@ -74,7 +88,23 @@ public sealed class WasmStore
     /// <exception cref="WasmLinkException">An import is missing or has the wrong type.</exception>
     /// <exception cref="WasmTrapException">A segment is out of bounds or the start function trapped.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public WasmInstance Instantiate(WasmModule module, WasmImports? imports = null) => throw new NotImplementedException();
+    public WasmInstance Instantiate(WasmModule module, WasmImports? imports = null)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ImportEntry[] needed = module.Data.Imports;
+        var values = new WasmExtern[needed.Length];
+        for (int i = 0; i < needed.Length; i++)
+        {
+            if (imports is null || !imports.TryGet(needed[i].Module, needed[i].Name, out WasmExtern? value))
+            {
+                throw new WasmLinkException($"Missing import: {needed[i].Module}.{needed[i].Name}.");
+            }
+
+            values[i] = value;
+        }
+
+        return Link(module, values);
+    }
 
     /// <summary>
     /// <see cref="Instantiate(WasmModule, WasmImports?)"/> with the imports by position, one for each entry of
@@ -86,52 +116,189 @@ public sealed class WasmStore
     /// <exception cref="WasmLinkException">The count or a type does not match.</exception>
     /// <exception cref="WasmTrapException">A segment is out of bounds or the start function trapped.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public WasmInstance Instantiate(WasmModule module, IReadOnlyList<WasmExtern> imports) => throw new NotImplementedException();
+    public WasmInstance Instantiate(WasmModule module, IReadOnlyList<WasmExtern> imports)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(imports);
+        if (imports.Count != module.Data.Imports.Length)
+        {
+            throw new WasmLinkException($"The module has {module.Data.Imports.Length} imports, not {imports.Count}.");
+        }
+
+        return Link(module, imports);
+    }
 
     /// <summary>Makes a memory of zeroed pages.</summary>
     /// <exception cref="ArgumentException">The type is invalid.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public WasmMemory CreateMemory(WasmMemoryType type) => throw new NotImplementedException();
+    public WasmMemory CreateMemory(WasmMemoryType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (type.Minimum > 65536 || type.Maximum > 65536 || type.Maximum < type.Minimum)
+        {
+            throw new ArgumentException("Not a memory type.", nameof(type));
+        }
+
+        long bytes = (long)type.Minimum * WasmMemory.PageSize;
+        var charge = new Charge(_account);
+        if (type.Minimum > WasmMemory.MaxPages || !charge.TryResize(bytes))
+        {
+            throw new WasmLimitException(WasmLimitKind.Memory, "The store's memory limit is reached.");
+        }
+
+        try
+        {
+            return new WasmMemory(this, new byte[bytes], type.Maximum, charge);
+        }
+        catch (OutOfMemoryException)
+        {
+            charge.TryResize(0);
+            throw new WasmLimitException(WasmLimitKind.Memory, "A memory could not be allocated.");
+        }
+    }
 
     /// <summary>Makes a table with every element set to <paramref name="initial"/>.</summary>
     /// <exception cref="ArgumentException">The type is invalid or the value does not match it.</exception>
     /// <exception cref="WasmLimitException">A limit was reached.</exception>
-    public WasmTable CreateTable(WasmTableType type, WasmValue initial) => throw new NotImplementedException();
+    public WasmTable CreateTable(WasmTableType type, WasmValue initial)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (!type.ElementType.IsReference || type.Maximum < type.Minimum)
+        {
+            throw new ArgumentException("Not a table type.", nameof(type));
+        }
+
+        CheckValue(initial, type.ElementType, nameof(initial));
+        if (type.Minimum > (ulong)Math.Min(Limits.MaxTableElements, Array.MaxLength))
+        {
+            throw new WasmLimitException(WasmLimitKind.TableSize, "The table is larger than the limit.");
+        }
+
+        var charge = new Charge(_account);
+        charge.Grow((long)type.Minimum * 8);
+        WasmTable table;
+        try
+        {
+            table = new WasmTable(this, type, (int)type.Minimum, charge);
+        }
+        catch (OutOfMemoryException)
+        {
+            charge.TryResize(0);
+            throw new WasmLimitException(WasmLimitKind.Memory, "A table could not be allocated.");
+        }
+
+        if (initial.Reference is { } value)
+        {
+            table.Elements.Fill(value);
+        }
+
+        return table;
+    }
 
     /// <summary>Makes a global.</summary>
     /// <exception cref="ArgumentException">The value does not match the type.</exception>
-    public WasmGlobal CreateGlobal(WasmGlobalType type, WasmValue value) => throw new NotImplementedException();
+    public WasmGlobal CreateGlobal(WasmGlobalType type, WasmValue value)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        CheckValue(value, type.ValueType, nameof(value));
+        return new WasmGlobal(this, type) { Low = value.RawLow, High = value.RawHigh, Reference = value.Reference };
+    }
 
     /// <summary>Makes a host function that works on raw values; this is the fastest form.</summary>
-    public WasmFunction CreateFunction(WasmFunctionType type, WasmHostCallback callback) => throw new NotImplementedException();
+    public WasmFunction CreateFunction(WasmFunctionType type, WasmHostCallback callback)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(callback);
+        return new WasmFunction(this, type, 0) { Host = callback, TypeId = TypeId(type) };
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction(Action function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction(Action function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([], []),
+            (_, _, _) => function());
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<TResult>(Func<TResult> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<TResult>(Func<TResult> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([], [HostTypes.TypeOf<TResult>()]),
+            (_, _, results) => results[0] = HostTypes.To(function()));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1>(Action<T1> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1>(Action<T1> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>()], []),
+            (_, arguments, _) => function(HostTypes.From<T1>(arguments[0])));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, TResult>(Func<T1, TResult> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, TResult>(Func<T1, TResult> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>()], [HostTypes.TypeOf<TResult>()]),
+            (_, arguments, results) => results[0] = HostTypes.To(function(HostTypes.From<T1>(arguments[0]))));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2>(Action<T1, T2> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2>(Action<T1, T2> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>()], []),
+            (_, arguments, _) => function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1])));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2, TResult>(Func<T1, T2, TResult> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2, TResult>(Func<T1, T2, TResult> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>()], [HostTypes.TypeOf<TResult>()]),
+            (_, arguments, results) => results[0] = HostTypes.To(function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1]))));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2, T3>(Action<T1, T2, T3> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2, T3>(Action<T1, T2, T3> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>(), HostTypes.TypeOf<T3>()], []),
+            (_, arguments, _) => function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1]), HostTypes.From<T3>(arguments[2])));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2, T3, TResult>(Func<T1, T2, T3, TResult> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2, T3, TResult>(Func<T1, T2, T3, TResult> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>(), HostTypes.TypeOf<T3>()], [HostTypes.TypeOf<TResult>()]),
+            (_, arguments, results) => results[0] = HostTypes.To(function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1]), HostTypes.From<T3>(arguments[2]))));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2, T3, T4>(Action<T1, T2, T3, T4> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2, T3, T4>(Action<T1, T2, T3, T4> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>(), HostTypes.TypeOf<T3>(), HostTypes.TypeOf<T4>()], []),
+            (_, arguments, _) => function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1]), HostTypes.From<T3>(arguments[2]), HostTypes.From<T4>(arguments[3])));
+    }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
-    public WasmFunction CreateFunction<T1, T2, T3, T4, TResult>(Func<T1, T2, T3, T4, TResult> function) => throw new NotImplementedException();
+    public WasmFunction CreateFunction<T1, T2, T3, T4, TResult>(Func<T1, T2, T3, T4, TResult> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return CreateFunction(
+            new WasmFunctionType([HostTypes.TypeOf<T1>(), HostTypes.TypeOf<T2>(), HostTypes.TypeOf<T3>(), HostTypes.TypeOf<T4>()], [HostTypes.TypeOf<TResult>()]),
+            (_, arguments, results) => results[0] = HostTypes.To(function(HostTypes.From<T1>(arguments[0]), HostTypes.From<T2>(arguments[1]), HostTypes.From<T3>(arguments[2]), HostTypes.From<T4>(arguments[3]))));
+    }
 }

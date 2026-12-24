@@ -1,0 +1,88 @@
+using System.Diagnostics;
+
+namespace RecursiveAI.OneWasm.Runtime;
+
+/// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
+internal sealed class Account(long limit)
+{
+    private long _bytes;
+
+    // Since the last full collection: the bytes added, and when it was.
+    private long _added;
+    private long _collectedAt;
+
+    public long Bytes => Interlocked.Read(ref _bytes);
+
+    /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
+    public bool TryAdd(long bytes)
+    {
+        if (bytes > limit)
+        {
+            return false;
+        }
+
+        if (Interlocked.Add(ref _bytes, bytes) <= limit)
+        {
+            _added += bytes;
+            return true;
+        }
+
+        // A full collection is slow and a module can ask again and again, so it is not repeated until there is
+        // new allocation that could have become garbage, or some time has passed.
+        if (_collectedAt != 0 && _added < Math.Min(limit / 16, 64 << 20)
+            && Stopwatch.GetElapsedTime(_collectedAt) < TimeSpan.FromSeconds(1))
+        {
+            Interlocked.Add(ref _bytes, -bytes);
+            return false;
+        }
+
+        // What is no longer reachable gives its charge back when it is finalized.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        _collectedAt = Stopwatch.GetTimestamp();
+        _added = 0;
+        if (Bytes <= limit)
+        {
+            _added = bytes;
+            return true;
+        }
+
+        Interlocked.Add(ref _bytes, -bytes);
+        return false;
+    }
+
+    public void Remove(long bytes) => Interlocked.Add(ref _bytes, -bytes);
+}
+
+/// <summary>One object's part of the account, given back when the object holding this is collected.</summary>
+internal sealed class Charge(Account account)
+{
+    private long _bytes;
+
+    ~Charge() => account.Remove(_bytes);
+
+    public bool TryResize(long bytes)
+    {
+        if (bytes > _bytes && !account.TryAdd(bytes - _bytes))
+        {
+            return false;
+        }
+
+        if (bytes < _bytes)
+        {
+            account.Remove(_bytes - bytes);
+        }
+
+        _bytes = bytes;
+        return true;
+    }
+
+    public void Grow(long bytes)
+    {
+        if (!TryResize(_bytes + bytes))
+        {
+            throw new WasmLimitException(WasmLimitKind.Memory, "The store's memory limit is reached.");
+        }
+    }
+}

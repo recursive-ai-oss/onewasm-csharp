@@ -1,0 +1,463 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
+
+namespace RecursiveAI.OneWasm;
+
+/// <content>Calls, the stack and the work budget.</content>
+public sealed partial class WasmStore
+{
+    // Translations hold indexes, not objects, so every store can share those of a module.
+    private static readonly ConditionalWeakTable<ModuleData, FunctionCode?[]> Translations = [];
+
+    private readonly Account _account;
+    private readonly int _maxCallDepth;
+    private readonly Charge _stackCharge;
+    private readonly Dictionary<WasmFunctionType, int> _typeIds = [];
+
+    private ulong[] _stack = [];
+    private object?[] _references = [];
+
+    // Where a call from the host puts its frame.
+    private int _stackTop;
+
+    // The end of the highest frame since the outermost call began.
+    private int _highWater;
+
+    private Frame[] _frames = [];
+    private int _frameCount;
+    private int _highFrames;
+    private int _depth;
+    private int _entries;
+
+    private WasmValue[] _hostValues = [];
+    private int _hostValueCount;
+
+    // Work: _fuel is what is left of the slice granted from _reserve. The slice ends where something is due.
+    private long _fuel;
+    private long _slice;
+    private long _reserve;
+    private long _sinceCheckpoint;
+    private long _deadline;
+    private volatile bool _terminated;
+
+    internal int TypeId(WasmFunctionType type)
+    {
+        if (!_typeIds.TryGetValue(type, out int id))
+        {
+            _typeIds.Add(type, id = _typeIds.Count);
+        }
+
+        return id;
+    }
+
+    internal void CheckValue(in WasmValue value, WasmValueType type, string parameter)
+    {
+        if (value.Type != type)
+        {
+            throw new ArgumentException($"The value is {value.Type}, not {type}.", parameter);
+        }
+
+        if (type == WasmValueType.FuncRef && value.Reference is WasmFunction function && function.Store != this)
+        {
+            throw new ArgumentException("The function belongs to another store.", parameter);
+        }
+    }
+
+    /// <summary>A call from the host.</summary>
+    internal void Invoke(WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results)
+    {
+        WasmFunctionType type = function.FunctionType;
+        if (arguments.Length != type.Parameters.Length)
+        {
+            throw new ArgumentException($"The function takes {type.Parameters.Length} arguments.", nameof(arguments));
+        }
+
+        if (results.Length != type.Results.Length)
+        {
+            throw new ArgumentException($"The function returns {type.Results.Length} results.", nameof(results));
+        }
+
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            CheckValue(arguments[i], type.Parameters[i], nameof(arguments));
+        }
+
+        ThrowIfTerminated();
+        EnsureHostStack();
+
+        int depth = _depth;
+        int frames = _frameCount;
+        int top = _stackTop;
+        if (_entries++ == 0 && Limits.MaxExecutionTime is { } time)
+        {
+            double ticks = time.TotalSeconds * Stopwatch.Frequency;
+            long now = Stopwatch.GetTimestamp();
+            _deadline = ticks < long.MaxValue - now ? now + (long)ticks : long.MaxValue;
+
+            // The clock is read when a slice ends, so this call must not inherit a longer one.
+            EndSlice();
+        }
+
+        try
+        {
+            int end = top + Math.Max(
+                FrameLayout.Width(type.Parameters.AsSpan()), FrameLayout.Width(type.Results.AsSpan()));
+            Reserve(end);
+            int slot = top;
+            foreach (WasmValue argument in arguments)
+            {
+                WriteValue(slot, argument);
+                slot += FrameLayout.Width(argument.Type);
+            }
+
+            if (function.Instance is { } instance)
+            {
+                Run(instance, Enter(function, instance, top), top);
+            }
+            else
+            {
+                CallHost(function, top, null);
+            }
+
+            slot = top;
+            for (int i = 0; i < results.Length; i++)
+            {
+                results[i] = ReadValue(slot, type.Results[i]);
+                slot += FrameLayout.Width(type.Results[i]);
+            }
+        }
+        finally
+        {
+            _depth = depth;
+            _frameCount = frames;
+            _stackTop = top;
+            if (--_entries == 0)
+            {
+                // Nothing left over may keep objects alive.
+                Array.Clear(_references, 0, _highWater);
+                Array.Clear(_frames, 0, _highFrames);
+                _highWater = 0;
+                _highFrames = 0;
+            }
+        }
+    }
+
+    private WasmValue ReadValue(int slot, WasmValueType type) => WasmValue.FromRaw(
+        type, _stack[slot], type == WasmValueType.V128 ? _stack[slot + 1] : 0, type.IsReference ? _references[slot] : null);
+
+    private void WriteValue(int slot, in WasmValue value)
+    {
+        if (value.Type.IsReference)
+        {
+            _references[slot] = value.Reference;
+            return;
+        }
+
+        _stack[slot] = value.RawLow;
+        if (value.Type == WasmValueType.V128)
+        {
+            _stack[slot + 1] = value.RawHigh;
+        }
+    }
+
+    private static void EnsureHostStack()
+    {
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
+        }
+    }
+
+    private void ThrowIfTerminated()
+    {
+        if (_terminated)
+        {
+            Traps.Limit(WasmLimitKind.Terminated, "The store was terminated.");
+        }
+    }
+
+    // Makes sure of the slots below end.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Reserve(long end)
+    {
+        if (end > _stack.Length)
+        {
+            GrowStack(end);
+        }
+
+        if (end > _highWater)
+        {
+            _highWater = (int)end;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowStack(long end)
+    {
+        if (end > Math.Min(Limits.MaxStackSlots, Array.MaxLength))
+        {
+            Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
+        }
+
+        int size = (int)Math.Min(
+            Math.Max(end, Math.Max(256, _stack.Length * 2L)), Math.Min(Limits.MaxStackSlots, Array.MaxLength));
+        if (!_stackCharge.TryResize(size * 16L))
+        {
+            Traps.Limit(WasmLimitKind.Memory, "The store's memory limit is reached.");
+        }
+
+        try
+        {
+            var stack = new ulong[size];
+            var references = new object?[size];
+            _stack.CopyTo(stack, 0);
+            _references.CopyTo(references, 0);
+            _stack = stack;
+            _references = references;
+        }
+        catch (OutOfMemoryException)
+        {
+            throw new WasmLimitException(WasmLimitKind.Memory, "The value stack could not be allocated.");
+        }
+    }
+
+    // Makes the frame of a WebAssembly function whose arguments are at fp. Inlined, like the other steps of a
+    // call, because calls are most of what some code does.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private FunctionCode Enter(WasmFunction function, WasmInstance instance, int fp)
+    {
+        FunctionCode code = function.Code ?? Prepare(function, instance);
+        int locals = code.LocalsEnd - code.ParameterSlots;
+        Count(1 + Work.ForSlots(locals));
+        if (_depth >= _maxCallDepth)
+        {
+            Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
+        }
+
+        Reserve((long)fp + code.FrameSlots);
+        if (locals != 0)
+        {
+            _stack.AsSpan(fp + code.ParameterSlots, locals).Clear();
+            if (code.HasReferenceLocals)
+            {
+                _references.AsSpan(fp + code.ParameterSlots, locals).Clear();
+            }
+        }
+
+        _depth++;
+        return code;
+    }
+
+    private static FunctionCode Prepare(WasmFunction function, WasmInstance instance)
+    {
+        ModuleData data = instance.Module.Data;
+        FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
+        int index = function.Index - data.ImportedFunctionCount;
+        FunctionCode? code = Volatile.Read(ref shared[index]);
+        if (code is null)
+        {
+            try
+            {
+                code = Translator.Translate(data, function.Index);
+            }
+            catch (OutOfMemoryException)
+            {
+                throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+            }
+
+            Volatile.Write(ref shared[index], code);
+        }
+
+        instance.CodeCharge.Grow(code.Bytes);
+        function.Code = code;
+        return code;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushFrame(WasmInstance instance, Instruction[] code, int pc, int fp)
+    {
+        if (_frameCount == _frames.Length)
+        {
+            // Enter refuses the call that would pass the depth limit, so this stays near it.
+            Array.Resize(ref _frames, Math.Max(16, _frames.Length * 2));
+        }
+
+        // A reference is stored only where it changes, which in recursion is seldom: storing one costs more than
+        // comparing it.
+        ref Frame frame = ref _frames[_frameCount++];
+        if (frame.Instance != instance)
+        {
+            frame.Instance = instance;
+        }
+
+        if (frame.Code != code)
+        {
+            frame.Code = code;
+        }
+
+        frame.Pc = pc;
+        frame.Base = fp;
+        if (_frameCount > _highFrames)
+        {
+            _highFrames = _frameCount;
+        }
+    }
+
+    // Calls a host function whose arguments are at fp, where its results go.
+    private void CallHost(WasmFunction function, int fp, WasmInstance? caller)
+    {
+        EnsureHostStack();
+        Count();
+        WasmFunctionType type = function.FunctionType;
+        int parameterCount = type.Parameters.Length;
+        int resultCount = type.Results.Length;
+        int start = _hostValueCount;
+        int end = start + parameterCount + resultCount;
+        if (end > _hostValues.Length)
+        {
+            // Callers further out keep their spans of the old array.
+            _hostValues = new WasmValue[Math.Max(end, Math.Max(16, _hostValues.Length * 2))];
+        }
+
+        WasmValue[] values = _hostValues;
+        Span<WasmValue> arguments = values.AsSpan(start, parameterCount);
+        Span<WasmValue> results = values.AsSpan(start + parameterCount, resultCount);
+        int slot = fp;
+        for (int i = 0; i < parameterCount; i++)
+        {
+            arguments[i] = ReadValue(slot, type.Parameters[i]);
+            slot += FrameLayout.Width(type.Parameters[i]);
+        }
+
+        for (int i = 0; i < resultCount; i++)
+        {
+            results[i] = WasmValue.Default(type.Results[i]);
+        }
+
+        int top = _stackTop;
+        _stackTop = fp;
+        _hostValueCount = end;
+        try
+        {
+            function.Host!(new WasmCaller(this, caller), arguments, results);
+            slot = fp;
+            for (int i = 0; i < resultCount; i++)
+            {
+                WasmValue result = results[i];
+                if (result.Type != type.Results[i] || (result.Type == WasmValueType.FuncRef && result.Reference is WasmFunction f && f.Store != this))
+                {
+                    throw new InvalidOperationException(
+                        $"A host function returned {result.Type} of the wrong type or store, not {type.Results[i]}.");
+                }
+
+                WriteValue(slot, result);
+                slot += FrameLayout.Width(result.Type);
+            }
+        }
+        finally
+        {
+            _stackTop = top;
+            _hostValueCount = start;
+            values.AsSpan(start, end - start).Clear();
+        }
+    }
+
+    private int GrowMemory(WasmInstance instance, uint delta)
+    {
+        WasmMemory memory = instance.Memory!;
+        long pages = memory.PageCount;
+        if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
+        {
+            // The new array is zeroed and the old bytes copied: charged before either happens.
+            Count(Work.ForBytes((pages + delta) * WasmMemory.PageSize));
+        }
+
+        // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
+        // released afterwards, or each growth would start higher than the one before.
+        int top = _stackTop;
+        int high = _highWater;
+        _stackTop = high;
+        try
+        {
+            return (int)memory.Grow(delta);
+        }
+        finally
+        {
+            _stackTop = top;
+            if (_highWater > high)
+            {
+                Array.Clear(_references, high, _highWater - high);
+                _highWater = high;
+            }
+        }
+    }
+
+    // Puts what is left of the slice back, so that the next unit of work asks for a new one.
+    private void EndSlice()
+    {
+        _reserve += _fuel;
+        _sinceCheckpoint += _slice - _fuel;
+        _fuel = 0;
+        _slice = 0;
+    }
+
+    // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Count(long units = 1)
+    {
+        if ((_fuel -= units) < 0 || _terminated)
+        {
+            Refill();
+        }
+    }
+
+    private void Refill()
+    {
+        // The units the last slice did not cover.
+        long owed = Math.Max(0, -_fuel);
+        _fuel = 0;
+        ThrowIfTerminated();
+        _sinceCheckpoint += _slice;
+        _slice = 0;
+        if (_sinceCheckpoint >= CheckpointInterval)
+        {
+            _sinceCheckpoint = 0;
+            Checkpoint?.Invoke();
+        }
+
+        bool timed = Limits.MaxExecutionTime is not null;
+        if (timed && Stopwatch.GetTimestamp() >= _deadline)
+        {
+            Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
+        }
+
+        if (_reserve <= 0 || owed > _reserve)
+        {
+            _reserve = 0;
+            Traps.Limit(WasmLimitKind.Work, "The work budget ran out.");
+        }
+
+        long slice = Math.Max(1, CheckpointInterval - _sinceCheckpoint);
+        if (timed)
+        {
+            slice = Math.Min(slice, 1000);
+        }
+
+        slice = Math.Min(_reserve, Math.Max(owed, slice));
+        _slice = slice;
+        _reserve -= slice;
+        _fuel = slice - owed;
+    }
+
+    // Fields, so that using them in the interpreter's loop needs no inlining.
+    private struct Frame
+    {
+        public WasmInstance Instance;
+        public Instruction[] Code;
+        public int Pc;
+        public int Base;
+    }
+}
