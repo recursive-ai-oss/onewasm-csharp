@@ -25,6 +25,7 @@ public sealed partial class WasmStore
         Limits = limits ?? WasmLimits.Default;
         _account = new Account(Limits.MaxStoreBytes);
         _stackCharge = new Charge(_account);
+        _typeCharge = new Charge(_account);
         _reserve = Math.Max(0, Limits.MaxWork);
         _maxCallDepth = Limits.MaxCallDepth;
     }
@@ -87,7 +88,9 @@ public sealed partial class WasmStore
     public WasmTag CreateTag(WasmTagType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return new WasmTag(this, type);
+        var charge = new Charge(_account);
+        charge.Grow(96 + type.Parameters.Length);
+        return new WasmTag(this, type) { Charge = charge };
     }
 
     /// <summary>Links a module's imports, creates its memories, tables and globals, and runs its start function.</summary>
@@ -209,7 +212,15 @@ public sealed partial class WasmStore
     {
         ArgumentNullException.ThrowIfNull(type);
         CheckValue(value, type.ValueType, nameof(value));
-        return new WasmGlobal(this, type) { Low = value.RawLow, High = value.RawHigh, Reference = value.Reference };
+        var charge = new Charge(_account);
+        charge.Grow(64);
+        return new WasmGlobal(this, type)
+        {
+            Low = value.RawLow,
+            High = value.RawHigh,
+            Reference = value.Reference,
+            Charge = charge,
+        };
     }
 
     /// <summary>Makes a host function that works on raw values; this is the fastest form.</summary>
@@ -217,7 +228,9 @@ public sealed partial class WasmStore
     {
         ArgumentNullException.ThrowIfNull(type);
         ArgumentNullException.ThrowIfNull(callback);
-        return new WasmFunction(this, type, 0) { Host = callback, TypeId = TypeId(type) };
+        var charge = new Charge(_account);
+        charge.Grow(160);
+        return new WasmFunction(this, type, 0) { Host = callback, TypeId = TypeId(type), Charge = charge };
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>

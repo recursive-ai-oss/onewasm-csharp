@@ -48,7 +48,7 @@ public sealed class WasmInstance
 
     internal bool[] DroppedData { get; }
 
-    /// <summary>What the translations of its functions are charged to.</summary>
+    /// <summary>What the instance, its functions and globals and their translations are charged to.</summary>
     internal Charge CodeCharge { get; }
 
     internal void SetExports(WasmExport[] exports)

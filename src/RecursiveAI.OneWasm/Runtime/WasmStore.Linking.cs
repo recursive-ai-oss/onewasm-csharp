@@ -10,7 +10,9 @@ public sealed partial class WasmStore
     {
         ThrowIfTerminated();
         ModuleData data = module.Data;
-        var instance = new WasmInstance(this, module, new Charge(_account));
+        var charge = new Charge(_account);
+        charge.Grow(InstanceBytes(data));
+        var instance = new WasmInstance(this, module, charge);
         for (int i = 0; i < data.Types.Length; i++)
         {
             instance.TypeIds[i] = TypeId(data.Types[i]);
@@ -52,7 +54,11 @@ public sealed partial class WasmStore
 
         for (; tags < instance.Tags.Length; tags++)
         {
-            instance.Tags[tags] = CreateTag(new WasmTagType(data.Types[data.Tags[tags]].Parameters.AsSpan()));
+            // Its charge is part of the instance's, which lasts as long as any of these tags.
+            instance.Tags[tags] = new WasmTag(this, new WasmTagType(data.Types[data.Tags[tags]].Parameters.AsSpan()))
+            {
+                Charge = charge,
+            };
         }
 
         for (; functions < instance.Functions.Length; functions++)
@@ -69,7 +75,14 @@ public sealed partial class WasmStore
         {
             GlobalEntry entry = data.Globals[globals];
             WasmValue value = ConstantEvaluator.Evaluate(instance, entry.Initializer, entry.Type.ValueType);
-            instance.Globals[globals] = CreateGlobal(entry.Type, value);
+            // Its charge is part of the instance's, which lasts as long as any of these globals.
+            instance.Globals[globals] = new WasmGlobal(this, entry.Type)
+            {
+                Low = value.RawLow,
+                High = value.RawHigh,
+                Reference = value.Reference,
+                Charge = charge,
+            };
         }
 
         if (data.Memories.Length > data.ImportedMemoryCount)
@@ -100,6 +113,33 @@ public sealed partial class WasmStore
         }
 
         return instance;
+    }
+
+    // About what the objects and arrays of an instance take, charged before any is made. Memories and tables
+    // charge their contents themselves.
+    private static long InstanceBytes(ModuleData data)
+    {
+        long bytes = 256
+            + (8L * data.FunctionTypes.Length) + (80L * (data.FunctionTypes.Length - data.ImportedFunctionCount))
+            + (8L * data.Globals.Length) + (64L * (data.Globals.Length - data.ImportedGlobalCount))
+            + (8L * data.Tables.Length) + (96L * (data.Tables.Length - data.ImportedTableCount))
+            + (96L * (data.Memories.Length - data.ImportedMemoryCount))
+            + (4L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length
+            + (8L * data.Tags.Length);
+        for (int i = data.ImportedTagCount; i < data.Tags.Length; i++)
+        {
+            bytes += 96 + data.Types[data.Tags[i]].Parameters.Length;
+        }
+
+        foreach (ElementSegment segment in data.Elements)
+        {
+            // The references of a segment that is not passive are dropped during instantiation.
+            bytes += 32 + (segment.Mode == SegmentMode.Passive
+                ? 8L * (segment.Functions?.Length ?? segment.Expressions!.Length)
+                : 0);
+        }
+
+        return bytes;
     }
 
     private static bool Matches(WasmExtern value, WasmExternType required) => (value.Type, required) switch
