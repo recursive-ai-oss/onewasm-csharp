@@ -1,9 +1,15 @@
+using System.Diagnostics;
+
 namespace RecursiveAI.OneWasm.Runtime;
 
 /// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
 internal sealed class Account(long limit)
 {
     private long _bytes;
+
+    // Since the last full collection: the bytes added, and when it was.
+    private long _added;
+    private long _collectedAt;
 
     public long Bytes => Interlocked.Read(ref _bytes);
 
@@ -17,15 +23,28 @@ internal sealed class Account(long limit)
 
         if (Interlocked.Add(ref _bytes, bytes) <= limit)
         {
+            _added += bytes;
             return true;
+        }
+
+        // A full collection is slow and a module can ask again and again, so it is not repeated until there is
+        // new allocation that could have become garbage, or some time has passed.
+        if (_collectedAt != 0 && _added < Math.Min(limit / 16, 64 << 20)
+            && Stopwatch.GetElapsedTime(_collectedAt) < TimeSpan.FromSeconds(1))
+        {
+            Interlocked.Add(ref _bytes, -bytes);
+            return false;
         }
 
         // What is no longer reachable gives its charge back when it is finalized.
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+        _collectedAt = Stopwatch.GetTimestamp();
+        _added = 0;
         if (Bytes <= limit)
         {
+            _added = bytes;
             return true;
         }
 
