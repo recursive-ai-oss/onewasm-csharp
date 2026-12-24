@@ -23,6 +23,13 @@ public sealed partial class WasmStore
     // What an interpreter loop entered from compiled code takes.
     private const int InterpreterStackBytes = 1024;
 
+    // Calls between interpreted functions take no host stack, but each change from compiled code to the
+    // interpreter and back does, and which functions are compiled depends on timing. So this many changes, one
+    // inside another, and what is further in stays interpreted: _hostStack at NoCompiledCode refuses it all.
+    private const int MaxTierChanges = 8;
+    private const int NoCompiledCode = int.MaxValue / 2;
+    private int _tierChanges;
+
     // The work between two looks for a hot loop, at most.
     private const int SliceWhenCompiling = 10_000;
 
@@ -94,18 +101,27 @@ public sealed partial class WasmStore
         FunctionCode code = Enter(callee, instance, fp);
         if (!TryRunCompiled(callee, instance, code, fp))
         {
-            Interpret(instance, code, fp);
+            Interpret(instance, code, fp, stay: false);
         }
     }
 
-    // Runs a function just entered in the interpreter, on behalf of compiled code.
-    private void Interpret(WasmInstance instance, FunctionCode code, int fp)
+    // Runs a function just entered in the interpreter, on behalf of compiled code. With stay, or after too many
+    // changes of tier, nothing it calls is compiled code.
+    private void Interpret(WasmInstance instance, FunctionCode code, int fp, bool stay)
     {
         int stack = _hostStack;
         EnsureHostStack();
-        _hostStack = stack + InterpreterStackBytes;
-        Run(instance, code, fp);
-        _hostStack = stack;
+        _hostStack = stay || _tierChanges >= MaxTierChanges ? NoCompiledCode : stack + InterpreterStackBytes;
+        _tierChanges++;
+        try
+        {
+            Run(instance, code, fp);
+        }
+        finally
+        {
+            _tierChanges--;
+            _hostStack = stack;
+        }
     }
 
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
@@ -162,6 +178,14 @@ public sealed partial class WasmStore
     {
         int stack = _hostStack;
         if (stack + body.StackBytes > HostStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            return false;
+        }
+
+        // A method without a direct one, which may call itself through the store, asks for the room a direct call
+        // does, at the same steps: what it hands over to at the bottom needs it. One with a direct method does that
+        // itself.
+        if (body.Direct is null && stack + body.StackBytes > _hostLimit && !MoreHostStack(stack + body.StackBytes))
         {
             return false;
         }
@@ -474,7 +498,10 @@ public sealed partial class WasmStore
     private void InterpretDirect(WasmInstance instance, int function, int fp)
     {
         WasmFunction callee = instance.Functions[function];
-        Interpret(instance, Enter(callee, instance, fp), fp);
+
+        // The thread is running low, or the budget is spent: going back to compiled code further in would take
+        // more of the stack, turn after turn.
+        Interpret(instance, Enter(callee, instance, fp), fp, stay: true);
     }
 
     // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.

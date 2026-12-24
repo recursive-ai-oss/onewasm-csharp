@@ -116,7 +116,7 @@ public class ThreadTests
                 {
                     action(instance, index);
                 }
-                catch (Exception e) when (e is WasmException or Xunit.Sdk.XunitException)
+                catch (Exception e)
                 {
                     lock (errors)
                     {
@@ -202,12 +202,14 @@ public class ThreadTests
         Assert.Equal(0, memory.WaiterCount);
 
         int result = -1;
-        var waiter = new Thread(() => result = instance.Call("wait", 100, long.MaxValue).AsInt32());
+        Exception? error = null;
+        var waiter = new Thread(() => error = Record.Exception(() => result = instance.Call("wait", 100, long.MaxValue).AsInt32()));
         waiter.Start();
         Assert.True(SpinWait.SpinUntil(() => memory.WaiterCount == 1, TimeSpan.FromSeconds(30)));
         Assert.Equal(0, memory.Notify(104, 1));
         Assert.Equal(1, memory.Notify(100, uint.MaxValue));
         waiter.Join();
+        Assert.Null(error);
         Assert.Equal(0, result);
     }
 
