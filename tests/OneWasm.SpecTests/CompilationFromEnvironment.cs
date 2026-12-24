@@ -14,7 +14,7 @@ internal static class CompilationFromEnvironment
         if (Environment.GetEnvironmentVariable("ONEWASM_COMPILATION") == "Loops")
         {
             WasmStore.DefaultCallThreshold = int.MaxValue;
-            WasmStore.DefaultLoopThreshold = 0;
+            WasmStore.DefaultCompileLoopsAtOnce = true;
             WasmStore.DefaultCompileInBackground = false;
             WasmStore.ThrowOnCompileFailure = true;
         }

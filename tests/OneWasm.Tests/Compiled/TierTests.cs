@@ -34,7 +34,7 @@ public class TierTests
         Compilation = WasmCompilation.Auto,
         CompileInBackground = false,
         CallThreshold = int.MaxValue,
-        LoopThreshold = 0,
+        CompileLoopsAtOnce = true,
     };
 
     [Theory]
@@ -123,7 +123,7 @@ public class TierTests
     [Fact]
     public void BackgroundCompilingTakesOverWhenReady()
     {
-        var store = new WasmStore { Compilation = WasmCompilation.Auto, CallThreshold = 2, LoopThreshold = 10 };
+        var store = new WasmStore { Compilation = WasmCompilation.Auto, CallThreshold = 2 };
         WasmInstance instance = Wat.Load(Loops, store: store);
         for (int i = 0; i < 1000 && instance.GetFunction("down").Compiled is null; i++)
         {

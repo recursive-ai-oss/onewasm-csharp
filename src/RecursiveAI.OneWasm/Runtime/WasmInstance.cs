@@ -27,16 +27,16 @@ public sealed class WasmInstance
     }
 
     // The index spaces of the module, imports first.
-    internal WasmFunction[] Functions { get; }
+    internal readonly WasmFunction[] Functions;
 
     internal WasmTable[] Tables { get; }
 
-    internal WasmGlobal[] Globals { get; }
+    internal readonly WasmGlobal[] Globals;
 
     /// <summary>The one memory, or null.</summary>
-    internal WasmMemory? Memory { get; set; }
+    internal WasmMemory? Memory;
 
-    internal byte[] MemoryBytes => Memory?.Buffer ?? [];
+    internal byte[] MemoryBytes => Memory?.Bytes ?? [];
 
     internal int[] TypeIds { get; }
 

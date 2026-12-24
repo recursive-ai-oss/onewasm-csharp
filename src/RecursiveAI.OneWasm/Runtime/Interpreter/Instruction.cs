@@ -33,9 +33,6 @@ internal sealed class FunctionCode
     /// <summary>The first instruction of each loop, in the order the decoder reports the loops.</summary>
     public required int[] LoopStarts { get; init; }
 
-    /// <summary>Loop turns left before the interpreter looks for compiled code.</summary>
-    public int LoopCountdown;
-
     public Compiled.Tiering Tiering { get; } = new();
 
     public long Bytes => 64 + (Instructions.LongLength * 16) + (LoopStarts.Length * 4L);

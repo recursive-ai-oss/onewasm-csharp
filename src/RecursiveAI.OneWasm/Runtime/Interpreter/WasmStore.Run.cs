@@ -9,18 +9,56 @@ namespace RecursiveAI.OneWasm;
 /// <content>The interpreter's dispatch loop.</content>
 public sealed partial class WasmStore
 {
-    // Where the effective address is out of bounds, so is its end: the sum of two 32-bit values and a size fits.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Address(byte[] memory, ulong slot, int offset, int size)
-    {
-        ulong address = (ulong)(uint)slot + (uint)offset;
-        if (address + (uint)size > (ulong)memory.Length)
-        {
-            Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
-        }
 
-        return (int)address;
-    }
+    private static readonly byte[] NoMemory = [];
+
+    // Operations of one or two numbers that are rare enough to cost a call.
+    private static ulong Compute(Op op, ulong left, ulong right) => op switch
+    {
+        Op.I32DivS => (uint)Numerics.DivideSigned((int)left, (int)right),
+        Op.I32DivU => (uint)left / Numerics.Divisor((uint)right),
+        Op.I32RemS => (uint)Numerics.RemainderSigned((int)left, (int)right),
+        Op.I32RemU => (uint)left % Numerics.Divisor((uint)right),
+        Op.I32Rotl => BitOperations.RotateLeft((uint)left, (int)right),
+        Op.I32Rotr => BitOperations.RotateRight((uint)left, (int)right),
+        Op.I64DivS => (ulong)Numerics.DivideSigned((long)left, (long)right),
+        Op.I64DivU => left / Numerics.Divisor(right),
+        Op.I64RemS => (ulong)Numerics.RemainderSigned((long)left, (long)right),
+        Op.I64RemU => left % Numerics.Divisor(right),
+        Op.I64Rotl => BitOperations.RotateLeft(left, (int)right),
+        Op.I64Rotr => BitOperations.RotateRight(left, (int)right),
+        Op.I32Clz => (uint)BitOperations.LeadingZeroCount((uint)left),
+        Op.I32Ctz => (uint)BitOperations.TrailingZeroCount((uint)left | 0x1_0000_0000UL),
+        Op.I32Popcnt => (uint)BitOperations.PopCount((uint)left),
+        Op.I64Clz => (uint)BitOperations.LeadingZeroCount(left),
+        Op.I64Ctz => left == 0 ? 64UL : (uint)BitOperations.TrailingZeroCount(left),
+        Op.I64Popcnt => (uint)BitOperations.PopCount(left),
+        Op.I32TruncF32S => (uint)Numerics.ToInt32(Numerics.Single(left)),
+        Op.I32TruncF32U => Numerics.ToUInt32(Numerics.Single(left)),
+        Op.I32TruncF64S => (uint)Numerics.ToInt32(Numerics.Double(left)),
+        Op.I32TruncF64U => Numerics.ToUInt32(Numerics.Double(left)),
+        Op.I64TruncF32S => (ulong)Numerics.ToInt64(Numerics.Single(left)),
+        Op.I64TruncF32U => Numerics.ToUInt64(Numerics.Single(left)),
+        Op.I64TruncF64S => (ulong)Numerics.ToInt64(Numerics.Double(left)),
+        Op.I64TruncF64U => Numerics.ToUInt64(Numerics.Double(left)),
+
+        // .NET's float to integer casts saturate and give 0 for NaN, which is what these ask for.
+        Op.I32TruncSatF32S => (uint)(int)Numerics.Single(left),
+        Op.I32TruncSatF32U => (uint)Numerics.Single(left),
+        Op.I32TruncSatF64S => (uint)(int)Numerics.Double(left),
+        Op.I32TruncSatF64U => (uint)Numerics.Double(left),
+        Op.I64TruncSatF32S => (ulong)(long)Numerics.Single(left),
+        Op.I64TruncSatF32U => (ulong)Numerics.Single(left),
+        Op.I64TruncSatF64S => (ulong)(long)Numerics.Double(left),
+        Op.I64TruncSatF64U => (ulong)Numerics.Double(left),
+        Op.F32ConvertI32S => BitConverter.SingleToUInt32Bits((int)left),
+        Op.F32ConvertI32U => BitConverter.SingleToUInt32Bits((uint)left),
+        Op.F32ConvertI64S => BitConverter.SingleToUInt32Bits((long)left),
+        Op.F32ConvertI64U => BitConverter.SingleToUInt32Bits(left),
+        Op.F64ConvertI64S => BitConverter.DoubleToUInt64Bits((long)left),
+        Op.F64ConvertI64U => BitConverter.DoubleToUInt64Bits(left),
+        _ => throw new InvalidOperationException($"No such operation: {op}."),
+    };
 
     /// <summary>
     /// Runs the function whose frame has just been entered at <paramref name="fp"/> until it returns, with
@@ -39,109 +77,251 @@ public sealed partial class WasmStore
         Span<ulong> f;
         object?[] refs;
         byte[] memory;
+        ulong address;
+        float single;
+        double number;
 
     Reload:
         f = _stack.AsSpan(fp);
         refs = _references;
-        memory = instance.MemoryBytes;
+        memory = instance.Memory is { } linear ? linear.Bytes : NoMemory;
 
         while (true)
         {
             ref readonly Instruction i = ref code[pc++];
             switch (i.Op)
             {
-                case Op.Const: f[i.A] = (uint)i.B | ((ulong)(uint)i.C << 32); continue;
                 case Op.Copy: f[i.A] = f[i.B]; continue;
-
+                case Op.Const: f[i.A] = (uint)i.B | ((ulong)(uint)i.C << 32); continue;
+                case Op.I32AddImm: f[i.A] = (uint)f[i.B] + (uint)i.C; continue;
                 case Op.I32Add: f[i.A] = (uint)f[i.B] + (uint)f[i.C]; continue;
                 case Op.I32Sub: f[i.A] = (uint)f[i.B] - (uint)f[i.C]; continue;
-                case Op.I32Mul: f[i.A] = (uint)f[i.B] * (uint)f[i.C]; continue;
-                case Op.I32DivS: f[i.A] = (uint)Numerics.DivideSigned((int)f[i.B], (int)f[i.C]); continue;
-                case Op.I32DivU: f[i.A] = (uint)f[i.B] / Numerics.Divisor((uint)f[i.C]); continue;
-                case Op.I32RemS: f[i.A] = (uint)Numerics.RemainderSigned((int)f[i.B], (int)f[i.C]); continue;
-                case Op.I32RemU: f[i.A] = (uint)f[i.B] % Numerics.Divisor((uint)f[i.C]); continue;
-                case Op.I32And: f[i.A] = f[i.B] & f[i.C]; continue;
-                case Op.I32Or: f[i.A] = f[i.B] | f[i.C]; continue;
-                case Op.I32Xor: f[i.A] = f[i.B] ^ f[i.C]; continue;
-                case Op.I32Shl: f[i.A] = (uint)f[i.B] << (int)f[i.C]; continue;
-                case Op.I32ShrS: f[i.A] = (uint)((int)f[i.B] >> (int)f[i.C]); continue;
-                case Op.I32ShrU: f[i.A] = (uint)f[i.B] >> (int)f[i.C]; continue;
-                case Op.I32Rotl: f[i.A] = BitOperations.RotateLeft((uint)f[i.B], (int)f[i.C]); continue;
-                case Op.I32Rotr: f[i.A] = BitOperations.RotateRight((uint)f[i.B], (int)f[i.C]); continue;
-
-                case Op.I64Add: f[i.A] = f[i.B] + f[i.C]; continue;
-                case Op.I64Sub: f[i.A] = f[i.B] - f[i.C]; continue;
-                case Op.I64Mul: f[i.A] = f[i.B] * f[i.C]; continue;
-                case Op.I64DivS: f[i.A] = (ulong)Numerics.DivideSigned((long)f[i.B], (long)f[i.C]); continue;
-                case Op.I64DivU: f[i.A] = f[i.B] / Numerics.Divisor(f[i.C]); continue;
-                case Op.I64RemS: f[i.A] = (ulong)Numerics.RemainderSigned((long)f[i.B], (long)f[i.C]); continue;
-                case Op.I64RemU: f[i.A] = f[i.B] % Numerics.Divisor(f[i.C]); continue;
-                case Op.I64And: f[i.A] = f[i.B] & f[i.C]; continue;
-                case Op.I64Or: f[i.A] = f[i.B] | f[i.C]; continue;
-                case Op.I64Xor: f[i.A] = f[i.B] ^ f[i.C]; continue;
-                case Op.I64Shl: f[i.A] = f[i.B] << (int)f[i.C]; continue;
-                case Op.I64ShrS: f[i.A] = (ulong)((long)f[i.B] >> (int)f[i.C]); continue;
-                case Op.I64ShrU: f[i.A] = f[i.B] >> (int)f[i.C]; continue;
-                case Op.I64Rotl: f[i.A] = BitOperations.RotateLeft(f[i.B], (int)f[i.C]); continue;
-                case Op.I64Rotr: f[i.A] = BitOperations.RotateRight(f[i.B], (int)f[i.C]); continue;
-
-                case Op.I64Eq: f[i.A] = f[i.B] == f[i.C] ? 1UL : 0; continue;
-                case Op.I64Ne: f[i.A] = f[i.B] != f[i.C] ? 1UL : 0; continue;
-                case Op.I64LtS: f[i.A] = (long)f[i.B] < (long)f[i.C] ? 1UL : 0; continue;
-                case Op.I64LtU: f[i.A] = f[i.B] < f[i.C] ? 1UL : 0; continue;
-                case Op.I64GtS: f[i.A] = (long)f[i.B] > (long)f[i.C] ? 1UL : 0; continue;
-                case Op.I64GtU: f[i.A] = f[i.B] > f[i.C] ? 1UL : 0; continue;
-                case Op.I64LeS: f[i.A] = (long)f[i.B] <= (long)f[i.C] ? 1UL : 0; continue;
-                case Op.I64LeU: f[i.A] = f[i.B] <= f[i.C] ? 1UL : 0; continue;
-                case Op.I64GeS: f[i.A] = (long)f[i.B] >= (long)f[i.C] ? 1UL : 0; continue;
-                case Op.I64GeU: f[i.A] = f[i.B] >= f[i.C] ? 1UL : 0; continue;
-
-                case Op.F32Eq: f[i.A] = Numerics.Single(f[i.B]) == Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F32Ne: f[i.A] = Numerics.Single(f[i.B]) != Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F32Lt: f[i.A] = Numerics.Single(f[i.B]) < Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F32Gt: f[i.A] = Numerics.Single(f[i.B]) > Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F32Le: f[i.A] = Numerics.Single(f[i.B]) <= Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F32Ge: f[i.A] = Numerics.Single(f[i.B]) >= Numerics.Single(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Eq: f[i.A] = Numerics.Double(f[i.B]) == Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Ne: f[i.A] = Numerics.Double(f[i.B]) != Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Lt: f[i.A] = Numerics.Double(f[i.B]) < Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Gt: f[i.A] = Numerics.Double(f[i.B]) > Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Le: f[i.A] = Numerics.Double(f[i.B]) <= Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-                case Op.F64Ge: f[i.A] = Numerics.Double(f[i.B]) >= Numerics.Double(f[i.C]) ? 1UL : 0; continue;
-
-                case Op.F32Add: f[i.A] = Numerics.Bits(Numerics.Single(f[i.B]) + Numerics.Single(f[i.C])); continue;
-                case Op.F32Sub: f[i.A] = Numerics.Bits(Numerics.Single(f[i.B]) - Numerics.Single(f[i.C])); continue;
-                case Op.F32Mul: f[i.A] = Numerics.Bits(Numerics.Single(f[i.B]) * Numerics.Single(f[i.C])); continue;
-                case Op.F32Div: f[i.A] = Numerics.Bits(Numerics.Single(f[i.B]) / Numerics.Single(f[i.C])); continue;
-                case Op.F32Min: f[i.A] = Numerics.Bits(MathF.Min(Numerics.Single(f[i.B]), Numerics.Single(f[i.C]))); continue;
-                case Op.F32Max: f[i.A] = Numerics.Bits(MathF.Max(Numerics.Single(f[i.B]), Numerics.Single(f[i.C]))); continue;
-                case Op.F32Copysign: f[i.A] = ((uint)f[i.B] & 0x7FFF_FFFF) | ((uint)f[i.C] & 0x8000_0000); continue;
-                case Op.F64Add: f[i.A] = Numerics.Bits(Numerics.Double(f[i.B]) + Numerics.Double(f[i.C])); continue;
-                case Op.F64Sub: f[i.A] = Numerics.Bits(Numerics.Double(f[i.B]) - Numerics.Double(f[i.C])); continue;
-                case Op.F64Mul: f[i.A] = Numerics.Bits(Numerics.Double(f[i.B]) * Numerics.Double(f[i.C])); continue;
-                case Op.F64Div: f[i.A] = Numerics.Bits(Numerics.Double(f[i.B]) / Numerics.Double(f[i.C])); continue;
-                case Op.F64Min: f[i.A] = Numerics.Bits(Math.Min(Numerics.Double(f[i.B]), Numerics.Double(f[i.C]))); continue;
-                case Op.F64Max: f[i.A] = Numerics.Bits(Math.Max(Numerics.Double(f[i.B]), Numerics.Double(f[i.C]))); continue;
-                case Op.F64Copysign: f[i.A] = (f[i.B] & 0x7FFF_FFFF_FFFF_FFFF) | (f[i.C] & 0x8000_0000_0000_0000); continue;
-
-                case Op.I32AddImm: f[i.A] = (uint)f[i.B] + (uint)i.C; continue;
                 case Op.I32SubImm: f[i.A] = (uint)f[i.B] - (uint)i.C; continue;
+                case Op.I32Mul: f[i.A] = (uint)f[i.B] * (uint)f[i.C]; continue;
                 case Op.I32MulImm: f[i.A] = (uint)f[i.B] * (uint)i.C; continue;
+                case Op.I32And: f[i.A] = f[i.B] & f[i.C]; continue;
                 case Op.I32AndImm: f[i.A] = (uint)f[i.B] & (uint)i.C; continue;
+                case Op.I32Or: f[i.A] = f[i.B] | f[i.C]; continue;
                 case Op.I32OrImm: f[i.A] = (uint)f[i.B] | (uint)i.C; continue;
+                case Op.I32Xor: f[i.A] = f[i.B] ^ f[i.C]; continue;
                 case Op.I32XorImm: f[i.A] = (uint)f[i.B] ^ (uint)i.C; continue;
+                case Op.I32Shl: f[i.A] = (uint)f[i.B] << (int)f[i.C]; continue;
                 case Op.I32ShlImm: f[i.A] = (uint)f[i.B] << i.C; continue;
+                case Op.I32ShrS: f[i.A] = (uint)((int)f[i.B] >> (int)f[i.C]); continue;
                 case Op.I32ShrSImm: f[i.A] = (uint)((int)f[i.B] >> i.C); continue;
+                case Op.I32ShrU: f[i.A] = (uint)f[i.B] >> (int)f[i.C]; continue;
                 case Op.I32ShrUImm: f[i.A] = (uint)f[i.B] >> i.C; continue;
-                case Op.I64AddImm: f[i.A] = f[i.B] + (ulong)(long)i.C; continue;
-                case Op.I64SubImm: f[i.A] = f[i.B] - (ulong)(long)i.C; continue;
-                case Op.I64MulImm: f[i.A] = f[i.B] * (ulong)(long)i.C; continue;
-                case Op.I64AndImm: f[i.A] = f[i.B] & (ulong)(long)i.C; continue;
-                case Op.I64OrImm: f[i.A] = f[i.B] | (ulong)(long)i.C; continue;
-                case Op.I64XorImm: f[i.A] = f[i.B] ^ (ulong)(long)i.C; continue;
-                case Op.I64ShlImm: f[i.A] = f[i.B] << i.C; continue;
-                case Op.I64ShrSImm: f[i.A] = (ulong)((long)f[i.B] >> i.C); continue;
-                case Op.I64ShrUImm: f[i.A] = f[i.B] >> i.C; continue;
+
+                case Op.BranchI32Eq: if (!((uint)f[i.A] == (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32Ne: if (!((uint)f[i.A] != (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LtS: if (!((int)f[i.A] < (int)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LtU: if (!((uint)f[i.A] < (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GtS: if (!((int)f[i.A] > (int)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GtU: if (!((uint)f[i.A] > (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LeS: if (!((int)f[i.A] <= (int)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LeU: if (!((uint)f[i.A] <= (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GeS: if (!((int)f[i.A] >= (int)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GeU: if (!((uint)f[i.A] >= (uint)f[i.B])) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32EqImm: if (!((uint)f[i.A] == (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32NeImm: if (!((uint)f[i.A] != (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LtSImm: if (!((int)f[i.A] < (int)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LtUImm: if (!((uint)f[i.A] < (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GtSImm: if (!((int)f[i.A] > (int)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GtUImm: if (!((uint)f[i.A] > (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LeSImm: if (!((int)f[i.A] <= (int)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32LeUImm: if (!((uint)f[i.A] <= (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GeSImm: if (!((int)f[i.A] >= (int)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.BranchI32GeUImm: if (!((uint)f[i.A] >= (uint)i.B)) { continue; } target = i.C; goto Taken;
+                case Op.Jump: target = i.C; goto Taken;
+                case Op.BranchIfNonZero: if ((uint)f[i.A] == 0) { continue; } target = i.C; goto Taken;
+                case Op.BranchIfZero: if ((uint)f[i.A] != 0) { continue; } target = i.C; goto Taken;
+                case Op.MoveJump: f[i.A] = f[i.B]; target = i.C; goto Taken;
+
+                case Op.Load32:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 4 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = BinaryPrimitives.ReadUInt32LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 4));
+                    continue;
+                case Op.Load64:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 8 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = BinaryPrimitives.ReadUInt64LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 8));
+                    continue;
+                case Op.Load8U:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 1 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = memory[(int)address];
+                    continue;
+                case Op.Load8S:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 1 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = (ulong)(sbyte)memory[(int)address];
+                    continue;
+                case Op.Store32:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 4 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    BinaryPrimitives.WriteUInt32LittleEndian(memory.AsSpan((int)address), (uint)f[i.B]);
+                    continue;
+                case Op.Store64:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 8 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    BinaryPrimitives.WriteUInt64LittleEndian(memory.AsSpan((int)address), f[i.B]);
+                    continue;
+                case Op.Store8:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 1 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    memory[(int)address] = (byte)f[i.B];
+                    continue;
+                case Op.Store8Imm:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 1 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    memory[(int)address] = (byte)i.B;
+                    continue;
+                case Op.Load16U:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 2 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = BinaryPrimitives.ReadUInt16LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 2));
+                    continue;
+                case Op.Load16S:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 2 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = (ulong)BinaryPrimitives.ReadInt16LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 2));
+                    continue;
+                case Op.Load32S:
+                    address = (ulong)(uint)f[i.B] + (uint)i.C;
+                    if (address + 4 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    f[i.A] = (ulong)BinaryPrimitives.ReadInt32LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 4));
+                    continue;
+                case Op.Store16:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 2 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    BinaryPrimitives.WriteUInt16LittleEndian(memory.AsSpan((int)address), (ushort)f[i.B]);
+                    continue;
+                case Op.Store32Imm:
+                    address = (ulong)(uint)f[i.A] + (uint)i.C;
+                    if (address + 4 > (ulong)memory.Length)
+                    {
+                        goto OutOfBounds;
+                    }
+
+                    BinaryPrimitives.WriteInt32LittleEndian(memory.AsSpan((int)address), i.B);
+                    continue;
+
+                case Op.Return: goto Return;
+                case Op.ReturnOne: f[0] = f[i.A]; goto Return;
+
+                case Op.Call:
+                    callee = instance.Functions[i.B];
+                    calleeBase = fp + i.A;
+                    goto Call;
+                case Op.CallIndirect:
+                    callee = IndirectCallee(instance, 0, (uint)f[i.C], i.B);
+                    calleeBase = fp + i.A;
+                    goto Call;
+                case Op.CallIndirectTable:
+                    callee = IndirectCallee(instance, code[pc++].A, (uint)f[i.C], i.B);
+                    calleeBase = fp + i.A;
+                    goto Call;
+
+                case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
+                case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
+                case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
+
+                // The entry taken runs like any other instruction.
+                case Op.BranchTable: pc += (int)Math.Min((uint)f[i.A], (uint)i.B); continue;
+
+                case Op.F64Add: number = BitConverter.UInt64BitsToDouble(f[i.B]) + BitConverter.UInt64BitsToDouble(f[i.C]); goto StoreDouble;
+                case Op.F32Add: single = BitConverter.UInt32BitsToSingle((uint)f[i.B]) + BitConverter.UInt32BitsToSingle((uint)f[i.C]); goto StoreSingle;
+                case Op.F64Mul: number = BitConverter.UInt64BitsToDouble(f[i.B]) * BitConverter.UInt64BitsToDouble(f[i.C]); goto StoreDouble;
+                case Op.F32Mul: single = BitConverter.UInt32BitsToSingle((uint)f[i.B]) * BitConverter.UInt32BitsToSingle((uint)f[i.C]); goto StoreSingle;
+                case Op.F64Sub: number = BitConverter.UInt64BitsToDouble(f[i.B]) - BitConverter.UInt64BitsToDouble(f[i.C]); goto StoreDouble;
+                case Op.F32Sub: single = BitConverter.UInt32BitsToSingle((uint)f[i.B]) - BitConverter.UInt32BitsToSingle((uint)f[i.C]); goto StoreSingle;
+                case Op.F64Div: number = BitConverter.UInt64BitsToDouble(f[i.B]) / BitConverter.UInt64BitsToDouble(f[i.C]); goto StoreDouble;
+                case Op.F32Div: single = BitConverter.UInt32BitsToSingle((uint)f[i.B]) / BitConverter.UInt32BitsToSingle((uint)f[i.C]); goto StoreSingle;
+                case Op.F64Min: number = Math.Min(BitConverter.UInt64BitsToDouble(f[i.B]), BitConverter.UInt64BitsToDouble(f[i.C])); goto StoreDouble;
+                case Op.F32Min: single = MathF.Min(BitConverter.UInt32BitsToSingle((uint)f[i.B]), BitConverter.UInt32BitsToSingle((uint)f[i.C])); goto StoreSingle;
+                case Op.F64Max: number = Math.Max(BitConverter.UInt64BitsToDouble(f[i.B]), BitConverter.UInt64BitsToDouble(f[i.C])); goto StoreDouble;
+                case Op.F32Max: single = MathF.Max(BitConverter.UInt32BitsToSingle((uint)f[i.B]), BitConverter.UInt32BitsToSingle((uint)f[i.C])); goto StoreSingle;
+                case Op.F64Sqrt: number = Math.Sqrt(BitConverter.UInt64BitsToDouble(f[i.B])); goto StoreDouble;
+                case Op.F32Sqrt: single = MathF.Sqrt(BitConverter.UInt32BitsToSingle((uint)f[i.B])); goto StoreSingle;
+                case Op.F64Ceil: number = Math.Ceiling(BitConverter.UInt64BitsToDouble(f[i.B])); goto StoreDouble;
+                case Op.F32Ceil: single = MathF.Ceiling(BitConverter.UInt32BitsToSingle((uint)f[i.B])); goto StoreSingle;
+                case Op.F64Floor: number = Math.Floor(BitConverter.UInt64BitsToDouble(f[i.B])); goto StoreDouble;
+                case Op.F32Floor: single = MathF.Floor(BitConverter.UInt32BitsToSingle((uint)f[i.B])); goto StoreSingle;
+                case Op.F64Trunc: number = Math.Truncate(BitConverter.UInt64BitsToDouble(f[i.B])); goto StoreDouble;
+                case Op.F32Trunc: single = MathF.Truncate(BitConverter.UInt32BitsToSingle((uint)f[i.B])); goto StoreSingle;
+                case Op.F64Nearest: number = Math.Round(BitConverter.UInt64BitsToDouble(f[i.B]), MidpointRounding.ToEven); goto StoreDouble;
+                case Op.F32Nearest: single = MathF.Round(BitConverter.UInt32BitsToSingle((uint)f[i.B]), MidpointRounding.ToEven); goto StoreSingle;
+                case Op.F64PromoteF32: number = BitConverter.UInt32BitsToSingle((uint)f[i.B]); goto StoreDouble;
+                case Op.F32DemoteF64: single = (float)BitConverter.UInt64BitsToDouble(f[i.B]); goto StoreSingle;
+                case Op.F64ConvertI32S: number = (int)f[i.B]; goto StoreDouble;
+                case Op.F64ConvertI32U: number = (uint)f[i.B]; goto StoreDouble;
+                case Op.F32Copysign: f[i.A] = ((uint)f[i.B] & 0x7FFF_FFFF) | ((uint)f[i.C] & 0x8000_0000); continue;
+                case Op.F64Copysign: f[i.A] = (f[i.B] & 0x7FFF_FFFF_FFFF_FFFF) | (f[i.C] & 0x8000_0000_0000_0000); continue;
+                case Op.F32Abs: f[i.A] = (uint)f[i.B] & 0x7FFF_FFFF; continue;
+                case Op.F32Neg: f[i.A] = (uint)f[i.B] ^ 0x8000_0000; continue;
+                case Op.F64Abs: f[i.A] = f[i.B] & 0x7FFF_FFFF_FFFF_FFFF; continue;
+                case Op.F64Neg: f[i.A] = f[i.B] ^ 0x8000_0000_0000_0000; continue;
+                case Op.F32Eq: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) == BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Eq: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) == BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
+                case Op.F32Ne: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) != BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Ne: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) != BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
+                case Op.F32Lt: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) < BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Lt: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) < BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
+                case Op.F32Gt: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) > BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Gt: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) > BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
+                case Op.F32Le: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) <= BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Le: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) <= BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
+                case Op.F32Ge: f[i.A] = BitConverter.UInt32BitsToSingle((uint)f[i.B]) >= BitConverter.UInt32BitsToSingle((uint)f[i.C]) ? 1UL : 0; continue;
+                case Op.F64Ge: f[i.A] = BitConverter.UInt64BitsToDouble(f[i.B]) >= BitConverter.UInt64BitsToDouble(f[i.C]) ? 1UL : 0; continue;
 
                 case Op.I32Eq: f[i.A] = (uint)f[i.B] == (uint)f[i.C] ? 1UL : 0; continue;
                 case Op.I32Ne: f[i.A] = (uint)f[i.B] != (uint)f[i.C] ? 1UL : 0; continue;
@@ -166,91 +346,39 @@ public sealed partial class WasmStore
 
                 case Op.I32Eqz: f[i.A] = (uint)f[i.B] == 0 ? 1UL : 0; continue;
                 case Op.I64Eqz: f[i.A] = f[i.B] == 0 ? 1UL : 0; continue;
-                case Op.I32Clz: f[i.A] = (uint)BitOperations.LeadingZeroCount((uint)f[i.B]); continue;
-                case Op.I32Ctz: f[i.A] = (uint)BitOperations.TrailingZeroCount((uint)f[i.B] | 0x1_0000_0000UL); continue;
-                case Op.I32Popcnt: f[i.A] = (uint)BitOperations.PopCount((uint)f[i.B]); continue;
-                case Op.I64Clz: f[i.A] = (uint)BitOperations.LeadingZeroCount(f[i.B]); continue;
-                case Op.I64Ctz: f[i.A] = f[i.B] == 0 ? 64UL : (uint)BitOperations.TrailingZeroCount(f[i.B]); continue;
-                case Op.I64Popcnt: f[i.A] = (uint)BitOperations.PopCount(f[i.B]); continue;
                 case Op.Extend8S: f[i.A] = (ulong)(sbyte)f[i.B]; continue;
                 case Op.Extend16S: f[i.A] = (ulong)(short)f[i.B]; continue;
                 case Op.Extend32S: f[i.A] = (ulong)(int)f[i.B]; continue;
                 case Op.Extend32U: f[i.A] = (uint)f[i.B]; continue;
-                case Op.F32Abs: f[i.A] = (uint)f[i.B] & 0x7FFF_FFFF; continue;
-                case Op.F32Neg: f[i.A] = (uint)f[i.B] ^ 0x8000_0000; continue;
-                case Op.F32Ceil: f[i.A] = Numerics.Bits(MathF.Ceiling(Numerics.Single(f[i.B]))); continue;
-                case Op.F32Floor: f[i.A] = Numerics.Bits(MathF.Floor(Numerics.Single(f[i.B]))); continue;
-                case Op.F32Trunc: f[i.A] = Numerics.Bits(MathF.Truncate(Numerics.Single(f[i.B]))); continue;
-                case Op.F32Nearest: f[i.A] = Numerics.Bits(MathF.Round(Numerics.Single(f[i.B]), MidpointRounding.ToEven)); continue;
-                case Op.F32Sqrt: f[i.A] = Numerics.Bits(MathF.Sqrt(Numerics.Single(f[i.B]))); continue;
-                case Op.F64Abs: f[i.A] = f[i.B] & 0x7FFF_FFFF_FFFF_FFFF; continue;
-                case Op.F64Neg: f[i.A] = f[i.B] ^ 0x8000_0000_0000_0000; continue;
-                case Op.F64Ceil: f[i.A] = Numerics.Bits(Math.Ceiling(Numerics.Double(f[i.B]))); continue;
-                case Op.F64Floor: f[i.A] = Numerics.Bits(Math.Floor(Numerics.Double(f[i.B]))); continue;
-                case Op.F64Trunc: f[i.A] = Numerics.Bits(Math.Truncate(Numerics.Double(f[i.B]))); continue;
-                case Op.F64Nearest: f[i.A] = Numerics.Bits(Math.Round(Numerics.Double(f[i.B]), MidpointRounding.ToEven)); continue;
-                case Op.F64Sqrt: f[i.A] = Numerics.Bits(Math.Sqrt(Numerics.Double(f[i.B]))); continue;
-                case Op.I32TruncF32S: f[i.A] = (uint)Numerics.ToInt32(Numerics.Single(f[i.B])); continue;
-                case Op.I32TruncF32U: f[i.A] = Numerics.ToUInt32(Numerics.Single(f[i.B])); continue;
-                case Op.I32TruncF64S: f[i.A] = (uint)Numerics.ToInt32(Numerics.Double(f[i.B])); continue;
-                case Op.I32TruncF64U: f[i.A] = Numerics.ToUInt32(Numerics.Double(f[i.B])); continue;
-                case Op.I64TruncF32S: f[i.A] = (ulong)Numerics.ToInt64(Numerics.Single(f[i.B])); continue;
-                case Op.I64TruncF32U: f[i.A] = Numerics.ToUInt64(Numerics.Single(f[i.B])); continue;
-                case Op.I64TruncF64S: f[i.A] = (ulong)Numerics.ToInt64(Numerics.Double(f[i.B])); continue;
-                case Op.I64TruncF64U: f[i.A] = Numerics.ToUInt64(Numerics.Double(f[i.B])); continue;
-                case Op.I32TruncSatF32S: f[i.A] = (uint)(int)Numerics.Single(f[i.B]); continue;
-                case Op.I32TruncSatF32U: f[i.A] = (uint)Numerics.Single(f[i.B]); continue;
-                case Op.I32TruncSatF64S: f[i.A] = (uint)(int)Numerics.Double(f[i.B]); continue;
-                case Op.I32TruncSatF64U: f[i.A] = (uint)Numerics.Double(f[i.B]); continue;
-                case Op.I64TruncSatF32S: f[i.A] = (ulong)(long)Numerics.Single(f[i.B]); continue;
-                case Op.I64TruncSatF32U: f[i.A] = (ulong)Numerics.Single(f[i.B]); continue;
-                case Op.I64TruncSatF64S: f[i.A] = (ulong)(long)Numerics.Double(f[i.B]); continue;
-                case Op.I64TruncSatF64U: f[i.A] = (ulong)Numerics.Double(f[i.B]); continue;
-                case Op.F32ConvertI32S: f[i.A] = BitConverter.SingleToUInt32Bits((int)f[i.B]); continue;
-                case Op.F32ConvertI32U: f[i.A] = BitConverter.SingleToUInt32Bits((uint)f[i.B]); continue;
-                case Op.F32ConvertI64S: f[i.A] = BitConverter.SingleToUInt32Bits((long)f[i.B]); continue;
-                case Op.F32ConvertI64U: f[i.A] = BitConverter.SingleToUInt32Bits(f[i.B]); continue;
-                case Op.F32DemoteF64: f[i.A] = Numerics.Bits((float)Numerics.Double(f[i.B])); continue;
-                case Op.F64ConvertI32S: f[i.A] = BitConverter.DoubleToUInt64Bits((int)f[i.B]); continue;
-                case Op.F64ConvertI32U: f[i.A] = BitConverter.DoubleToUInt64Bits((uint)f[i.B]); continue;
-                case Op.F64ConvertI64S: f[i.A] = BitConverter.DoubleToUInt64Bits((long)f[i.B]); continue;
-                case Op.F64ConvertI64U: f[i.A] = BitConverter.DoubleToUInt64Bits(f[i.B]); continue;
-                case Op.F64PromoteF32: f[i.A] = Numerics.Bits((double)Numerics.Single(f[i.B])); continue;
+                case Op.I64Add: f[i.A] = f[i.B] + f[i.C]; continue;
+                case Op.I64AddImm: f[i.A] = f[i.B] + (ulong)(long)i.C; continue;
+                case Op.I64Sub: f[i.A] = f[i.B] - f[i.C]; continue;
+                case Op.I64SubImm: f[i.A] = f[i.B] - (ulong)(long)i.C; continue;
+                case Op.I64Mul: f[i.A] = f[i.B] * f[i.C]; continue;
+                case Op.I64MulImm: f[i.A] = f[i.B] * (ulong)(long)i.C; continue;
+                case Op.I64And: f[i.A] = f[i.B] & f[i.C]; continue;
+                case Op.I64AndImm: f[i.A] = f[i.B] & (ulong)(long)i.C; continue;
+                case Op.I64Or: f[i.A] = f[i.B] | f[i.C]; continue;
+                case Op.I64OrImm: f[i.A] = f[i.B] | (ulong)(long)i.C; continue;
+                case Op.I64Xor: f[i.A] = f[i.B] ^ f[i.C]; continue;
+                case Op.I64XorImm: f[i.A] = f[i.B] ^ (ulong)(long)i.C; continue;
+                case Op.I64Shl: f[i.A] = f[i.B] << (int)f[i.C]; continue;
+                case Op.I64ShlImm: f[i.A] = f[i.B] << i.C; continue;
+                case Op.I64ShrS: f[i.A] = (ulong)((long)f[i.B] >> (int)f[i.C]); continue;
+                case Op.I64ShrSImm: f[i.A] = (ulong)((long)f[i.B] >> i.C); continue;
+                case Op.I64ShrU: f[i.A] = f[i.B] >> (int)f[i.C]; continue;
+                case Op.I64ShrUImm: f[i.A] = f[i.B] >> i.C; continue;
+                case Op.I64Eq: f[i.A] = f[i.B] == f[i.C] ? 1UL : 0; continue;
+                case Op.I64Ne: f[i.A] = f[i.B] != f[i.C] ? 1UL : 0; continue;
+                case Op.I64LtS: f[i.A] = (long)f[i.B] < (long)f[i.C] ? 1UL : 0; continue;
+                case Op.I64LtU: f[i.A] = f[i.B] < f[i.C] ? 1UL : 0; continue;
+                case Op.I64GtS: f[i.A] = (long)f[i.B] > (long)f[i.C] ? 1UL : 0; continue;
+                case Op.I64GtU: f[i.A] = f[i.B] > f[i.C] ? 1UL : 0; continue;
+                case Op.I64LeS: f[i.A] = (long)f[i.B] <= (long)f[i.C] ? 1UL : 0; continue;
+                case Op.I64LeU: f[i.A] = f[i.B] <= f[i.C] ? 1UL : 0; continue;
+                case Op.I64GeS: f[i.A] = (long)f[i.B] >= (long)f[i.C] ? 1UL : 0; continue;
+                case Op.I64GeU: f[i.A] = f[i.B] >= f[i.C] ? 1UL : 0; continue;
 
-                case Op.BranchI32Eq: if (!((uint)f[i.A] == (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32Ne: if (!((uint)f[i.A] != (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LtS: if (!((int)f[i.A] < (int)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LtU: if (!((uint)f[i.A] < (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GtS: if (!((int)f[i.A] > (int)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GtU: if (!((uint)f[i.A] > (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LeS: if (!((int)f[i.A] <= (int)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LeU: if (!((uint)f[i.A] <= (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GeS: if (!((int)f[i.A] >= (int)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GeU: if (!((uint)f[i.A] >= (uint)f[i.B])) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32EqImm: if (!((uint)f[i.A] == (uint)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32NeImm: if (!((uint)f[i.A] != (uint)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LtSImm: if (!((int)f[i.A] < (int)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LtUImm: if (!((uint)f[i.A] < (uint)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GtSImm: if (!((int)f[i.A] > (int)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GtUImm: if (!((uint)f[i.A] > (uint)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LeSImm: if (!((int)f[i.A] <= (int)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32LeUImm: if (!((uint)f[i.A] <= (uint)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GeSImm: if (!((int)f[i.A] >= (int)i.B)) { continue; } target = i.C; goto Taken;
-                case Op.BranchI32GeUImm: if (!((uint)f[i.A] >= (uint)i.B)) { continue; } target = i.C; goto Taken;
-
-                case Op.Load8S: f[i.A] = (ulong)(sbyte)memory[Address(memory, f[i.B], i.C, 1)]; continue;
-                case Op.Load8U: f[i.A] = memory[Address(memory, f[i.B], i.C, 1)]; continue;
-                case Op.Load16S: f[i.A] = (ulong)BinaryPrimitives.ReadInt16LittleEndian(memory.AsSpan(Address(memory, f[i.B], i.C, 2))); continue;
-                case Op.Load16U: f[i.A] = BinaryPrimitives.ReadUInt16LittleEndian(memory.AsSpan(Address(memory, f[i.B], i.C, 2))); continue;
-                case Op.Load32: f[i.A] = BinaryPrimitives.ReadUInt32LittleEndian(memory.AsSpan(Address(memory, f[i.B], i.C, 4))); continue;
-                case Op.Load32S: f[i.A] = (ulong)BinaryPrimitives.ReadInt32LittleEndian(memory.AsSpan(Address(memory, f[i.B], i.C, 4))); continue;
-                case Op.Load64: f[i.A] = BinaryPrimitives.ReadUInt64LittleEndian(memory.AsSpan(Address(memory, f[i.B], i.C, 8))); continue;
-                case Op.Store8: memory[Address(memory, f[i.A], i.C, 1)] = (byte)f[i.B]; continue;
-                case Op.Store16: BinaryPrimitives.WriteUInt16LittleEndian(memory.AsSpan(Address(memory, f[i.A], i.C, 2)), (ushort)f[i.B]); continue;
-                case Op.Store32: BinaryPrimitives.WriteUInt32LittleEndian(memory.AsSpan(Address(memory, f[i.A], i.C, 4)), (uint)f[i.B]); continue;
-                case Op.Store64: BinaryPrimitives.WriteUInt64LittleEndian(memory.AsSpan(Address(memory, f[i.A], i.C, 8)), f[i.B]); continue;
-                case Op.Store8Imm: memory[Address(memory, f[i.A], i.C, 1)] = (byte)i.B; continue;
-                case Op.Store32Imm: BinaryPrimitives.WriteInt32LittleEndian(memory.AsSpan(Address(memory, f[i.A], i.C, 4)), i.B); continue;
 
                 case Op.MemorySize: f[i.A] = (uint)(memory.Length / WasmMemory.PageSize); continue;
                 case Op.MemoryGrow:
@@ -259,16 +387,12 @@ public sealed partial class WasmStore
                     _stack[fp + i.A] = (uint)before;
                     goto Reload;
 
-                case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
                 case Op.SelectReference: if ((uint)f[i.C] == 0) { refs[fp + i.A] = refs[fp + i.B]; } continue;
                 case Op.CopyReference: refs[fp + i.A] = refs[fp + i.B]; continue;
                 case Op.CopyMany:
                     f.Slice(i.B, i.C).CopyTo(f[i.A..]);
                     refs.AsSpan(fp + i.B, i.C).CopyTo(refs.AsSpan(fp + i.A));
                     continue;
-
-                case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
-                case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
                 case Op.GlobalGetReference: refs[fp + i.A] = instance.Globals[i.B].Reference; continue;
                 case Op.GlobalSetReference: instance.Globals[i.B].Reference = refs[fp + i.A]; continue;
                 case Op.GlobalGetVector:
@@ -280,50 +404,44 @@ public sealed partial class WasmStore
                     instance.Globals[i.B].High = f[i.A + 1];
                     continue;
 
-                case Op.Jump: target = i.C; goto Taken;
-                case Op.MoveJump: f[i.A] = f[i.B]; target = i.C; goto Taken;
-                case Op.BranchIfNonZero: if ((uint)f[i.A] == 0) { continue; } target = i.C; goto Taken;
-                case Op.BranchIfZero: if ((uint)f[i.A] != 0) { continue; } target = i.C; goto Taken;
-
-                // The entry taken runs like any other instruction.
-                case Op.BranchTable: pc += (int)Math.Min((uint)f[i.A], (uint)i.B); continue;
-
                 case Op.Unreachable: Traps.Throw(WasmTrapKind.Unreachable); continue;
-
-                case Op.Return: goto Return;
-                case Op.ReturnOne: f[0] = f[i.A]; goto Return;
-
-                case Op.Call:
-                    callee = instance.Functions[i.B];
-                    calleeBase = fp + i.A;
-                    goto Call;
-                case Op.CallIndirect:
-                    callee = IndirectCallee(instance, 0, (uint)f[i.C], i.B);
-                    calleeBase = fp + i.A;
-                    goto Call;
-                case Op.CallIndirectTable:
-                    callee = IndirectCallee(instance, code[pc++].A, (uint)f[i.C], i.B);
-                    calleeBase = fp + i.A;
-                    goto Call;
-
                 case Op.RefNull: refs[fp + i.A] = null; continue;
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;
                 case Op.RefFunc: refs[fp + i.A] = instance.Functions[i.B]; continue;
 
                 default:
+                    // The rest of the operations that only compute a number.
+                    if (i.Op <= Op.LastProducer)
+                    {
+                        f[i.A] = Compute(i.Op, f[i.B], f[i.C]);
+                        continue;
+                    }
+
                     Bulk(instance, in i, fp);
                     goto Reload;
             }
 
+        StoreSingle:
+            // A NaN is the only value unequal to itself; arithmetic gives the canonical one.
+#pragma warning disable CS1718
+            f[i.A] = single == single ? BitConverter.SingleToUInt32Bits(single) : Numerics.CanonicalNaN32;
+            continue;
+
+        StoreDouble:
+            f[i.A] = number == number ? BitConverter.DoubleToUInt64Bits(number) : Numerics.CanonicalNaN64;
+#pragma warning restore CS1718
+            continue;
+
+        OutOfBounds:
+            Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
+            continue;
+
         Taken:
-            // A jump backwards is a turn of a loop.
-            if (target < pc)
+            // A jump backwards is a turn of a loop. Counted here, as Count does, so that it needs no call. The flag
+            // is set when the store is terminated, and once a slice of work for a look at whether the loop is hot.
+            if (target < pc && (--_fuel < 0 || _attention) && Turn(instance, code, target, fp))
             {
-                Count();
-                if (--function.LoopCountdown < 0 && TryEnterLoop(instance, function, target, fp))
-                {
-                    goto Return;
-                }
+                goto Return;
             }
 
             pc = target;
@@ -333,13 +451,12 @@ public sealed partial class WasmStore
             if (callee.Instance is { } calleeInstance)
             {
                 next = Enter(callee, calleeInstance, calleeBase);
-                if (TryRunCompiled(callee, calleeInstance, next, calleeBase))
+                if (Compiling && TryRunCompiled(callee, calleeInstance, next, calleeBase))
                 {
                     goto Reload;
                 }
 
-                PushFrame(instance, function, pc, fp);
-                function = next;
+                PushFrame(instance, code, pc, fp);
                 code = next.Instructions;
                 instance = calleeInstance;
                 fp = calleeBase;
@@ -361,8 +478,7 @@ public sealed partial class WasmStore
 
             ref Frame frame = ref _frames[--_frameCount];
             instance = frame.Instance;
-            function = frame.Code;
-            code = function.Instructions;
+            code = frame.Code;
             pc = frame.Pc;
             fp = frame.Base;
             goto Reload;

@@ -20,6 +20,7 @@ internal sealed record CompiledBody(CompiledMethod Method, int Bytes, int StackB
 internal sealed class Tiering
 {
     public int Calls;
+    public int LoopTurnsSeen;
     public bool Requested;
     public volatile CompiledBody? Body;
 

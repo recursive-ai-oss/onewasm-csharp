@@ -18,6 +18,12 @@ public sealed partial class WasmStore
     // What an interpreter loop entered from compiled code takes.
     private const int InterpreterStackBytes = 1024;
 
+    // The work between two looks for a hot loop, at most.
+    private const int SliceWhenCompiling = 10_000;
+
+    // Makes the interpreter's next loop turn call Turn.
+    private volatile bool _attention;
+
     private int _hostStack;
 
     /// <summary>How code is run; default <see cref="WasmCompilation.Auto"/>. It applies to calls made after it is set.</summary>
@@ -29,16 +35,17 @@ public sealed partial class WasmStore
     // Tests set this so that a fault in the compiler is seen; otherwise the function just stays interpreted.
     internal static bool ThrowOnCompileFailure { get; set; }
 
-    // Calls of a function, and turns of its loops, before it is compiled under Auto.
+    // Calls of a function before it is compiled under Auto.
     internal int CallThreshold { get; set; } = DefaultCallThreshold;
 
-    internal int LoopThreshold { get; set; } = DefaultLoopThreshold;
+    // Compile a loop at its first turn, not when it has proved hot; for tests.
+    internal bool CompileLoopsAtOnce { get; set; } = DefaultCompileLoopsAtOnce;
 
     internal bool CompileInBackground { get; set; } = DefaultCompileInBackground;
 
     internal static int DefaultCallThreshold { get; set; } = 500;
 
-    internal static int DefaultLoopThreshold { get; set; } = 5_000;
+    internal static bool DefaultCompileLoopsAtOnce { get; set; }
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
 
@@ -144,23 +151,41 @@ public sealed partial class WasmStore
         return true;
     }
 
-    // Called by the interpreter on a turn of a loop whose header is the instruction at start, once the function
-    // has had enough turns. Compiled code takes the frame over and runs it to the function's return.
+    // A loop turn of the interpreter that needs more than counting. True when compiled code has taken the frame
+    // over at the loop's header, the instruction at start, and run the function to its return.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool Turn(WasmInstance instance, Instruction[] instructions, int start, int fp)
+    {
+        if (_fuel < 0 || _terminated)
+        {
+            Refill();
+        }
+
+        bool compiling = Compiling;
+        _attention = compiling && CompileLoopsAtOnce;
+
+        // Terminate may have set the flag just before it was cleared.
+        Interlocked.MemoryBarrier();
+        if (_terminated)
+        {
+            Refill();
+        }
+
+        return compiling && ByInstructions.TryGetValue(instructions, out FunctionCode? code)
+            && TryEnterLoop(instance, code, start, fp);
+    }
+
     private bool TryEnterLoop(WasmInstance instance, FunctionCode code, int start, int fp)
     {
-        code.LoopCountdown = LoopThreshold;
-        if (!Compiling)
-        {
-            return false;
-        }
-
-        int loop = Array.IndexOf(code.LoopStarts, start);
-        if (loop < 0)
-        {
-            return false;
-        }
-
         Tiering tiering = code.Tiering;
+        int loop = Array.IndexOf(code.LoopStarts, start);
+
+        // One look may be chance; compiling waits for a second.
+        if (loop < 0 || (++tiering.LoopTurnsSeen < 2 && !CompileLoopsAtOnce))
+        {
+            return false;
+        }
+
         CompiledBody?[] loops = tiering.Loops ?? Interlocked.CompareExchange(
             ref tiering.Loops, new CompiledBody?[code.LoopStarts.Length], null) ?? tiering.Loops;
         bool[] requested = tiering.LoopsRequested ?? Interlocked.CompareExchange(

@@ -26,6 +26,7 @@ public sealed partial class WasmStore
         _account = new Account(Limits.MaxStoreBytes);
         _stackCharge = new Charge(_account);
         _reserve = Math.Max(0, Limits.MaxWork);
+        _maxCallDepth = Limits.MaxCallDepth;
     }
 
     /// <summary>The store's bounds.</summary>
@@ -79,7 +80,11 @@ public sealed partial class WasmStore
     /// Stops running code at its next call or loop turn with a <see cref="WasmLimitException"/>, and refuses
     /// later calls. May be called from any thread; it cannot be undone.
     /// </summary>
-    public void Terminate() => _terminated = true;
+    public void Terminate()
+    {
+        _terminated = true;
+        _attention = true;
+    }
 
     /// <summary>Links a module's imports, creates its memories, tables and globals, and runs its start function.</summary>
     /// <param name="module">The module.</param>

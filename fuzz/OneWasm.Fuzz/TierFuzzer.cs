@@ -69,7 +69,7 @@ internal static class TierFuzzer
                 : tier == Tier.Eager ? WasmCompilation.Eager : WasmCompilation.Auto,
             CompileInBackground = false,
             CallThreshold = int.MaxValue,
-            LoopThreshold = 0,
+            CompileLoopsAtOnce = true,
             CheckpointInterval = 97,
         };
         var log = new StringBuilder();

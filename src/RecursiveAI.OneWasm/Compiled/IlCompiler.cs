@@ -551,15 +551,13 @@ internal sealed class IlCompiler
         }
     }
 
-    private static readonly MethodInfo GetLow = typeof(WasmGlobal).GetProperty(nameof(WasmGlobal.Low), Members)!.GetMethod!;
-    private static readonly MethodInfo SetLow = typeof(WasmGlobal).GetProperty(nameof(WasmGlobal.Low), Members)!.SetMethod!;
-    private static readonly MethodInfo GetReference = typeof(WasmGlobal).GetProperty(nameof(WasmGlobal.Reference), Members)!.GetMethod!;
-    private static readonly MethodInfo SetReference = typeof(WasmGlobal).GetProperty(nameof(WasmGlobal.Reference), Members)!.SetMethod!;
+    private static readonly FieldInfo Low = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Low), Members)!;
+    private static readonly FieldInfo Reference = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Reference), Members)!;
 
     private void Global(int index)
     {
         _il.Emit(OpCodes.Ldarg_1);
-        _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.Globals), Members)!.GetMethod!);
+        _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Globals), Members)!);
         Int(index);
         _il.Emit(OpCodes.Ldelem_Ref);
     }
@@ -567,7 +565,7 @@ internal sealed class IlCompiler
     private void GlobalGet(int slot, WasmValueType type, int index)
     {
         Global(index);
-        _il.Emit(OpCodes.Call, type.IsReference ? GetReference : GetLow);
+        _il.Emit(OpCodes.Ldfld, type.IsReference ? Reference : Low);
         if (type == WasmValueType.I32)
         {
             _il.Emit(OpCodes.Conv_I4);
@@ -603,7 +601,7 @@ internal sealed class IlCompiler
             _il.Emit(OpCodes.Conv_U8);
         }
 
-        _il.Emit(OpCodes.Call, type.IsReference ? SetReference : SetLow);
+        _il.Emit(OpCodes.Stfld, type.IsReference ? Reference : Low);
     }
 
     // Integer instructions that are one or a few IL instructions; false for any other opcode.
@@ -818,7 +816,7 @@ internal sealed class IlCompiler
                 break;
             case Opcode.RefFunc:
                 _il.Emit(OpCodes.Ldarg_1);
-                _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.Functions), Members)!.GetMethod!);
+                _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Functions), Members)!);
                 Int(index);
                 _il.Emit(OpCodes.Ldelem_Ref);
                 Push(top, WasmValueType.FuncRef);
