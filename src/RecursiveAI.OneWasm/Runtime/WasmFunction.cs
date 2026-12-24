@@ -49,6 +49,9 @@ public sealed class WasmFunction : WasmExtern
     /// <summary>The store's id of its type, which <c>call_indirect</c> compares.</summary>
     internal int TypeId { get; init; }
 
+    /// <summary>A host function's part of the store's bytes; an instance's functions are in its own.</summary>
+    internal Runtime.Charge? Charge { get; init; }
+
     /// <summary>Its translation, made at the first call.</summary>
     internal Runtime.Interpreter.FunctionCode? Code { get; set; }
 

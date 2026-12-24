@@ -1,3 +1,5 @@
+using RecursiveAI.OneWasm.Text;
+
 namespace RecursiveAI.OneWasm.Fuzz;
 
 /// <summary>Valid modules to mutate, which between them use every section and most instructions.</summary>
@@ -10,7 +12,33 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors()];
+
+    // Vector instructions of every shape.
+    private static byte[] Vectors() => WasmText.ToBinary(
+        """
+        (module
+          (memory 1)
+          (global $g (mut v128) (v128.const i32x4 1 2 3 4))
+          (func $f (param i32 v128) (result v128) (local v128)
+            (local.set 2 (v128.load offset=3 (local.get 0)))
+            (v128.store (local.get 0) (i8x16.add (local.get 1) (local.get 2)))
+            (local.set 2 (v128.load8_lane 3 (local.get 0) (local.get 2)))
+            (v128.store32_lane offset=8 2 (i32.const 0) (local.get 2))
+            (local.set 2 (v128.load32_splat (i32.const 0)))
+            (local.set 2 (v128.load8x8_s (i32.const 8)))
+            (local.set 2 (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 31 (local.get 1) (local.get 2)))
+            (local.set 2 (i32x4.replace_lane 1 (local.get 2) (i32x4.extract_lane 2 (local.get 1))))
+            (local.set 2 (f64x2.replace_lane 0 (local.get 2) (f64.const 1.5)))
+            (local.set 2 (i64x2.shl (i64x2.splat (i64.const 5)) (i32.const 3)))
+            (local.set 2 (v128.bitselect (local.get 1) (local.get 2) (global.get $g)))
+            (local.set 2 (f32x4.relaxed_madd (local.get 1) (local.get 2) (f32x4.splat (f32.const 2))))
+            (local.set 2 (i32x4.trunc_sat_f64x2_u_zero (f64x2.sqrt (local.get 2))))
+            (global.set $g (i16x8.narrow_i32x4_u (local.get 2) (i16x8.q15mulr_sat_s (local.get 1) (local.get 2))))
+            (select (global.get $g) (local.get 2) (v128.any_true (local.get 1))))
+          (func (export "run") (param i32) (result v128)
+            (call $f (local.get 0) (v128.const i8x16 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))))
+        """);
 
     private static byte[] Everything()
     {

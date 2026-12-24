@@ -52,6 +52,13 @@ internal static class BodyDecoder
 
             int index = 0;
             ulong value = 0;
+            ulong high = 0;
+            if ((int)opcode == 0xFD)
+            {
+                uint extended = reader.U32();
+                opcode = extended == 0x0C ? Opcode.V128Const : throw Reader.Error("constant expression required", offset);
+            }
+
             switch (opcode)
             {
                 case Opcode.I32Const:
@@ -69,6 +76,11 @@ internal static class BodyDecoder
                 case Opcode.F64Const:
                     value = reader.Fixed64();
                     actual = WasmValueType.F64;
+                    break;
+                case Opcode.V128Const:
+                    value = reader.Fixed64();
+                    high = reader.Fixed64();
+                    actual = WasmValueType.V128;
                     break;
                 case Opcode.RefNull:
                     actual = reader.ReferenceType();
@@ -116,6 +128,7 @@ internal static class BodyDecoder
                 ValueType = actual,
                 Index = index,
                 Value = value,
+                High = high,
             });
         }
 

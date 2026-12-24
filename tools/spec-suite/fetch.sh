@@ -22,11 +22,15 @@ fetch() { # tag commit
   git -C "$dir" config core.autocrlf false
   git -C "$dir" remote remove origin 2>/dev/null || true
   git -C "$dir" remote add origin https://github.com/WebAssembly/spec
-  git -C "$dir" sparse-checkout set --no-cone '/test/core/' '/LICENSE' '/test/LICENSE'
+  # On standard input: Git Bash on Windows rewrites arguments that start with a slash into Windows paths.
+  printf '%s\n' '/test/core/' '/LICENSE' '/test/LICENSE' | git -C "$dir" sparse-checkout set --no-cone --stdin
   git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$2"
   git -C "$dir" checkout -q --detach "$2"
+  local count
+  count=$(find "$dir/test/core" -name '*.wast' | wc -l)
+  [ "$count" -gt 0 ] || { echo "$1: no test scripts were checked out" >&2; exit 1; }
   echo "$2" > "$dir/.complete"
-  echo "$1: $(find "$dir/test/core" -name '*.wast' | wc -l) test scripts"
+  echo "$1: $((count)) test scripts"
 }
 
 fetch wg-1.0 977f97014c962f7bd1291fcc6d28b41a924882bf

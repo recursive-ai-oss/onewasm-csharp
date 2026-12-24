@@ -113,6 +113,9 @@ internal readonly ref struct InstructionInfo
     /// (the table element index of <c>call_indirect</c> is at <see cref="Top"/> - 1).
     /// </summary>
     public ulong Value { get; init; }
+
+    /// <summary>The high half of a <c>v128.const</c> or of a shuffle's indexes; <see cref="Value"/> is the low one.</summary>
+    public ulong High { get; init; }
 }
 
 internal enum LabelKind : byte
