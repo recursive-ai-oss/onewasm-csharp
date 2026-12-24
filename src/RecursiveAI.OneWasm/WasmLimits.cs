@@ -65,7 +65,8 @@ public sealed record WasmLimits
 
     /// <summary>
     /// The work a new store may do, counted at calls and loop turns. Default <see cref="long.MaxValue"/>,
-    /// which in practice is no bound.
+    /// which in practice is no bound. A thread blocked in <c>memory.atomic.wait32</c> or <c>wait64</c> uses a unit
+    /// for every microsecond, so a bounded budget also ends a wait with no timeout.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 

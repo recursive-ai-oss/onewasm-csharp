@@ -148,6 +148,9 @@ public sealed partial class WasmStore
                         break;
                     }
                 }
+
+                // Only for a slice after which the wait goes on.
+                Count((long)sleep * Work.PerBlockedMillisecond);
             }
         }
         finally
@@ -159,7 +162,7 @@ public sealed partial class WasmStore
         return notified ? 0u : 2u;
     }
 
-    // What stops running code stops a blocked thread too. No work is done while blocked, so none is counted.
+    // What stops running code stops a blocked thread too. The work budget is charged for the time, in Wait.
     private void CheckWhileBlocked()
     {
         ThrowIfTerminated();
