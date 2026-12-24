@@ -1,8 +1,9 @@
 namespace RecursiveAI.OneWasm.Binary;
 
 /// <summary>
-/// Instructions of the standard without vectors, exceptions or later additions. One-byte opcodes are their
-/// byte; prefixed ones are the prefix byte shifted left 16 bits, plus the number that follows it.
+/// Instructions of the standard without exceptions or later additions. One-byte opcodes are their
+/// byte; prefixed ones are the prefix byte shifted left 16 bits, plus the number that follows it. The vector
+/// instructions are listed in <see cref="Vectors.VectorTable"/>; only those named in code have members.
 /// </summary>
 internal enum Opcode
 {
@@ -218,4 +219,8 @@ internal enum Opcode
     TableGrow = 0xFC000F,
     TableSize = 0xFC0010,
     TableFill = 0xFC0011,
+
+    /// <summary>The first vector instruction, <c>v128.load</c>; every one is at or above it.</summary>
+    Vector = 0xFD0000,
+    V128Const = 0xFD000C,
 }

@@ -35,6 +35,10 @@ internal struct ConstantEvaluator : IBodySink
             case Opcode.F64Const:
                 Set(top, instruction.Value);
                 break;
+            case Opcode.V128Const:
+                Set(top, instruction.Value);
+                Set(top + 1, instruction.High);
+                break;
             case Opcode.GlobalGet:
                 WasmGlobal global = _instance.Globals[instruction.Index];
                 Set(top, global.Low);

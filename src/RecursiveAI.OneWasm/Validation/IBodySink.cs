@@ -141,6 +141,9 @@ internal readonly ref struct InstructionInfo
     /// <see cref="Index"/>, as <c>throw</c> has its tag; the <c>exnref</c> of <c>throw_ref</c> is at <see cref="Top"/> - 1.
     /// </summary>
     public ulong Value { get; init; }
+
+    /// <summary>The high half of a <c>v128.const</c> or of a shuffle's indexes; <see cref="Value"/> is the low one.</summary>
+    public ulong High { get; init; }
 }
 
 internal enum LabelKind : byte

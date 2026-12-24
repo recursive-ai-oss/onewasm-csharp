@@ -105,8 +105,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         byte code = Byte();
         return code switch
         {
-            0x7F or 0x7E or 0x7D or 0x7C or 0x70 or 0x6F or 0x69 => new WasmValueType(code),
-            0x7B => throw Error("v128 is not supported", Position - 1),
+            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 => new WasmValueType(code),
             _ => throw Error("malformed value type", Position - 1),
         };
     }
