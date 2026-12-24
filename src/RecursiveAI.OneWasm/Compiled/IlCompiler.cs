@@ -70,7 +70,7 @@ internal sealed partial class IlCompiler
 
     // The type each operand slot holds, as of the instruction being translated.
     private readonly WasmValueType[] _types;
-    private readonly Dictionary<(int Slot, WasmValueType Type), LocalBuilder> _operands = [];
+    private readonly Dictionary<(int Slot, Type Type), LocalBuilder> _operands = [];
     private readonly LocalBuilder? _memory;
 
     private LocalBuilder[] _locals = [];
@@ -350,9 +350,11 @@ internal sealed partial class IlCompiler
 
     private LocalBuilder Operand(int slot, WasmValueType type)
     {
-        if (!_operands.TryGetValue((slot, type), out LocalBuilder? local))
+        // By the .NET type: a reference may be read as a supertype of what it was written as.
+        Type held = ClrType(type);
+        if (!_operands.TryGetValue((slot, held), out LocalBuilder? local))
         {
-            _operands.Add((slot, type), local = _il.DeclareLocal(ClrType(type)));
+            _operands.Add((slot, held), local = _il.DeclareLocal(held));
         }
 
         return local;

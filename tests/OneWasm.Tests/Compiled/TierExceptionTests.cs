@@ -168,6 +168,16 @@ public class TierExceptionTests
           (func (export "null") (param i32) (result i32)
             (block $h (try_table (catch_all $h) (throw_ref (ref.null exn))))
             (i32.const -1))
+          ;; A reference that cannot be null, read where one that can is expected.
+          (func (export "nonNull") (param i32) (result i32)
+            (block $outer (result i32)
+              (try_table (catch $e $outer)
+                (block $all (result exnref)
+                  (block $h (result (ref exn))
+                    (try_table (catch_all_ref $h) (drop (call $deeper (local.get 0))))
+                    unreachable))
+                throw_ref)
+              unreachable))
           (func $endless (param i32) (result i32)
             (try (result i32) (do (call $endless (local.get 0))) (catch_all (i32.const -1))))
           (func (export "endless") (param i32) (result i32) (call $endless (local.get 0))))
@@ -177,7 +187,7 @@ public class TierExceptionTests
     [
         "direct", "here", "deep", "indirect", "pair", "many", "returns", "retry", "again", "all", "old", "rethrown",
         "inLoop", "delegated", "delegateOut", "fromHandler", "uncaught", "uncaughtPair", "trap", "unreachable", "null",
-        "endless",
+        "endless", "nonNull",
     ];
 
     private static (WasmInstance Instance, WasmStore Store) Load(string mode, long work)
