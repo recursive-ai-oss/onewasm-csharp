@@ -100,6 +100,9 @@ internal sealed partial class RealmBinding
         return value;
     });
 
+    private static JsValue Intrinsic(JsValue[] intrinsics, params string[] path) =>
+        intrinsics[System.Array.FindIndex(IntrinsicPaths, p => p.AsSpan().SequenceEqual(path))];
+
     public RealmBinding(
         JsRealm realm, EngineState engine, WasmJavaScriptOptions options, JsValue[] intrinsics, bool exposeOnGlobal)
     {
@@ -121,7 +124,7 @@ internal sealed partial class RealmBinding
         _memory = DefineMemory();
         _table = DefineTable();
         _global = DefineGlobal();
-        JsInterface[] exceptions = DefineExceptions(ns);
+        JsInterface[] exceptions = DefineExceptions(ns, intrinsics);
 
         JsValue setUp = realm.Evaluate(Script, "webassembly");
         JsValue interfaces = JsValue.FromObject(realm.NewArray(

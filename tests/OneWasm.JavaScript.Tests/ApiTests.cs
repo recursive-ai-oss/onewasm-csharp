@@ -76,14 +76,16 @@ public class ApiTests
             Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { DeferUntilUsed = true }),
         });
         Assert.Equal(
-            "function,true,[object WebAssembly],true,false,true,7",
+            "function,true,[object WebAssembly],true,5,false,true,7",
             Run(engine, """
                 const real = Error, before = Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
-                globalThis.Error = globalThis.Reflect = globalThis.Promise = null;
+                globalThis.Error = globalThis.Reflect = globalThis.Promise = globalThis.TypeError = Array.from = null;
                 const ns = WebAssembly, after = Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
                 const native = new ns.CompileError('m') instanceof real;
+                const tag = new ns.Tag({ parameters: ['i32'] });
+                const arg = new ns.Exception(tag, [5]).getArg(tag, 0);
                 WebAssembly = 7;
-                [typeof before.get, after.value === ns, String(ns), native, after.enumerable, after.writable,
+                [typeof before.get, after.value === ns, String(ns), native, arg, after.enumerable, after.writable,
                  (before.get.call(globalThis), WebAssembly)].join()
                 """));
     }
