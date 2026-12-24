@@ -13,6 +13,12 @@ internal static class Operations
 {
     private const MethodImplOptions Inline = MethodImplOptions.AggressiveInlining;
 
+    // Zero, which the JIT cannot know it is. Adding it works around two faults of .NET 10 on x64:
+    // - the result of a rotation by a constant is tested for zero with flags that the rotation does not set;
+    // - a byte or 16-bit load whose value is reinterpreted as a float becomes a 4-byte float load, which reads
+    //   the bytes beyond it, past the end of the memory if it is the last one.
+    private static int Opaque { get; set; }
+
     // Every float result that is a NaN is the canonical one. Both constants are quiet NaNs, which keep their
     // bits wherever the JIT carries them.
     [MethodImpl(Inline)]
@@ -84,10 +90,10 @@ internal static class Operations
     [MethodImpl(Inline)] public static long I64Clz(long a) => BitOperations.LeadingZeroCount((ulong)a);
     [MethodImpl(Inline)] public static long I64Ctz(long a) => a == 0 ? 64 : BitOperations.TrailingZeroCount((ulong)a);
     [MethodImpl(Inline)] public static long I64Popcnt(long a) => BitOperations.PopCount((ulong)a);
-    [MethodImpl(Inline)] public static int I32Rotl(int a, int b) => (int)BitOperations.RotateLeft((uint)a, b);
-    [MethodImpl(Inline)] public static int I32Rotr(int a, int b) => (int)BitOperations.RotateRight((uint)a, b);
-    [MethodImpl(Inline)] public static long I64Rotl(long a, long b) => (long)BitOperations.RotateLeft((ulong)a, (int)b);
-    [MethodImpl(Inline)] public static long I64Rotr(long a, long b) => (long)BitOperations.RotateRight((ulong)a, (int)b);
+    [MethodImpl(Inline)] public static int I32Rotl(int a, int b) => (int)BitOperations.RotateLeft((uint)a, b + Opaque);
+    [MethodImpl(Inline)] public static int I32Rotr(int a, int b) => (int)BitOperations.RotateRight((uint)a, b + Opaque);
+    [MethodImpl(Inline)] public static long I64Rotl(long a, long b) => (long)BitOperations.RotateLeft((ulong)a, (int)b + Opaque);
+    [MethodImpl(Inline)] public static long I64Rotr(long a, long b) => (long)BitOperations.RotateRight((ulong)a, (int)b + Opaque);
 
     [MethodImpl(Inline)] public static int I32DivS(int a, int b) => Numerics.DivideSigned(a, b);
     [MethodImpl(Inline)] public static int I32DivU(int a, int b) => (int)((uint)a / Numerics.Divisor((uint)b));
@@ -166,6 +172,6 @@ internal static class Operations
     [MethodImpl(Inline)] public static double F64PromoteF32(float a) => C((double)a);
     [MethodImpl(Inline)] public static int I32ReinterpretF32(float a) => BitConverter.SingleToInt32Bits(a);
     [MethodImpl(Inline)] public static long I64ReinterpretF64(double a) => BitConverter.DoubleToInt64Bits(a);
-    [MethodImpl(Inline)] public static float F32ReinterpretI32(int a) => BitConverter.Int32BitsToSingle(a);
-    [MethodImpl(Inline)] public static double F64ReinterpretI64(long a) => BitConverter.Int64BitsToDouble(a);
+    [MethodImpl(Inline)] public static float F32ReinterpretI32(int a) => BitConverter.Int32BitsToSingle(a + Opaque);
+    [MethodImpl(Inline)] public static double F64ReinterpretI64(long a) => BitConverter.Int64BitsToDouble(a + Opaque);
 }

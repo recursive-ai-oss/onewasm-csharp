@@ -11,18 +11,19 @@ internal static class CompilationFromEnvironment
     [ModuleInitializer]
     public static void Apply()
     {
+        // A fault in the compiler fails a test in any mode, rather than leaving the function interpreted.
+        WasmStore.ThrowOnCompileFailure = true;
+
         if (Environment.GetEnvironmentVariable("ONEWASM_COMPILATION") == "Loops")
         {
             WasmStore.DefaultCallThreshold = int.MaxValue;
             WasmStore.DefaultCompileLoopsAtOnce = true;
             WasmStore.DefaultCompileInBackground = false;
-            WasmStore.ThrowOnCompileFailure = true;
         }
 
         if (Enum.TryParse(Environment.GetEnvironmentVariable("ONEWASM_COMPILATION"), ignoreCase: true, out WasmCompilation mode))
         {
             WasmStore.DefaultCompilation = mode;
-            WasmStore.ThrowOnCompileFailure = true;
         }
     }
 }

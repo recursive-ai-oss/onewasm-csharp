@@ -25,6 +25,69 @@ public class TierTests
               (else i32.const 0))))
         """;
 
+    // A branch on the result of a rotation by a constant, or of the shifts that spell one. The argument is 0 or -1
+    // by way of a block, so that the .NET compiler knows nothing else about it; optimized builds are what matters.
+    [Theory]
+    [InlineData("i32", "i32.const 1 i32.rotl")]
+    [InlineData("i32", "i32.const 3 i32.rotr")]
+    [InlineData("i64", "i64.const 1 i64.rotl")]
+    [InlineData("i64", "i64.const 3 i64.rotr")]
+    [InlineData("i32", "i32.const 5 i32.shl local.get 0 i32.const 27 i32.shr_u i32.or")]
+    [InlineData("i32", "i32.const 31 i32.shl local.get 0 i32.const 1 i32.shr_u i32.xor")]
+    [InlineData("i64", "i64.const 5 i64.shl local.get 0 i64.const 59 i64.shr_u i64.or")]
+    [InlineData("i64", "i64.const 63 i64.shl local.get 0 i64.const 1 i64.shr_u i64.xor")]
+    public void BranchesAfterRotationsGoTheRightWay(string type, string operation)
+    {
+        string test = type == "i64" ? "i64.const 0 i64.ne" : "";
+        string text = $"(module (func (export \"f\") (param {type}) (result i32) local.get 0 {operation} {test} "
+            + "if (result i32) i32.const 1 else i32.const 0 end))";
+        WasmInstance expected = Wat.Load(text, store: Store(WasmCompilation.InterpreterOnly));
+        WasmInstance actual = Wat.Load(text, store: Store(WasmCompilation.Eager));
+        foreach (long value in (ReadOnlySpan<long>)[0, -1, 1, 5, int.MinValue, long.MinValue])
+        {
+            WasmValue argument = type == "i64" ? (WasmValue)value : (WasmValue)(int)value;
+            Assert.Equal(expected.Call("f", argument), actual.Call("f", argument));
+        }
+
+        Assert.NotNull(actual.GetFunction("f").Compiled);
+    }
+
+    // A reinterpreted narrow load must not read the bytes beyond it, least of all past the end of the memory.
+    [Theory]
+    [InlineData("i32.load8_u", "f32")]
+    [InlineData("i32.load16_u", "f32")]
+    [InlineData("i32.load16_s", "f32")]
+    [InlineData("i64.load8_u", "f64")]
+    [InlineData("i64.load16_u", "f64")]
+    public void ReinterpretedLoadsReadOnlyTheirOwnBytes(string load, string type)
+    {
+        string integer = type == "f32" ? "i32" : "i64";
+        string text = $"(module (memory 1) (data (i32.const 0) \"\\01\\02\\03\\04\\05\\06\\07\\08\") "
+            + $"(data (i32.const 65528) \"\\01\\02\\03\\04\\05\\06\\07\\08\") "
+            + $"(func (export \"f\") (param i32) (result {integer}) local.get 0 {load} {type}.reinterpret_{integer} {integer}.reinterpret_{type}))";
+        WasmInstance expected = Wat.Load(text, store: Store(WasmCompilation.InterpreterOnly));
+        WasmInstance actual = Wat.Load(text, store: Store(WasmCompilation.Eager));
+        foreach (int address in (ReadOnlySpan<int>)[0, 65534])
+        {
+            Assert.Equal(expected.Call("f", address), actual.Call("f", address));
+        }
+
+        Assert.NotNull(actual.GetFunction("f").Compiled);
+    }
+
+    [Theory]
+    [InlineData("(param v128)")]
+    [InlineData("(local v128)")]
+    [InlineData("v128.const i64x2 0 0 drop")]
+    public void WhatCannotBeCompiledYetStaysInterpreted(string body)
+    {
+        WasmStore store = Store(WasmCompilation.Eager);
+        WasmInstance instance = Wat.Load($"(module (func (export \"f\") {body}))", store: store);
+        WasmValue[] arguments = [.. instance.GetFunction("f").FunctionType.Parameters.Select(WasmValue.Default)];
+        instance.Call("f", arguments);
+        Assert.Null(instance.GetFunction("f").Compiled);
+    }
+
     private static WasmStore Store(WasmCompilation compilation, WasmLimits? limits = null) =>
         new(limits) { Compilation = compilation, CompileInBackground = false };
 

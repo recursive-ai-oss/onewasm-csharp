@@ -22,7 +22,6 @@ internal sealed class IlCompiler
     private const int MaxFrameSlots = 512;
     private const int MaxIlBytes = 256 * 1024;
 
-
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
     private static readonly Dictionary<Opcode, (MethodInfo Method, WasmValueType[] Parameters, WasmValueType Result)> Calls = MakeCalls();
@@ -73,7 +72,8 @@ internal sealed class IlCompiler
 
     /// <summary>
     /// Compiles a function, to be entered at its start (<paramref name="loop"/> -1) or at the header of that loop.
-    /// Null when the function is too large to compile.
+    /// Null when the function stays interpreted: it is too large, or it uses an instruction or a type of value
+    /// that this compiler does not support yet.
     /// </summary>
     public static CompiledBody? Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
     {
@@ -89,7 +89,7 @@ internal sealed class IlCompiler
         {
             BodyDecoder.Decode(module, functionIndex, ref sink);
         }
-        catch (TooLargeException)
+        catch (LeftInterpretedException)
         {
             return null;
         }
@@ -138,7 +138,24 @@ internal sealed class IlCompiler
         : type == WasmValueType.F32 ? typeof(float)
         : type == WasmValueType.F64 ? typeof(double)
         : type.IsReference ? typeof(object)
-        : throw new NotSupportedException($"No compiled form of {type}.");
+        : throw new LeftInterpretedException();
+
+    // What has a compiled form so far. Everything a function holds or passes on is checked before any IL for it
+    // is emitted, so that a type or instruction added to the engine stays interpreted until it is added here.
+    private static bool Supports(WasmValueType type) =>
+        type == WasmValueType.I32 || type == WasmValueType.I64 || type == WasmValueType.F32
+        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef;
+
+    private static void Require(ReadOnlySpan<WasmValueType> types)
+    {
+        foreach (WasmValueType type in types)
+        {
+            if (!Supports(type))
+            {
+                throw new LeftInterpretedException();
+            }
+        }
+    }
 
     private static MethodInfo Method(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.NonPublicMethods)]
@@ -266,6 +283,8 @@ internal sealed class IlCompiler
 
     private void Begin(in BodyInfo body)
     {
+        Require(body.Locals);
+        Require(body.Type.Results.AsSpan());
         _operandBase = body.OperandBase;
         _locals = new LocalBuilder[body.Locals.Length];
         _localTypes = body.Locals.ToArray();
@@ -311,10 +330,17 @@ internal sealed class IlCompiler
         }
     }
 
-    private void BeginBlock(in BlockInfo info) => SetBlock(info.Depth, new Block { Label = _il.DefineLabel() });
+    private void BeginBlock(in BlockInfo info)
+    {
+        Require(info.Parameters);
+        Require(info.Results);
+        SetBlock(info.Depth, new Block { Label = _il.DefineLabel() });
+    }
 
     private void BeginLoop(in BlockInfo info)
     {
+        Require(info.Parameters);
+        Require(info.Results);
         var block = new Block { Label = _il.DefineLabel() };
         SetBlock(info.Depth, block);
         if (_loops++ == _loop)
@@ -336,6 +362,8 @@ internal sealed class IlCompiler
 
     private void BeginIf(in BlockInfo info)
     {
+        Require(info.Parameters);
+        Require(info.Results);
         var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel() };
         SetBlock(info.Depth, block);
         Load(info.ConditionSlot, WasmValueType.I32);
@@ -500,6 +528,8 @@ internal sealed class IlCompiler
 
     private void Call(WasmFunctionType type, int argumentSlot, in InstructionInfo instruction)
     {
+        Require(type.Parameters.AsSpan());
+        Require(type.Results.AsSpan());
         bool indirect = instruction.Opcode == Opcode.CallIndirect;
         for (int i = 0; i < type.Parameters.Length; i++)
         {
@@ -682,9 +712,14 @@ internal sealed class IlCompiler
             Opcode.I32Xor or Opcode.I64Xor => OpCodes.Xor,
             Opcode.I32Shl or Opcode.I64Shl => OpCodes.Shl,
             Opcode.I32ShrS or Opcode.I64ShrS => OpCodes.Shr,
-            Opcode.I32ShrU or Opcode.I64ShrU => OpCodes.Shr_Un,
             _ => default,
         };
+        if (opcode is Opcode.I32ShrU or Opcode.I64ShrU)
+        {
+            ShiftRightUnsigned(opcode == Opcode.I64ShrU, top);
+            return true;
+        }
+
         if (arithmetic == default)
         {
             return false;
@@ -693,20 +728,9 @@ internal sealed class IlCompiler
         Load(top - 2, operand);
         Load(top - 1, operand);
 
-        // IL leaves a shift by the width or more undefined; WebAssembly takes the count modulo the width.
-        if (arithmetic == OpCodes.Shl || arithmetic == OpCodes.Shr || arithmetic == OpCodes.Shr_Un)
+        if (arithmetic == OpCodes.Shl || arithmetic == OpCodes.Shr)
         {
-            if (operand == WasmValueType.I64)
-            {
-                _il.Emit(OpCodes.Conv_I4);
-                Int(63);
-            }
-            else
-            {
-                Int(31);
-            }
-
-            _il.Emit(OpCodes.And);
+            MaskCount(operand == WasmValueType.I64);
         }
 
         _il.Emit(arithmetic);
@@ -714,12 +738,57 @@ internal sealed class IlCompiler
         return true;
     }
 
+    // IL leaves a shift by the width or more undefined; WebAssembly takes the count modulo the width.
+    private void MaskCount(bool wide)
+    {
+        if (wide)
+        {
+            _il.Emit(OpCodes.Conv_I4);
+        }
+
+        Int(wide ? 63 : 31);
+        _il.Emit(OpCodes.And);
+    }
+
+    // The .NET compiler reads (x << n) | (x >>> (width - n)), or the same with ^, as a rotation, and .NET 10 on
+    // x64 then tests the result for zero with flags that a rotation does not set, so a branch on it goes the
+    // wrong way. No unsigned shift of the operand's own width is emitted, which leaves it nothing to read so:
+    // an i32 is shifted as 64 bits, and an i64 is shifted with its sign and then masked.
+    private void ShiftRightUnsigned(bool wide, int top)
+    {
+        WasmValueType type = wide ? WasmValueType.I64 : WasmValueType.I32;
+        Load(top - 2, type);
+        if (!wide)
+        {
+            _il.Emit(OpCodes.Conv_U8);
+        }
+
+        Load(top - 1, type);
+        MaskCount(wide);
+        if (wide)
+        {
+            _il.Emit(OpCodes.Shr);
+            _il.Emit(OpCodes.Ldc_I8, -1L);
+            Load(top - 1, type);
+            MaskCount(wide);
+            _il.Emit(OpCodes.Shr_Un);
+            _il.Emit(OpCodes.And);
+        }
+        else
+        {
+            _il.Emit(OpCodes.Shr_Un);
+            _il.Emit(OpCodes.Conv_I4);
+        }
+
+        Push(top - 2, type);
+    }
+
     private void Instruction(in InstructionInfo instruction)
     {
         if (_il.ILOffset > MaxIlBytes)
         {
             // Branches that carry many values make the IL grow as their product; stop before it gets large.
-            throw new TooLargeException();
+            throw new LeftInterpretedException();
         }
 
         Opcode opcode = instruction.Opcode;
@@ -727,6 +796,11 @@ internal sealed class IlCompiler
         int index = instruction.Index;
         WasmValueType type = instruction.ValueType;
         WasmValueType i32 = WasmValueType.I32;
+        if (type != default && !Supports(type))
+        {
+            throw new LeftInterpretedException();
+        }
+
         switch (opcode)
         {
             case Opcode.Nop:
@@ -862,6 +936,11 @@ internal sealed class IlCompiler
             default:
                 if (!Simple(opcode, top))
                 {
+                    if (!Calls.ContainsKey(opcode))
+                    {
+                        throw new LeftInterpretedException();
+                    }
+
                     Called(opcode, top, instruction.Value);
                 }
 
@@ -896,7 +975,7 @@ internal sealed class IlCompiler
         }
     }
 
-    private sealed class TooLargeException : Exception;
+    private sealed class LeftInterpretedException : Exception;
 
     private struct Block
     {
