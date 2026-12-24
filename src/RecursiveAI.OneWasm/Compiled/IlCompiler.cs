@@ -21,6 +21,15 @@ internal sealed class IlCompiler
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
 
+    // A call goes into compiled code only when TryEnsureSufficientExecutionStack has found room, 128 KB of it on
+    // 64-bit. A frame may take half; the rest is for what it calls before the next look: the store's own
+    // methods, a compilation, a trap and its unwinding. A function whose frame could be larger stays interpreted.
+    private const int MaxFrameBytes = 64 * 1024;
+
+    // The most measured on .NET 10 x64 was under 15 bytes for each call emitted, optimized or not; the figure
+    // here is more than twice that, to hold on other processors and runtime versions.
+    private const int FrameBytesPerCall = 32;
+
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
     private static readonly Dictionary<Opcode, (MethodInfo Method, WasmValueType[] Parameters, WasmValueType Result)> Calls = MakeCalls();
@@ -29,6 +38,8 @@ internal sealed class IlCompiler
     private readonly DynamicMethod _method;
     private readonly ILGenerator _il;
     private readonly int _loop;
+    private int _declared;
+    private int _calls;
     private readonly int _maxIl;
     private readonly bool _hasMemory;
 
@@ -66,9 +77,9 @@ internal sealed class IlCompiler
         _il.Emit(OpCodes.Brtrue, run);
         _il.Emit(OpCodes.Ret);
         _il.MarkLabel(run);
-        _stack = _il.DeclareLocal(typeof(ulong[]));
-        _references = _il.DeclareLocal(typeof(object[]));
-        _memory = _hasMemory ? _il.DeclareLocal(typeof(byte[])) : null;
+        _stack = Declare(typeof(ulong[]));
+        _references = Declare(typeof(object[]));
+        _memory = _hasMemory ? Declare(typeof(byte[])) : null;
     }
 
     /// <summary>
@@ -104,7 +115,7 @@ internal sealed class IlCompiler
 
         ILGenerator il = compiler._il;
         il.Emit(OpCodes.Ret);
-        if (il.ILOffset > compiler._maxIl)
+        if (il.ILOffset > compiler._maxIl || compiler.FrameBytes > MaxFrameBytes)
         {
             return null;
         }
@@ -114,9 +125,26 @@ internal sealed class IlCompiler
         return new CompiledBody(method, CompiledBody.Cost(il.ILOffset), 192 + (code.FrameSlots * 24));
     }
 
+    private LocalBuilder Declare(Type type)
+    {
+        _declared++;
+        return _il.DeclareLocal(type);
+    }
+
+    private void EmitCall(MethodInfo method)
+    {
+        _calls++;
+        _il.Emit(OpCodes.Call, method);
+    }
+
+    // What the frame may come to once compiled. The .NET compiler does not say, so this counts what it makes a
+    // frame from: the IL locals, and the temporaries it makes around calls, for arguments it spills, and for the
+    // locals and results of the methods it inlines. Whether it optimizes is its own choice; both were measured.
+    private long FrameBytes => 256 + (8L * _declared) + ((long)FrameBytesPerCall * _calls);
+
     private void CheckSize()
     {
-        if (_il.ILOffset > _maxIl)
+        if (_il.ILOffset > _maxIl || FrameBytes > MaxFrameBytes)
         {
             throw new LeftInterpretedException();
         }
@@ -180,13 +208,13 @@ internal sealed class IlCompiler
 
     private static MethodInfo Helper(string name) => Method(typeof(Operations), name);
 
-    private void CallStore(string name) => _il.Emit(OpCodes.Call, Method(typeof(WasmStore), name));
+    private void CallStore(string name) => EmitCall(Method(typeof(WasmStore), name));
 
     private LocalBuilder Operand(int slot, WasmValueType type)
     {
         if (!_operands.TryGetValue((slot, type), out LocalBuilder? local))
         {
-            _operands.Add((slot, type), local = _il.DeclareLocal(ClrType(type)));
+            _operands.Add((slot, type), local = Declare(ClrType(type)));
         }
 
         return local;
@@ -230,11 +258,11 @@ internal sealed class IlCompiler
         else if (type == WasmValueType.F32)
         {
             _il.Emit(OpCodes.Conv_I4);
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+            EmitCall(Helper(nameof(Operations.F32ReinterpretI32)));
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+            EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
     }
 
@@ -252,12 +280,12 @@ internal sealed class IlCompiler
         _il.Emit(OpCodes.Ldloc, value);
         if (type == WasmValueType.F32)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            EmitCall(Helper(nameof(Operations.I32ReinterpretF32)));
             _il.Emit(OpCodes.Conv_U8);
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+            EmitCall(Helper(nameof(Operations.I64ReinterpretF64)));
         }
         else if (type == WasmValueType.I32)
         {
@@ -284,7 +312,7 @@ internal sealed class IlCompiler
         if (_memory is not null)
         {
             _il.Emit(OpCodes.Ldarg_1);
-            _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.UnsharedBytes), Members)!.GetMethod!);
+            EmitCall(typeof(WasmInstance).GetProperty(nameof(WasmInstance.UnsharedBytes), Members)!.GetMethod!);
             _il.Emit(OpCodes.Stloc, _memory);
         }
     }
@@ -307,7 +335,7 @@ internal sealed class IlCompiler
         _localSlots = body.LocalSlots.ToArray();
         for (int i = 0; i < _locals.Length; i++)
         {
-            _locals[i] = _il.DeclareLocal(ClrType(_localTypes[i]));
+            _locals[i] = Declare(ClrType(_localTypes[i]));
         }
 
         _blocks[0] = default;
@@ -521,7 +549,7 @@ internal sealed class IlCompiler
             if (float.IsNaN(value))
             {
                 Int((int)bits);
-                _il.Emit(OpCodes.Call, Helper(nameof(Operations.SingleFromBits)));
+                EmitCall(Helper(nameof(Operations.SingleFromBits)));
             }
             else
             {
@@ -534,7 +562,7 @@ internal sealed class IlCompiler
             if (double.IsNaN(value))
             {
                 _il.Emit(OpCodes.Ldc_I8, (long)bits);
-                _il.Emit(OpCodes.Call, Helper(nameof(Operations.DoubleFromBits)));
+                EmitCall(Helper(nameof(Operations.DoubleFromBits)));
             }
             else
             {
@@ -622,11 +650,11 @@ internal sealed class IlCompiler
         else if (type == WasmValueType.F32)
         {
             _il.Emit(OpCodes.Conv_I4);
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+            EmitCall(Helper(nameof(Operations.F32ReinterpretI32)));
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+            EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
 
         Push(slot, type);
@@ -638,12 +666,12 @@ internal sealed class IlCompiler
         Load(slot, type);
         if (type == WasmValueType.F32)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            EmitCall(Helper(nameof(Operations.I32ReinterpretF32)));
             _il.Emit(OpCodes.Conv_U8);
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+            EmitCall(Helper(nameof(Operations.I64ReinterpretF64)));
         }
         else if (type == WasmValueType.I32)
         {
@@ -825,7 +853,7 @@ internal sealed class IlCompiler
                 break;
             case Opcode.Unreachable:
                 Int((int)WasmTrapKind.Unreachable);
-                _il.Emit(OpCodes.Call, Method(typeof(Traps), nameof(Traps.Throw)));
+                EmitCall(Method(typeof(Traps), nameof(Traps.Throw)));
                 _il.Emit(OpCodes.Ret);
                 break;
 
@@ -985,7 +1013,7 @@ internal sealed class IlCompiler
             }
         }
 
-        _il.Emit(OpCodes.Call, method);
+        EmitCall(method);
         if (result != default)
         {
             Push(first, result);

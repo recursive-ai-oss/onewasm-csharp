@@ -78,7 +78,9 @@ public static class WasmJavaScript
     /// engine's thread.
     /// <para>
     /// The module's size is charged to the engine's allocation limit each time, as for compiling those bytes, though
-    /// they are shared and not copied. <see cref="WasmJavaScriptOptions.RefuseCompile"/> is not asked. A module is
+    /// they are shared and not copied. While the module is kept it also counts against
+    /// <see cref="WasmLimits.MaxStoreBytes"/>, once however often it arrives.
+    /// <see cref="WasmJavaScriptOptions.RefuseCompile"/> is not asked. A module is
     /// refused if this engine could not have compiled it; where the sender allowed more than this engine does, that
     /// is checked by validating the module again.
     /// </para>

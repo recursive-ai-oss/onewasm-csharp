@@ -389,15 +389,22 @@ internal sealed partial class CodeWalker(ModuleData module)
     private BranchInfo BranchTo(int depth)
     {
         ImmutableArray<WasmValueType> types = LabelTypes(depth);
-        return new BranchInfo
+        return BranchTo(depth, types, FrameLayout.Width(types.AsSpan()));
+    }
+
+    [MethodImpl(Optimized)]
+    private BranchInfo BranchTo(int depth, ImmutableArray<WasmValueType> types, int width) =>
+        new()
         {
             Depth = depth,
             TargetKind = _frames[depth].Kind,
-            SourceSlot = Top - FrameLayout.Width(types.AsSpan()),
+            SourceSlot = Top - width,
             TargetSlot = _operandBase + _frames[depth].SlotHeight,
             Values = types.AsSpan(),
         };
-    }
+
+    // The most types a br_table label has before it is worth remembering which lists were checked.
+    private const int ShortLabel = 8;
 
     // Checks a br_table label against the stack without changing it, so the next label sees the same stack.
     [MethodImpl(Optimized)]
@@ -831,6 +838,12 @@ internal sealed partial class CodeWalker(ModuleData module)
                 }
 
                 int arity = -1;
+                int width = 0;
+
+                // Labels with the same list of types are checked and measured once: a table can name a long
+                // list once for every byte.
+                ImmutableArray<WasmValueType> previous = default;
+                Dictionary<ImmutableArray<WasmValueType>, int>? widths = null;
                 for (int i = 0; i <= targets; i++)
                 {
                     int depth = Label();
@@ -841,10 +854,25 @@ internal sealed partial class CodeWalker(ModuleData module)
                     }
 
                     arity = types.Length;
-                    CheckLabel(types);
+                    if (types != previous)
+                    {
+                        if (arity <= ShortLabel)
+                        {
+                            CheckLabel(types);
+                            width = FrameLayout.Width(types.AsSpan());
+                        }
+                        else if (!(widths ??= []).TryGetValue(types, out width))
+                        {
+                            CheckLabel(types);
+                            widths.Add(types, width = FrameLayout.Width(types.AsSpan()));
+                        }
+
+                        previous = types;
+                    }
+
                     if (live)
                     {
-                        sink.BranchTableTarget(i, BranchTo(depth));
+                        sink.BranchTableTarget(i, BranchTo(depth, types, width));
                     }
                 }
 

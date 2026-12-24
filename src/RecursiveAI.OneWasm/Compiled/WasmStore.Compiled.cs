@@ -233,7 +233,7 @@ public sealed partial class WasmStore
     {
         thrown = null;
         frames = 0;
-        if (_fuel < 0 || _terminated)
+        if (_fuel < 0 || _interrupt)
         {
             Refill();
         }
@@ -241,9 +241,9 @@ public sealed partial class WasmStore
         bool compiling = Compiling;
         _attention = compiling && CompileLoopsAtOnce;
 
-        // Terminate may have set the flag just before it was cleared.
+        // Terminate or the alarm may have set the flag just before it was cleared.
         Interlocked.MemoryBarrier();
-        if (_terminated)
+        if (_interrupt)
         {
             Refill();
         }
@@ -308,6 +308,12 @@ public sealed partial class WasmStore
         bool background = CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
         CompileRequests requests = _requests;
         if (background && Volatile.Read(ref requests.Waiting) >= CompileRequests.MaxWaiting)
+        {
+            return;
+        }
+
+        // Compiling on this thread takes stack of its own, and code may be asked for deep in a recursion.
+        if (!background && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             return;
         }

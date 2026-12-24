@@ -51,7 +51,17 @@ public class ModuleTransferTests
         return new ScriptEngine(options);
     }
 
-    private static string Run(ScriptEngine engine, string script) => engine.ToDisplayString(engine.Evaluate(script));
+    private static string Run(ScriptEngine engine, string script, bool drain = false)
+    {
+        if (drain)
+        {
+            engine.Evaluate(script);
+            engine.RunUntilIdle();
+            script = "r";
+        }
+
+        return engine.ToDisplayString(engine.Evaluate(script));
+    }
 
     private static JsValue Value(ScriptEngine engine, string script) => engine.Evaluate(script);
 
@@ -143,6 +153,41 @@ public class ModuleTransferTests
         ScriptEngine gone = Engine();
         gone.Terminate();
         Assert.Throws<JsLimitException>(() => WasmJavaScript.NewModule(gone.MainRealm, payload));
+    }
+
+    // A megabyte of custom section after the module.
+    private static readonly byte[] Megabyte = [.. WithNote, 0, 0x80, 0x80, 0x40, 1, (byte)'x', .. new byte[(1 << 20) - 2]];
+
+    [Fact]
+    public void TheModulesScriptKeepsAreChargedToTheStore()
+    {
+        ScriptEngine engine = Engine(new WasmLimits { MaxStoreBytes = 8 << 20 });
+        Define(engine, "bytes", engine.MainRealm.NewArrayBuffer(Megabyte.ToArray()));
+
+        // Kept modules are refused once they fill the store, whichever way they are made.
+        const string Keep = "var kept = [], why; try { for (let i = 0; i < 100; i++) kept.push(new WebAssembly.Module(bytes)); } "
+            + "catch (e) { why = e.constructor.name; } [why, kept.length > 0 && kept.length < 8].join()";
+        Assert.Equal("CompileError,true", Run(engine, Keep));
+        Assert.Equal("CompileError", Run(engine, "var r; WebAssembly.compile(bytes).catch(e => r = e.constructor.name); r", drain: true));
+
+        // Once they are dropped and collected there is room again. The store collects at most once a second.
+        Run(engine, "kept = null");
+        Thread.Sleep(1100);
+        Assert.Equal("ok", Run(engine, "for (let i = 0; i < 40; i++) { new WebAssembly.Module(bytes); } 'ok'"));
+    }
+
+    [Fact]
+    public void AModuleIsChargedToTheReceivingStoreOnce()
+    {
+        WasmModulePayload payload = Take(Sender(Megabyte));
+        ScriptEngine receiver = Engine(new WasmLimits { MaxStoreBytes = 3 << 20 });
+        JsObject[] kept = [.. Enumerable.Range(0, 10).Select(_ => WasmJavaScript.NewModule(receiver.MainRealm, payload))];
+
+        ScriptEngine small = Engine(new WasmLimits { MaxStoreBytes = 1 << 19 });
+        Assert.Equal(
+            WasmLimitKind.Memory,
+            Assert.Throws<WasmLimitException>(() => WasmJavaScript.NewModule(small.MainRealm, payload)).Kind);
+        GC.KeepAlive(kept);
     }
 
     [Fact]

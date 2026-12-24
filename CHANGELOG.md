@@ -13,6 +13,13 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 - `new WebAssembly.Memory` with `shared: true` throws a `TypeError` instead of making an ordinary memory.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
+- The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
+
+### Fixed
+
+- `WasmLimits.MaxExecutionTime` ends loops with long bodies on time.
+- `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
+- A `br_table` over labels with many values no longer takes long to validate.
 
 ## [0.1.0]
 
