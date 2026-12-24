@@ -160,6 +160,91 @@ engine.RunUntilIdle(); // runs the compile's completion and the promise reaction
 Console.WriteLine(engine.ToDisplayString(engine.Evaluate("sum"))); // 5
 ```
 
+Script gets the namespace of the WebAssembly JavaScript API: `Module`, `Instance`, `Memory`, `Table`, `Global`,
+`Tag`, `Exception`, `JSTag`, the three error types, `validate`, `compile` and `instantiate`.
+
+### Exceptions
+
+An exception a module throws and does not catch reaches script as a `WebAssembly.Exception`. A module catches
+what script throws with a handler for `WebAssembly.JSTag`, or with `catch_all`.
+
+```csharp
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.JavaScript;
+
+var engine = new ScriptEngine(new ScriptEngineOptions
+{
+    Configure = e => WasmJavaScript.Install(e.MainRealm),
+});
+
+// The module imports the tag env.tag (param i32) and exports fail(), which throws it with 42.
+JsValue result = engine.Evaluate("""
+    const bytes = new Uint8Array([
+      0,97,115,109, 1,0,0,0, 1,8,2,96,1,127,0,96,0,0, 2,12,1,3,101,110,118,3,116,97,103,4,0,0,
+      3,2,1,1, 7,8,1,4,102,97,105,108,0,0, 10,8,1,6,0,65,42,8,0,11]);
+    const tag = new WebAssembly.Tag({ parameters: ['i32'] });
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { tag } });
+    let caught;
+    try { exports.fail(); } catch (e) { caught = e.is(tag) && e.getArg(tag, 0); }
+    caught;
+    """);
+Console.WriteLine(engine.ToDisplayString(result)); // 42
+```
+
+### Refusing to compile
+
+`RefuseCompile` lets the host forbid script from compiling, for a content security policy for instance. It is
+asked before `new WebAssembly.Module`, `compile` and `instantiate` with bytes; a message refuses with a
+`CompileError` carrying it, and null allows. `validate` and instantiating an existing `Module` are not asked
+about. To keep recorded runs replayable, give the same answers in the replay.
+
+```csharp
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.JavaScript;
+
+var options = new WasmJavaScriptOptions { RefuseCompile = () => "this page may not compile WebAssembly" };
+var engine = new ScriptEngine(new ScriptEngineOptions
+{
+    Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+});
+
+// The bytes are an empty module.
+JsValue result = engine.Evaluate("""
+    let outcome = 'compiled';
+    try { new WebAssembly.Module(new Uint8Array([0,97,115,109, 1,0,0,0])); }
+    catch (e) { outcome = `${e.name}: ${e.message}`; }
+    outcome;
+    """);
+Console.WriteLine(engine.ToDisplayString(result)); // CompileError: WebAssembly.Module: this page may not compile WebAssembly
+```
+
+### Building the namespace at first use
+
+With `DeferUntilUsed`, a realm whose script never reads `WebAssembly` pays for little more than one property.
+Until the first read or write that property is a configurable accessor, which script can tell from the data
+property it becomes. The first use is billed to the running script's limits.
+
+```csharp
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.JavaScript;
+
+var options = new WasmJavaScriptOptions { DeferUntilUsed = true };
+var engine = new ScriptEngine(new ScriptEngineOptions
+{
+    Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+});
+
+JsValue result = engine.Evaluate("""
+    const property = () => Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
+    const before = typeof property().get;   // an accessor stands in for the namespace
+    WebAssembly;                            // the first read builds it
+    `${before}, then ${typeof property().value}`;
+    """);
+Console.WriteLine(engine.ToDisplayString(result)); // function, then object
+```
+
+### Good to know
+
 - All realms of one engine share one store, with the limits of the first `Install`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with

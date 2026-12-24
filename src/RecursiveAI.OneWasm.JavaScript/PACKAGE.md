@@ -28,6 +28,32 @@ JsValue result = engine.Evaluate("""
 Console.WriteLine(engine.ToDisplayString(result)); // 5
 ```
 
+`Tag`, `Exception` and `JSTag` carry exceptions between script and WebAssembly. A host can forbid compiling, as a
+content security policy does, and can put off building `WebAssembly` until script reads it:
+
+```csharp
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.JavaScript;
+
+var options = new WasmJavaScriptOptions
+{
+    DeferUntilUsed = true,                        // build WebAssembly when script first reads it
+    RefuseCompile = () => "compiling is off",     // or null to allow
+};
+var engine = new ScriptEngine(new ScriptEngineOptions
+{
+    Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+});
+
+JsValue result = engine.Evaluate("""
+    let outcome = 'compiled';
+    try { new WebAssembly.Module(new Uint8Array([0,97,115,109, 1,0,0,0])); }
+    catch (e) { outcome = e.message; }
+    outcome;
+    """);
+Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compiling is off
+```
+
 OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
 `WasmJavaScriptOptions.Limits`. `compileStreaming`, `instantiateStreaming`, `import` of `.wasm` files, threads
 and garbage-collected objects are not supported yet. This is a 0.x release: the API can still change.
