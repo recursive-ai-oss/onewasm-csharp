@@ -7,8 +7,9 @@ with limits on memory, call depth and work. It needs no native library, browser 
 under NativeAOT and trimming. A second package adds the `WebAssembly` JavaScript API to
 [OneEcma](https://github.com/recursive-ai-oss/oneecma-csharp), the JavaScript engine for .NET.
 
-It is managed code throughout, so there is nothing native to ship for each platform. It runs modules in an
-interpreter. A work limit you set, counted at calls and loop turns, stops a module that would run forever.
+It is managed code throughout, so there is nothing native to ship for each platform. It interprets modules, and
+hot functions are compiled to IL where .NET allows it. A work limit you set, counted at calls and loop turns,
+stops a module that would run forever.
 
 ```sh
 dotnet add package RecursiveAI.OneWasm              # the engine
@@ -46,7 +47,8 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 ## Not there yet
 
-- **No compiled tier:** all code is interpreted, so compute-heavy modules run far slower than in an engine
+- **Compiling is partial:** functions that use vectors or exceptions, or make tail calls, and very large ones
+  are always interpreted, as is everything under NativeAOT. Compute-heavy modules run slower than in an engine
   that compiles to machine code.
 - **Threads:** no shared memory and no atomic instructions.
 - **Garbage-collected objects** and typed function references.

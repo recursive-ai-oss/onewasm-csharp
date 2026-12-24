@@ -27,7 +27,8 @@ int sum = instance.GetFunction("add").Invoke(2, 3)[0].AsInt32();
 Console.WriteLine(sum); // 5
 ```
 
-It runs WebAssembly 1.0 and 2.0 (vectors included), exception handling and tail calls. Code is interpreted.
+It runs WebAssembly 1.0 and 2.0 (vectors included), exception handling and tail calls. Code is interpreted, and hot functions are
+compiled to IL where .NET allows it.
 Threads, garbage-collected objects, 64-bit memories and multiple memories are not supported yet. This is a 0.x
 release: the API can still change.
 

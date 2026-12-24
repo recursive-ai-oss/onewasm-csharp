@@ -13,6 +13,13 @@
 threads and instantiated many times. `CompileAsync` does the same on the thread pool, and `Validate` only says
 whether compiling would succeed. A function is translated for the interpreter at its first call.
 
+Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under
+NativeAOT). Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses:
+`Auto` (the default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first
+call and so starts slowly. Functions that use vectors or exceptions, or make tail calls, and very large ones are
+always interpreted. Compiled code counts towards `MaxStoreBytes`; a store with no room for it goes on
+interpreting. In OneEcma, `WasmJavaScriptOptions.ExecutionMode` is the same choice.
+
 A `WasmStore` holds instances and everything they use, and the limits they run under. Use a store from one
 thread at a time. Objects of different stores cannot be mixed.
 
