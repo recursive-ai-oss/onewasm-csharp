@@ -311,6 +311,12 @@ public sealed partial class WasmStore
             return;
         }
 
+        // Compiling on this thread takes stack of its own, and code may be asked for deep in a recursion.
+        if (!background && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            return;
+        }
+
         unit.Requested = true;
         if (loop >= 0)
         {
