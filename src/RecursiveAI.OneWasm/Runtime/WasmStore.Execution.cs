@@ -16,8 +16,6 @@ public sealed partial class WasmStore
 
     // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
     private readonly Account _reservations;
-
-    internal Account Account => _account;
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
 

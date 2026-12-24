@@ -12,8 +12,12 @@ internal static class ModuleParser
     private const uint Magic = 0x6D736100;
     private const uint MaxPages = 65536;
 
+    /// <summary>Reads the sections of a module that may use everything.</summary>
+    public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken) =>
+        Parse(bytes, limits, WasmFeatures.All, cancellationToken);
+
     /// <summary>Reads <paramref name="bytes"/>, which the result keeps.</summary>
-    public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken)
+    public static ModuleData Parse(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
     {
         var reader = new Reader(bytes, 0, bytes.Length);
         if (reader.Remaining < 4 || reader.Fixed32() != Magic)
@@ -26,7 +30,7 @@ internal static class ModuleParser
             throw Reader.Error("unknown binary version", 4);
         }
 
-        var module = new ModuleData { Bytes = bytes, Limits = limits };
+        var module = new ModuleData { Bytes = bytes, Limits = limits, Features = features };
         var custom = new List<CustomEntry>();
         int lastOrder = 0;
         int declaredFunctions = 0;
@@ -211,7 +215,7 @@ internal static class ModuleParser
                     type = table;
                     break;
                 case 2:
-                    WasmMemoryType memory = ReadMemoryType(ref section);
+                    WasmMemoryType memory = ReadMemoryType(ref section, module);
                     memories.Add(memory);
                     type = memory;
                     break;
@@ -307,9 +311,9 @@ internal static class ModuleParser
         return new WasmTableType(element, minimum, maximum);
     }
 
-    private static WasmMemoryType ReadMemoryType(ref Reader section)
+    private static WasmMemoryType ReadMemoryType(ref Reader section, ModuleData module)
     {
-        (ulong minimum, ulong? maximum, bool shared) = ReadLimits(ref section, allowShared: true);
+        (ulong minimum, ulong? maximum, bool shared) = ReadLimits(ref section, allowShared: (module.Features & WasmFeatures.Threads) != 0);
         if (minimum > MaxPages || maximum > MaxPages)
         {
             throw section.Error("memory size must be at most 65536 pages (4GiB)");
@@ -354,7 +358,7 @@ internal static class ModuleParser
         CheckMemoryCount((long)module.Memories.Length + count, ref section);
         if (count == 1)
         {
-            module.Memories = [ReadMemoryType(ref section)];
+            module.Memories = [ReadMemoryType(ref section, module)];
         }
     }
 

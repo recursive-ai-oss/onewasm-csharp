@@ -5,11 +5,15 @@ namespace RecursiveAI.OneWasm.JavaScript;
 // validate, compile, instantiate, Module and Instance.
 internal sealed partial class RealmBinding
 {
+    // What script may compile. Threads need shared memories that script can make, and collected objects values
+    // that can cross to it: until then validate says no, and pages use what they have without them.
+    private const WasmFeatures ScriptFeatures = WasmFeatures.None;
+
     private JsValue Validate(ReadOnlySpan<JsValue> args)
     {
         Require(args, 1, "WebAssembly.validate");
         byte[] bytes = CopyBytes(args[0], "WebAssembly.validate", compiles: false);
-        return JsValue.FromBoolean(WasmModule.Validate(bytes, _engine.Limits));
+        return JsValue.FromBoolean(WasmModule.Validate(bytes, _engine.Limits, ScriptFeatures));
     }
 
     private JsValue Compile(ReadOnlySpan<JsValue> args)
@@ -36,7 +40,7 @@ internal sealed partial class RealmBinding
     {
         try
         {
-            return WasmModule.CompileOwned(bytes, limits);
+            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures);
         }
         catch (WasmException error)
         {
@@ -93,7 +97,7 @@ internal sealed partial class RealmBinding
             WasmModule compiled;
             try
             {
-                compiled = WasmModule.CompileOwned(bytes, _engine.Limits);
+                compiled = WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures);
             }
             catch (WasmException error)
             {

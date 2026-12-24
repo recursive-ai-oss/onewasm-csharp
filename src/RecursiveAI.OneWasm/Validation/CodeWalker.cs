@@ -483,7 +483,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             return;
         }
 
-        else if (code == 0xFE)
+        else if (code == 0xFE && (_module.Features & WasmFeatures.Threads) != 0)
         {
             uint extended = _reader.U32();
             code = AtomicCodes.IsDefined(extended)

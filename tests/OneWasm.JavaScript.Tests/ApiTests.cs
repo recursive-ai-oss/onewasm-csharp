@@ -109,6 +109,23 @@ public class ApiTests
              thrown(() => new WebAssembly.Memory({})), thrown(() => new WebAssembly.Memory({ initial: 2, maximum: 1 }))].join()
             """));
 
+    // Pages pick their build by these answers, so what script cannot use must not validate.
+    [Theory]
+    [InlineData("0,97,115,109,1,0,0,0, 5,4,1,3,1,1")] // a shared memory
+    [InlineData("0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 5,3,1,0,1, 10,11,1,9,0,65,0,254,16,2,0,26,11")] // an atomic load
+    public void ThreadsAreNotOfferedToScript(string bytes)
+    {
+        ScriptEngine engine = Engine();
+        Assert.True(WasmModule.Validate(bytes.Split(',').Select(b => byte.Parse(b, System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
+        Assert.Equal("false", Run(engine, $"String(WebAssembly.validate(new Uint8Array([{bytes}])))"));
+        Assert.Equal(
+            "CompileError",
+            Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
+        Run(engine, $"var seen; WebAssembly.compile(new Uint8Array([{bytes}])).then(() => seen = 'compiled', e => seen = e.name);");
+        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        Assert.Equal("CompileError", Run(engine, "seen"));
+    }
+
     [Fact]
     public void ScriptExceptionFromAnImportKeepsItsIdentity() => Assert.Equal(
         "true", Run(Engine(), """
