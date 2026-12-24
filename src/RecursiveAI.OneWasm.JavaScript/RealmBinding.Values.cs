@@ -34,13 +34,15 @@ internal sealed partial class RealmBinding
             return JsValue.FromNumber(double.IsNaN(number) ? CanonicalDouble : number);
         }
 
-        if (type == WasmValueType.FuncRef)
+        // A function crosses whatever its static type. The only host values in this store are boxed script values;
+        // structures, arrays and i31 values have no script form here.
+        return value.AsReference() switch
         {
-            return value.AsFunction() is { } function ? JsValue.FromObject(ExportedFunction(function)) : JsValue.Null;
-        }
-
-        // externref: the only host values in this store are boxed script values.
-        return value.AsExternal() is JsValue script ? script : JsValue.Null;
+            null => JsValue.Null,
+            WasmFunction function => JsValue.FromObject(ExportedFunction(function)),
+            JsValue script => script,
+            _ => throw TypeError($"A value of type {type} cannot cross between JavaScript and WebAssembly."),
+        };
     }
 
     private WasmValue ToWasm(JsValue value, WasmValueType type)

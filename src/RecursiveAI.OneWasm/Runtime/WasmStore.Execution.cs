@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm;
 
@@ -16,9 +17,10 @@ public sealed partial class WasmStore
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
 
-    // Ids stay for the store's life, since functions hold them, so each new type is charged.
+    // A type's entry stays for the store's life, since instances hold it, so each new one is charged.
     private readonly Charge _typeCharge;
-    private readonly Dictionary<WasmFunctionType, int> _typeIds = [];
+    private readonly Dictionary<TypeDefinition, RuntimeType> _types = [];
+    private readonly ObjectHeap _heap;
 
     private ulong[] _stack = [];
     private object?[] _references = [];
@@ -46,28 +48,32 @@ public sealed partial class WasmStore
     private long _deadline;
     private volatile bool _terminated;
 
-    internal int TypeId(WasmFunctionType type)
-    {
-        if (!_typeIds.TryGetValue(type, out int id))
-        {
-            _typeCharge.Grow(128 + type.Parameters.Length + type.Results.Length);
-            _typeIds.Add(type, id = _typeIds.Count);
-        }
-
-        return id;
-    }
-
     internal void CheckValue(in WasmValue value, WasmValueType type, string parameter)
     {
-        if (value.Type != type)
+        if (Refusal(value, type) is { } reason)
         {
-            throw new ArgumentException($"The value is {value.Type}, not {type}.", parameter);
+            throw new ArgumentException(reason, parameter);
+        }
+    }
+
+    // Why the host's value may not be used as one of the type, or null. A reference is judged by what it refers
+    // to, within its own hierarchy.
+    private string? Refusal(in WasmValue value, WasmValueType type)
+    {
+        if (!type.IsReference || !value.Type.IsReference || value.Type.Top != type.Top)
+        {
+            return value.Type == type && !type.IsReference ? null : $"The value is {value.Type}, not {type}.";
         }
 
-        if (type == WasmValueType.FuncRef && value.Reference is WasmFunction function && function.Store != this)
+        WasmStore? owner = value.Reference switch
         {
-            throw new ArgumentException("The function belongs to another store.", parameter);
-        }
+            WasmFunction function => function.Store,
+            WasmObject made => made.Type.Store,
+            _ => null,
+        };
+        return owner is not null && owner != this ? "The reference belongs to another store."
+            : Casts.Is(value.Reference, type) ? null
+            : $"The value is not of the type {type}.";
     }
 
     /// <summary>A call from the host.</summary>
@@ -95,14 +101,9 @@ public sealed partial class WasmStore
         int depth = _depth;
         int frames = _frameCount;
         int top = _stackTop;
-        if (_entries++ == 0 && Limits.MaxExecutionTime is { } time)
+        if (_entries++ == 0)
         {
-            double ticks = time.TotalSeconds * Stopwatch.Frequency;
-            long now = Stopwatch.GetTimestamp();
-            _deadline = ticks < long.MaxValue - now ? now + (long)ticks : long.MaxValue;
-
-            // The clock is read when a slice ends, so this call must not inherit a longer one.
-            EndSlice();
+            StartClock();
         }
 
         try
@@ -164,6 +165,20 @@ public sealed partial class WasmStore
         if (value.Type == WasmValueType.V128)
         {
             _stack[slot + 1] = value.RawHigh;
+        }
+    }
+
+    // Sets the deadline of what the host is starting, if execution time is limited.
+    private void StartClock()
+    {
+        if (Limits.MaxExecutionTime is { } time)
+        {
+            double ticks = time.TotalSeconds * Stopwatch.Frequency;
+            long now = Stopwatch.GetTimestamp();
+            _deadline = ticks < long.MaxValue - now ? now + (long)ticks : long.MaxValue;
+
+            // The clock is read when a slice ends, so this work must not inherit a longer one.
+            EndSlice();
         }
     }
 
@@ -359,10 +374,9 @@ public sealed partial class WasmStore
             for (int i = 0; i < resultCount; i++)
             {
                 WasmValue result = results[i];
-                if (result.Type != type.Results[i] || (result.Type == WasmValueType.FuncRef && result.Reference is WasmFunction f && f.Store != this))
+                if (Refusal(result, type.Results[i]) is { } reason)
                 {
-                    throw new InvalidOperationException(
-                        $"A host function returned {result.Type} of the wrong type or store, not {type.Results[i]}.");
+                    throw new InvalidOperationException($"A host function returned a wrong result. {reason}");
                 }
 
                 WriteValue(slot, result);

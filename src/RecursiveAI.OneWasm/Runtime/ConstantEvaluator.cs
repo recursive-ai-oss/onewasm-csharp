@@ -1,23 +1,23 @@
 using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Types;
 using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Runtime;
 
-/// <summary>
-/// Evaluates a constant expression as the decoder walks it: each value is kept at its slot. At most one
-/// reference can be live, since no constant instruction combines two.
-/// </summary>
+/// <summary>Evaluates a constant expression as the decoder walks it: each value is kept at its slot.</summary>
 internal struct ConstantEvaluator : IBodySink
 {
     private WasmInstance _instance;
     private ulong[] _slots;
-    private object? _reference;
+    private object?[] _references;
 
     public static WasmValue Evaluate(WasmInstance instance, ByteRange expression, WasmValueType type)
     {
-        var evaluator = new ConstantEvaluator { _instance = instance, _slots = new ulong[4] };
-        BodyDecoder.DecodeConstant(instance.Module.Data, expression, type, ref evaluator);
-        return WasmValue.FromRaw(type, evaluator._slots[0], evaluator._slots[1], evaluator._reference);
+        var evaluator = new ConstantEvaluator { _instance = instance, _slots = new ulong[4], _references = new object?[4] };
+        ModuleData data = instance.Module.Data;
+        BodyDecoder.ReadConstant(
+            data, expression.Offset, expression.Offset + expression.Length, type, data.Globals.Length, ref evaluator);
+        return WasmValue.FromRaw(type, evaluator._slots[0], evaluator._slots[1], evaluator._references[0]);
     }
 
     public readonly void BeginBody(in BodyInfo body)
@@ -27,6 +27,7 @@ internal struct ConstantEvaluator : IBodySink
     public void Instruction(in InstructionInfo instruction)
     {
         int top = instruction.Top;
+        WasmStore store = _instance.Store;
         switch (instruction.Opcode)
         {
             case Opcode.I32Const:
@@ -47,13 +48,52 @@ internal struct ConstantEvaluator : IBodySink
                     Set(top + 1, global.High);
                 }
 
-                _reference = global.Reference;
+                _references[top] = global.Reference;
                 break;
             case Opcode.RefNull:
-                _reference = null;
+                SetReference(top, null);
                 break;
             case Opcode.RefFunc:
-                _reference = _instance.Functions[instruction.Index];
+                SetReference(top, _instance.Functions[instruction.Index]);
+                break;
+            case Opcode.StructNew:
+                {
+                    RuntimeType type = _instance.Types[instruction.Index]!;
+                    int at = top - type.Definition.Layout.Slots;
+                    Grow(top);
+                    SetReference(at, store.NewStruct(type, _slots.AsSpan(at), _references.AsSpan(at)));
+                    break;
+                }
+
+            case Opcode.StructNewDefault:
+                SetReference(top, store.NewDefaultStruct(_instance.Types[instruction.Index]!));
+                break;
+            case Opcode.ArrayNew:
+                {
+                    RuntimeType type = _instance.Types[instruction.Index]!;
+                    int at = top - FrameLayout.Width(type.Definition.Fields[0].Type) - 1;
+                    SetReference(at, store.NewArray(type, (uint)_slots[top - 1], _slots.AsSpan(at), _references[at]));
+                    break;
+                }
+
+            case Opcode.ArrayNewDefault:
+                SetReference(top - 1, store.NewArray(_instance.Types[instruction.Index]!, (uint)_slots[top - 1]));
+                break;
+            case Opcode.ArrayNewFixed:
+                {
+                    RuntimeType type = _instance.Types[instruction.Index]!;
+                    int count = (int)instruction.Value;
+                    int at = top - (count * FrameLayout.Width(type.Definition.Fields[0].Type));
+                    Grow(top);
+                    SetReference(at, store.NewFixedArray(type, count, _slots.AsSpan(at), _references.AsSpan(at)));
+                    break;
+                }
+
+            case Opcode.RefI31:
+                SetReference(top - 1, store.NewI31((int)_slots[top - 1]));
+                break;
+            case Opcode.AnyConvertExtern:
+            case Opcode.ExternConvertAny:
                 break;
             case Opcode.I32Add:
                 Set(top - 2, (uint)_slots[top - 2] + (uint)_slots[top - 1]);
@@ -120,11 +160,22 @@ internal struct ConstantEvaluator : IBodySink
 
     private void Set(int slot, ulong value)
     {
-        if (slot + 1 >= _slots.Length)
-        {
-            Array.Resize(ref _slots, (slot + 2) * 2);
-        }
-
+        Grow(slot + 1);
         _slots[slot] = value;
+    }
+
+    private void SetReference(int slot, object? reference)
+    {
+        Grow(slot);
+        _references[slot] = reference;
+    }
+
+    private void Grow(int slot)
+    {
+        if (slot >= _slots.Length)
+        {
+            Array.Resize(ref _slots, (slot + 1) * 2);
+            Array.Resize(ref _references, _slots.Length);
+        }
     }
 }

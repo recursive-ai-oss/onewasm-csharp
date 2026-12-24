@@ -2,7 +2,8 @@ namespace RecursiveAI.OneWasm;
 
 /// <summary>
 /// Bounds on what a module may make the engine do. The first group applies when a module is compiled, the
-/// rest to a <see cref="WasmStore"/> while it runs. Every count is checked before what it drives is allocated.
+/// rest to a <see cref="WasmStore"/> while it runs. A module may also define at most 1,000,000 types, 10,000
+/// fields in a structure or operands of an <c>array.new_fixed</c>, and chains of 63 supertypes. Every count is checked before what it drives is allocated.
 /// </summary>
 public sealed record WasmLimits
 {
@@ -20,6 +21,15 @@ public sealed record WasmLimits
 
     /// <summary>Most parameters, and most results, in one function type. Default 1,000.</summary>
     public int MaxParameters { get; init; } = 1_000;
+
+    /// <summary>Most types a module may define.</summary>
+    internal const int MaxTypes = 1_000_000;
+
+    /// <summary>Most fields in a structure type, and most operands of one <c>array.new_fixed</c>.</summary>
+    internal const int MaxFields = 10_000;
+
+    /// <summary>Longest chain of supertypes above a type.</summary>
+    internal const int MaxSubtypingDepth = 63;
 
     /// <summary>Most blocks open at once in one function. Default 65,536.</summary>
     public int MaxNestingDepth { get; init; } = 65_536;

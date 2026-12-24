@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm;
 
@@ -44,6 +45,9 @@ public sealed record WasmFunctionType : WasmExternType
 
     /// <summary>The result types, in order.</summary>
     public ImmutableArray<WasmValueType> Results { get; }
+
+    /// <summary>The module type this signature is of, or null for one the host made.</summary>
+    internal TypeDefinition? Definition { get; init; }
 
     /// <inheritdoc/>
     public override WasmExternalKind Kind => WasmExternalKind.Function;

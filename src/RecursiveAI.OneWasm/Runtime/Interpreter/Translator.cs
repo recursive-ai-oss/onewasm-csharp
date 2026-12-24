@@ -10,11 +10,12 @@ namespace RecursiveAI.OneWasm.Runtime.Interpreter;
 /// the local or takes the constant directly. Pending operands are written to their slots before anything that
 /// needs the frame as <see cref="FrameLayout"/> describes it (blocks, branches and calls).
 /// </summary>
-internal struct Translator : IBodySink
+internal partial struct Translator : IBodySink
 {
     // Bounds the pending operands, so that every scan of them is short whatever the module does.
     private const int MaxPending = 16;
 
+    private ModuleData _module;
     private Instruction[] _code;
     private int _count;
 
@@ -39,6 +40,7 @@ internal struct Translator : IBodySink
     {
         var translator = new Translator
         {
+            _module = module,
             _code = new Instruction[32],
             _pending = new Pending[MaxPending],
             _labels = new Label[8],
@@ -262,6 +264,36 @@ internal struct Translator : IBodySink
 
                     break;
                 }
+
+            case Opcode.ReturnCall:
+                Flush();
+                Emit(Op.ReturnCall, (int)instruction.Value, index, ParameterSlots(_module.Types[_module.FunctionTypes[index]]));
+                break;
+            case Opcode.ReturnCallIndirect:
+                {
+                    Operand element = Consume(top - 1);
+                    Flush();
+                    Emit(Op.ReturnCallIndirect, (int)instruction.Value, index, Register(element, top - 1));
+                    Emit(Op.Unreachable, instruction.Index2, ParameterSlots(_module.Types[index]), 0);
+                    break;
+                }
+
+            case Opcode.CallRef:
+                Flush();
+                Emit(Op.CallRef, (int)instruction.Value, 0, top - 1);
+                break;
+            case Opcode.ReturnCallRef:
+                Flush();
+                Emit(Op.ReturnCallRef, (int)instruction.Value, ParameterSlots(_module.Types[index]), top - 1);
+                break;
+
+            case Opcode.RefAsNonNull:
+            case Opcode.RefEq:
+            case Opcode.BrOnNull:
+            case Opcode.BrOnNonNull:
+            case >= Opcode.StructNew and <= Opcode.I31GetU:
+                Object(in instruction);
+                break;
 
             case Opcode.Drop:
                 Consume(top - FrameLayout.Width(instruction.ValueType));

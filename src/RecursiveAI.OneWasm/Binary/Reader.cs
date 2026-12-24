@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Unicode;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm.Binary;
 
@@ -100,20 +101,57 @@ internal struct Reader(byte[] bytes, int position, int end)
         return Utf8.IsValid(utf8) ? Encoding.UTF8.GetString(utf8) : throw Error("malformed UTF-8 encoding", range.Offset);
     }
 
-    public WasmValueType ValueType()
+    /// <summary>A value type, whose defined heap types are indexes into <paramref name="types"/>.</summary>
+    public WasmValueType ValueType(ReadOnlySpan<TypeDefinition> types)
     {
-        byte code = Byte();
-        return code switch
-        {
-            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F => new WasmValueType(code),
-            _ => throw Error("malformed value type", Position - 1),
-        };
+        RawValue raw = RawValueType(types.Length);
+        return raw.Index < 0 ? raw.Type : new WasmValueType(types[raw.Index], !raw.Type.IsNullable);
     }
 
-    public WasmValueType ReferenceType()
+    public WasmValueType ReferenceType(ReadOnlySpan<TypeDefinition> types)
+    {
+        int at = Position;
+        WasmValueType type = ValueType(types);
+        return type.IsReference ? type : throw Error("malformed reference type", at);
+    }
+
+    /// <summary>A value type that may name one of <paramref name="typeCount"/> types not yet made.</summary>
+    public RawValue RawValueType(int typeCount)
     {
         byte code = Byte();
-        return code is 0x70 or 0x6F ? new WasmValueType(code) : throw Error("malformed reference type", Position - 1);
+        if (code is >= 0x7B and <= 0x7F or >= 0x69 and <= 0x74)
+        {
+            return new RawValue(new WasmValueType(code), -1);
+        }
+
+        if (code is not (0x63 or 0x64))
+        {
+            throw Error("malformed value type", Position - 1);
+        }
+
+        (byte heap, int index) = HeapType(typeCount);
+        return new RawValue(new WasmValueType(heap, code == 0x64), index);
+    }
+
+    /// <summary>A heap type: an abstract one with index -1, or a type index with a placeholder code.</summary>
+    public (byte Code, int Index) HeapType(int typeCount)
+    {
+        int at = Position;
+        long heap = S33();
+        if (heap >= 0)
+        {
+            return heap < typeCount ? ((byte)0x6E, (int)heap) : throw Error("unknown type", at);
+        }
+
+        long code = heap + 0x80;
+        return code is >= 0x69 and <= 0x74 ? ((byte)code, -1) : throw Error("malformed heap type", at);
+    }
+
+    /// <summary>The nullable or non-null reference to a heap type.</summary>
+    public WasmValueType Reference(ReadOnlySpan<TypeDefinition> types, bool nonNull)
+    {
+        (byte code, int index) = HeapType(types.Length);
+        return index < 0 ? new WasmValueType(code, nonNull) : new WasmValueType(types[index], nonNull);
     }
 
     // LEB128 may use padding bytes, but no more than the width needs, and the bits past the width must be

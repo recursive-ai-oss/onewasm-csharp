@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Types;
 using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Validation;
@@ -32,6 +33,16 @@ internal sealed partial class CodeWalker(ModuleData module)
     private LocalRun[] _runs = new LocalRun[8];
     private int _runCount;
     private int _localCount;
+    private int _parameterCount;
+
+    // A local whose type has no default value must be set before it is read, and is unset again where the
+    // block that set it ends. Tracked only in functions that declare one.
+    private bool _requiresSet;
+    private readonly HashSet<int> _set = [];
+    private readonly List<int> _setOrder = [];
+
+    // In a constant expression, how many globals may be read; -1 in a function body.
+    private int _constantGlobals = -1;
 
     private bool Live => _frames[_frameCount - 1] is { Reported: true, Unreachable: false };
 
@@ -41,7 +52,11 @@ internal sealed partial class CodeWalker(ModuleData module)
     public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken)
         where TSink : struct, IBodySink
     {
-        WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]];
+        WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]].Function!;
+        _constantGlobals = -1;
+        _requiresSet = false;
+        _set.Clear();
+        _setOrder.Clear();
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
         _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length);
         ReadLocals(type);
@@ -99,7 +114,9 @@ internal sealed partial class CodeWalker(ModuleData module)
         for (int groups = _reader.Count(2); groups > 0; groups--)
         {
             uint number = _reader.U32();
-            AddRun(_reader.ValueType(), number, ref count, ref slots);
+            WasmValueType local = _reader.ValueType(_module.Types);
+            _requiresSet |= number != 0 && !local.IsDefaultable;
+            AddRun(local, number, ref count, ref slots);
         }
 
         if (count - type.Parameters.Length > uint.MaxValue)
@@ -114,6 +131,7 @@ internal sealed partial class CodeWalker(ModuleData module)
 
         CheckStack(slots);
         _localCount = (int)count;
+        _parameterCount = type.Parameters.Length;
         _operandBase = (int)slots;
     }
 
@@ -233,7 +251,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     private WasmValueType Pop(WasmValueType expected)
     {
         WasmValueType actual = Pop();
-        return actual == expected || actual == default ? actual : throw _reader.Error("type mismatch");
+        return actual == expected || actual == default || actual.Matches(expected) ? actual : throw _reader.Error("type mismatch");
     }
 
     private void Pop(ReadOnlySpan<WasmValueType> types)
@@ -273,6 +291,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             Results = results,
             Height = _count,
             SlotHeight = _slots,
+            SetHeight = _setOrder.Count,
             Reported = reported,
         };
         Push(parameters.AsSpan());
@@ -290,7 +309,8 @@ internal sealed partial class CodeWalker(ModuleData module)
         // A single byte with bit 6 set and bit 7 clear is a negative number: a value type, not a type index.
         if ((first & 0xC0) == 0x40)
         {
-            return ([], Single[_reader.ValueType().Code]);
+            WasmValueType single = _reader.ValueType(_module.Types);
+            return ([], single.Definition is null && single == new WasmValueType(single.Code) ? Single[single.Code] : [single]);
         }
 
         long index = _reader.S33();
@@ -304,7 +324,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             throw _reader.Error("unknown type");
         }
 
-        WasmFunctionType type = _module.Types[(int)index];
+        WasmFunctionType type = _module.Types[(int)index].Function ?? throw _reader.Error("type mismatch: not a function type");
         return (type.Parameters, type.Results);
     }
 
@@ -360,7 +380,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         for (int i = 1; i <= Math.Min(available, types.Length); i++)
         {
             WasmValueType actual = _operands[_count - i];
-            if (actual != default && actual != types[^i])
+            if (actual != default && !actual.Matches(types[^i]))
             {
                 throw _reader.Error("type mismatch");
             }
@@ -435,7 +455,24 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
 
         int code = _reader.Byte();
-        if (code == 0xFC)
+        if (_constantGlobals >= 0 && !IsConstant(code))
+        {
+            throw Reader.Error("constant expression required", offset);
+        }
+
+        if (code == 0xFB)
+        {
+            uint extended = _reader.U32();
+            code = extended <= 0x1E ? (0xFB << 16) | (int)extended : throw Reader.Error("illegal opcode", offset);
+            if (_constantGlobals >= 0 && !IsConstant(code))
+            {
+                throw Reader.Error("constant expression required", offset);
+            }
+
+            Gc(ref sink, (Opcode)code, offset, Live, Top);
+            return;
+        }
+        else if (code == 0xFC)
         {
             uint extended = _reader.U32();
             code = extended <= 0x11 ? (0xFC << 16) | (int)extended : throw Reader.Error("illegal opcode", offset);
@@ -445,6 +482,11 @@ internal sealed partial class CodeWalker(ModuleData module)
             uint extended = _reader.U32();
             code = VectorTable.Find(extended) is not null
                 ? (int)Opcode.Vector | (int)extended : throw Reader.Error("illegal opcode", offset);
+            if (_constantGlobals >= 0 && code != (int)Opcode.V128Const)
+            {
+                throw Reader.Error("constant expression required", offset);
+            }
+
             Vector(ref sink, code, offset, Live, Top);
             return;
         }
@@ -512,6 +554,7 @@ internal sealed partial class CodeWalker(ModuleData module)
 
                 bool fallsThrough = !frame.Unreachable;
                 CheckBlockEnd(frame);
+                Unset(frame.SetHeight);
                 _slots = frame.SlotHeight;
                 frame.Unreachable = false;
                 frame.HasElse = true;
@@ -529,10 +572,10 @@ internal sealed partial class CodeWalker(ModuleData module)
                 Frame frame = _frames[_frameCount - 1];
                 bool fallsThrough = !frame.Unreachable;
                 CheckBlockEnd(frame);
+                Unset(frame.SetHeight);
 
                 // Without an else, the parameters are what a false condition leaves as results.
-                if (frame.Kind == LabelKind.If && !frame.HasElse
-                    && !frame.Parameters.AsSpan().SequenceEqual(frame.Results.AsSpan()))
+                if (frame.Kind == LabelKind.If && !frame.HasElse && !Match(frame.Parameters, frame.Results))
                 {
                     throw Reader.Error("type mismatch", offset);
                 }
@@ -615,30 +658,55 @@ internal sealed partial class CodeWalker(ModuleData module)
 
             case Opcode.Call:
             case Opcode.CallIndirect:
+            case Opcode.ReturnCall:
+            case Opcode.ReturnCallIndirect:
+            case Opcode.CallRef:
+            case Opcode.ReturnCallRef:
             {
                 WasmFunctionType callee;
-                if (opcode == Opcode.Call)
+                if (opcode is Opcode.Call or Opcode.ReturnCall)
                 {
                     index = Index(_module.FunctionTypes.Length, "unknown function");
-                    callee = _module.Types[_module.FunctionTypes[index]];
+                    callee = _module.Types[_module.FunctionTypes[index]].Function!;
                 }
                 else
                 {
                     index = Index(_module.Types.Length, "unknown type");
-                    index2 = Table();
-                    if (_module.Tables[index2].ElementType != WasmValueType.FuncRef)
+                    TypeDefinition type = _module.Types[index];
+                    callee = type.Function ?? throw _reader.Error("type mismatch: not a function type");
+                    if (opcode is Opcode.CallRef or Opcode.ReturnCallRef)
                     {
-                        throw _reader.Error("type mismatch");
+                        Pop(new WasmValueType(type, false));
                     }
+                    else
+                    {
+                        index2 = Table();
+                        if (!_module.Tables[index2].ElementType.Matches(WasmValueType.FuncRef))
+                        {
+                            throw _reader.Error("type mismatch");
+                        }
 
-                    callee = _module.Types[index];
-                    Pop(WasmValueType.I32);
+                        Pop(WasmValueType.I32);
+                    }
                 }
 
                 Pop(callee.Parameters.AsSpan());
                 value = (ulong)Top;
-                Push(callee.Results.AsSpan());
-                break;
+                if (opcode is Opcode.Call or Opcode.CallIndirect or Opcode.CallRef)
+                {
+                    Push(callee.Results.AsSpan());
+                    break;
+                }
+
+                // A tail call returns what the callee returns.
+                if (!Match(callee.Results, _frames[0].Results))
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                Emit(ref sink, live, opcode, offset, top, valueType, index, index2, value);
+                SetUnreachable();
+                return;
             }
 
             case Opcode.Drop:
@@ -666,7 +734,7 @@ internal sealed partial class CodeWalker(ModuleData module)
                     throw _reader.Error("invalid result arity");
                 }
 
-                valueType = _reader.ValueType();
+                valueType = _reader.ValueType(_module.Types);
                 Pop(WasmValueType.I32);
                 Pop(valueType);
                 Pop(valueType);
@@ -679,6 +747,21 @@ internal sealed partial class CodeWalker(ModuleData module)
             {
                 (valueType, int slot, index) = Local();
                 value = (ulong)slot;
+                if (_requiresSet && !valueType.IsDefaultable && index >= _parameterCount)
+                {
+                    if (opcode == Opcode.LocalGet)
+                    {
+                        if (!_set.Contains(index))
+                        {
+                            throw _reader.Error("uninitialized local");
+                        }
+                    }
+                    else if (_set.Add(index))
+                    {
+                        _setOrder.Add(index);
+                    }
+                }
+
                 if (opcode != Opcode.LocalGet)
                 {
                     Pop(valueType);
@@ -695,9 +778,14 @@ internal sealed partial class CodeWalker(ModuleData module)
             case Opcode.GlobalGet:
             case Opcode.GlobalSet:
             {
-                index = Index(_module.Globals.Length, "unknown global");
+                index = Index(_constantGlobals < 0 ? _module.Globals.Length : _constantGlobals, "unknown global");
                 WasmGlobalType global = _module.Globals[index].Type;
                 valueType = global.ValueType;
+                if (_constantGlobals >= 0 && global.Mutable)
+                {
+                    throw Reader.Error("constant expression required", offset);
+                }
+
                 if (opcode == Opcode.GlobalGet)
                 {
                     Push(valueType);
@@ -800,29 +888,78 @@ internal sealed partial class CodeWalker(ModuleData module)
                 break;
 
             case Opcode.RefNull:
-                valueType = _reader.ReferenceType();
+                valueType = _reader.Reference(_module.Types, nonNull: false);
                 Push(valueType);
                 break;
 
             case Opcode.RefIsNull:
-                valueType = Pop();
-                if (valueType != default && !valueType.IsReference)
-                {
-                    throw _reader.Error("type mismatch");
-                }
-
+                valueType = PopReference();
                 Push(WasmValueType.I32);
                 break;
 
             case Opcode.RefFunc:
                 index = Index(_module.FunctionTypes.Length, "unknown function");
-                if (!_module.IsDeclaredFunction(index))
+                if (_constantGlobals < 0 && !_module.IsDeclaredFunction(index))
                 {
                     throw _reader.Error("undeclared function reference");
                 }
 
-                Push(WasmValueType.FuncRef);
+                valueType = new WasmValueType(_module.Types[_module.FunctionTypes[index]], true);
+                Push(valueType);
                 break;
+
+            case Opcode.RefEq:
+                Pop(WasmValueType.EqRef);
+                Pop(WasmValueType.EqRef);
+                Push(WasmValueType.I32);
+                break;
+
+            case Opcode.RefAsNonNull:
+                valueType = PopReference().AsNonNull();
+                Push(valueType);
+                break;
+
+            case Opcode.BrOnNull:
+            {
+                int depth = Label();
+                valueType = PopReference();
+                ImmutableArray<WasmValueType> types = LabelTypes(depth);
+                Pop(types.AsSpan());
+                Push(types.AsSpan());
+                if (live)
+                {
+                    // The test leaves its i32 in the number half of the reference's own slot.
+                    int condition = Top;
+                    Emit(ref sink, live, opcode, offset, condition + 1);
+                    sink.BranchIf(condition, BranchTo(depth));
+                }
+
+                Push(valueType.AsNonNull());
+                return;
+            }
+
+            case Opcode.BrOnNonNull:
+            {
+                int depth = Label();
+                ImmutableArray<WasmValueType> types = LabelTypes(depth);
+                if (types.Length == 0 || !types[^1].IsReference)
+                {
+                    throw _reader.Error("type mismatch");
+                }
+
+                valueType = PopReference();
+                Push(valueType.AsNonNull());
+                Pop(types.AsSpan());
+                Push(types.AsSpan());
+                if (live)
+                {
+                    Emit(ref sink, live, opcode, offset, Top);
+                    sink.BranchIf(Top - 1, BranchTo(depth));
+                }
+
+                Pop();
+                return;
+            }
 
             case Opcode.MemoryInit:
                 index = DataSegment();
@@ -849,7 +986,7 @@ internal sealed partial class CodeWalker(ModuleData module)
                 index = ElementSegment();
                 index2 = Table();
                 valueType = _module.Tables[index2].ElementType;
-                if (_module.Elements[index].Type != valueType)
+                if (!_module.Elements[index].Type.Matches(valueType))
                 {
                     throw _reader.Error("type mismatch");
                 }
@@ -865,7 +1002,7 @@ internal sealed partial class CodeWalker(ModuleData module)
                 index = Table();
                 index2 = Table();
                 valueType = _module.Tables[index].ElementType;
-                if (_module.Tables[index2].ElementType != valueType)
+                if (!_module.Tables[index2].ElementType.Matches(valueType))
                 {
                     throw _reader.Error("type mismatch");
                 }
@@ -901,6 +1038,80 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
 
         Emit(ref sink, live, opcode, offset, top, valueType, index, index2, value);
+    }
+
+    private static bool Match(ImmutableArray<WasmValueType> types, ImmutableArray<WasmValueType> wanted)
+    {
+        if (types.Length != wanted.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < types.Length; i++)
+        {
+            if (!types[i].Matches(wanted[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Any reference, or the unknown value of unreachable code, which is then known to be a reference.
+    private WasmValueType PopReference()
+    {
+        WasmValueType type = Pop();
+        return type == default ? WasmValueType.BottomReference
+            : type.IsReference ? type : throw _reader.Error("type mismatch");
+    }
+
+    private void Unset(int height)
+    {
+        while (_setOrder.Count > height)
+        {
+            _set.Remove(_setOrder[^1]);
+            _setOrder.RemoveAt(_setOrder.Count - 1);
+        }
+    }
+
+    private static bool IsConstant(int code) => (Opcode)code is Opcode.End or Opcode.I32Const or Opcode.I64Const
+        or Opcode.F32Const or Opcode.F64Const or Opcode.RefNull or Opcode.RefFunc or Opcode.GlobalGet
+        or Opcode.I32Add or Opcode.I32Sub or Opcode.I32Mul or Opcode.I64Add or Opcode.I64Sub or Opcode.I64Mul
+        or Opcode.StructNew or Opcode.StructNewDefault or Opcode.ArrayNew or Opcode.ArrayNewDefault
+        or Opcode.ArrayNewFixed or Opcode.RefI31 or Opcode.AnyConvertExtern or Opcode.ExternConvertAny
+        || code is 0xFB or 0xFD;
+
+    /// <summary>
+    /// Walks a constant expression that starts at <paramref name="start"/> and reports it like a body without
+    /// locals. Returns the position after its <c>end</c>.
+    /// </summary>
+    public int Constant<TSink>(int start, int end, WasmValueType type, int globals, ref TSink sink)
+        where TSink : struct, IBodySink
+    {
+        _reader = new Reader(_module.Bytes, start, end);
+        _constantGlobals = globals;
+        _requiresSet = false;
+        _localCount = _operandBase = 0;
+        _count = _slots = _peakSlots = 0;
+        _frameCount = 0;
+        ImmutableArray<WasmValueType> results = [type];
+        PushFrame(LabelKind.Function, [], results, true);
+        sink.BeginBody(new BodyInfo
+        {
+            FunctionIndex = -1,
+            Type = new WasmFunctionType([], results.AsSpan()),
+            Locals = [],
+            LocalSlots = [],
+            OperandBase = 0,
+        });
+        while (_frameCount != 0)
+        {
+            Instruction(ref sink);
+        }
+
+        sink.EndBody(_peakSlots);
+        return _reader.Position;
     }
 
     private static void Emit<TSink>(
@@ -998,7 +1209,9 @@ internal sealed partial class CodeWalker(ModuleData module)
         foreach (WasmValueType type in (ReadOnlySpan<WasmValueType>)
             [
                 WasmValueType.I32, WasmValueType.I64, WasmValueType.F32, WasmValueType.F64, WasmValueType.V128,
-                WasmValueType.FuncRef, WasmValueType.ExternRef,
+                WasmValueType.FuncRef, WasmValueType.ExternRef, WasmValueType.AnyRef, WasmValueType.EqRef,
+                WasmValueType.I31Ref, WasmValueType.StructRef, WasmValueType.ArrayRef, new(0x69), new(0x71), new(0x72),
+                new(0x73), new(0x74),
             ])
         {
             singles[type.Code] = [type];
@@ -1016,6 +1229,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         public ImmutableArray<WasmValueType> Results;
         public int Height;
         public int SlotHeight;
+        public int SetHeight;
         public bool Reported;
         public bool Unreachable;
         public bool HasElse;

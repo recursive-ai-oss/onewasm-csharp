@@ -108,6 +108,15 @@ public enum WasmTrapKind
 
     /// <summary>A NaN was converted to an integer.</summary>
     InvalidConversionToInteger,
+
+    /// <summary>A null reference where an object is needed.</summary>
+    NullReference,
+
+    /// <summary>A <c>ref.cast</c> to a type the value does not have.</summary>
+    CastFailure,
+
+    /// <summary>An array index or range past its end.</summary>
+    ArrayOutOfBounds,
 }
 
 /// <summary>Execution trapped, as the specification requires.</summary>
@@ -176,6 +185,9 @@ public enum WasmLimitKind
 
     /// <summary><see cref="WasmStore.Terminate"/> was called.</summary>
     Terminated,
+
+    /// <summary>The types a module defines.</summary>
+    Types,
 }
 
 /// <summary>A limit stopped compiling or running.</summary>

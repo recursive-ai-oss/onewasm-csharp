@@ -61,6 +61,15 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     /// <summary>Makes an <c>externref</c>; null is the null reference.</summary>
     public static WasmValue FromExternal(object? value) => new(WasmValueType.ExternRef, 0, 0, value);
 
+    /// <summary>
+    /// Makes a value of a reference type; null is the null reference. Whether the object suits the type is
+    /// checked where the value is passed to a store.
+    /// </summary>
+    /// <exception cref="ArgumentException">The type is not a reference type.</exception>
+    public static WasmValue FromReference(WasmValueType type, object? value) => type.IsReference
+        ? new(type, 0, 0, value)
+        : throw new ArgumentException($"{type} is not a reference type.", nameof(type));
+
     /// <summary>The zero or null value of a type.</summary>
     public static WasmValue Default(WasmValueType type) => new(type, 0);
 
@@ -108,11 +117,20 @@ public readonly struct WasmValue : IEquatable<WasmValue>
 
     /// <summary>The function of a <c>funcref</c>, or null.</summary>
     /// <exception cref="InvalidOperationException">The value has another type.</exception>
-    public WasmFunction? AsFunction() => (WasmFunction?)Require(WasmValueType.FuncRef)._reference;
+    public WasmFunction? AsFunction() => (WasmFunction?)Require(WasmValueType.FuncRef.Code)._reference;
 
     /// <summary>The object of an <c>externref</c>, or null.</summary>
     /// <exception cref="InvalidOperationException">The value has another type.</exception>
-    public object? AsExternal() => Require(WasmValueType.ExternRef)._reference;
+    public object? AsExternal() => Require(WasmValueType.ExternRef.Code)._reference;
+
+    /// <summary>
+    /// The object of any reference, or null. Functions are <see cref="WasmFunction"/>; structures, arrays and
+    /// i31 values are opaque objects.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The value is not a reference.</exception>
+    public object? AsReference() => Type.IsReference
+        ? _reference
+        : throw new InvalidOperationException($"The value is {Type}, not a reference.");
 
     /// <inheritdoc/>
     public bool Equals(WasmValue other) =>
@@ -128,6 +146,11 @@ public readonly struct WasmValue : IEquatable<WasmValue>
     public override string ToString() => Type.IsReference
         ? $"{Type}:{(_reference is null ? "null" : "object")}"
         : string.Create(CultureInfo.InvariantCulture, $"{Type}:0x{_high:X}:{_low:X}");
+
+    // A reference of the hierarchy under that type.
+    private WasmValue Require(byte top) => Type.IsReference && Type.Top == top
+        ? this
+        : throw new InvalidOperationException($"The value is {Type}, not a reference to {new WasmValueType(top)}.");
 
     private WasmValue Require(WasmValueType type) =>
         Type == type ? this : throw new InvalidOperationException($"The value is {Type}, not {type}.");

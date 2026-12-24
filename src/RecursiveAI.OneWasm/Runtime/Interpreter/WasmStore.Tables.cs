@@ -1,6 +1,7 @@
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm;
 
@@ -21,9 +22,22 @@ public sealed partial class WasmStore
             Traps.Throw(WasmTrapKind.UninitializedElement);
         }
 
-        if (function!.TypeId != instance.TypeIds[type])
+        // Most calls name the function's own type; a supertype of it is allowed too.
+        TypeDefinition expected = instance.Module.Data.Types[type];
+        if (function!.DefinedType != expected && !function.DefinedType.IsSubtypeOf(expected))
         {
             Traps.Throw(WasmTrapKind.IndirectCallTypeMismatch);
+        }
+
+        return function;
+    }
+
+    private static WasmFunction Referenced(object? reference)
+    {
+        if (reference is not WasmFunction function)
+        {
+            Traps.Throw(WasmTrapKind.NullReference);
+            return null!;
         }
 
         return function;

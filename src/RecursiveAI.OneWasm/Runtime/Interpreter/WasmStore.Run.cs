@@ -72,6 +72,7 @@ public sealed partial class WasmStore
         int pc = 0;
         int target;
         int calleeBase;
+        int width;
         WasmFunction callee;
         Span<ulong> f;
         object?[] refs;
@@ -270,6 +271,32 @@ public sealed partial class WasmStore
                     calleeBase = fp + i.A;
                     goto Call;
 
+                case Op.CallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    goto Call;
+
+                case Op.ReturnCall:
+                    callee = instance.Functions[i.B];
+                    calleeBase = fp + i.A;
+                    width = i.C;
+                    goto TailCall;
+                case Op.ReturnCallIndirect:
+                    callee = IndirectCallee(instance, code[pc].A, (uint)f[i.C], i.B);
+                    calleeBase = fp + i.A;
+                    width = code[pc].B;
+                    goto TailCall;
+                case Op.ReturnCallRef:
+                    callee = Referenced(refs[fp + i.C]);
+                    calleeBase = fp + i.A;
+                    width = i.B;
+                    goto TailCall;
+
+                case Op.StructGet: StructGet(f, refs, fp, in i); continue;
+                case Op.StructSet: StructSet(f, refs, fp, in i); continue;
+                case Op.ArrayGet: ArrayGet(f, refs, fp, in i); continue;
+                case Op.ArraySet: ArraySet(f, refs, fp, in i); continue;
+
                 case Op.GlobalGet: f[i.A] = instance.Globals[i.B].Low; continue;
                 case Op.GlobalSet: instance.Globals[i.B].Low = f[i.A]; continue;
                 case Op.Select: if ((uint)f[i.C] == 0) { f[i.A] = f[i.B]; } continue;
@@ -416,6 +443,13 @@ public sealed partial class WasmStore
                         continue;
                     }
 
+                    // Making objects never replaces the stack or the memory, so nothing is loaded again.
+                    if (i.Op >= Op.StructNew)
+                    {
+                        Object(instance, in i, f, fp);
+                        continue;
+                    }
+
                     Bulk(instance, in i, fp);
                     goto Reload;
             }
@@ -460,6 +494,25 @@ public sealed partial class WasmStore
             }
 
             goto Reload;
+
+        TailCall:
+            // The arguments move down to where this frame began, and the callee takes its place.
+            if (width != 0 && calleeBase != fp)
+            {
+                _stack.AsSpan(calleeBase, width).CopyTo(f);
+                refs.AsSpan(calleeBase, width).CopyTo(refs.AsSpan(fp));
+            }
+
+            if (callee.Instance is { } tailInstance)
+            {
+                _depth--;
+                code = Enter(callee, tailInstance, fp).Instructions;
+                instance = tailInstance;
+                pc = 0;
+                goto Reload;
+            }
+
+            CallHost(callee, fp, instance);
 
         Return:
             _depth--;

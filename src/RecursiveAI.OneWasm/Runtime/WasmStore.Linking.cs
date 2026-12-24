@@ -1,5 +1,6 @@
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Types;
 
 namespace RecursiveAI.OneWasm;
 
@@ -15,7 +16,16 @@ public sealed partial class WasmStore
         var instance = new WasmInstance(this, module, charge);
         for (int i = 0; i < data.Types.Length; i++)
         {
-            instance.TypeIds[i] = TypeId(data.Types[i]);
+            if (data.Types[i].Kind != CompositeKind.Function)
+            {
+                instance.Types[i] = RuntimeTypeOf(data.Types[i]);
+            }
+        }
+
+        // Constant expressions may make objects, which counts as work.
+        if (_entries == 0)
+        {
+            StartClock();
         }
 
         int functions = 0;
@@ -25,7 +35,8 @@ public sealed partial class WasmStore
         {
             ImportEntry entry = data.Imports[i];
             WasmExtern value = imports[i] ?? throw new WasmLinkException($"Missing import: {entry.Module}.{entry.Name}.");
-            if (value.Store != this || !Matches(value, entry.Type))
+            TypeDefinition? wantedType = entry.Type is WasmFunctionType ? data.Types[data.FunctionTypes[functions]] : null;
+            if (value.Store != this || !Matches(value, entry.Type, wantedType))
             {
                 string reason = value.Store != this ? "belongs to another store" : "has the wrong type";
                 throw new WasmLinkException($"The import {entry.Module}.{entry.Name} {reason}.");
@@ -51,10 +62,10 @@ public sealed partial class WasmStore
         for (; functions < instance.Functions.Length; functions++)
         {
             int type = data.FunctionTypes[functions];
-            instance.Functions[functions] = new WasmFunction(this, data.Types[type], functions)
+            instance.Functions[functions] = new WasmFunction(this, data.Types[type].Function!, functions)
             {
                 Instance = instance,
-                TypeId = instance.TypeIds[type],
+                DefinedType = data.Types[type],
             };
         }
 
@@ -80,7 +91,11 @@ public sealed partial class WasmStore
         for (; tables < instance.Tables.Length; tables++)
         {
             WasmTableType type = data.Tables[tables];
-            instance.Tables[tables] = CreateTable(type, WasmValue.Default(type.ElementType));
+            ByteRange initializer = data.TableInitializers[tables];
+            WasmValue initial = initializer.Length == 0
+                ? WasmValue.Default(type.ElementType)
+                : ConstantEvaluator.Evaluate(instance, initializer, type.ElementType);
+            instance.Tables[tables] = CreateTable(type, initial);
         }
 
         instance.SetExports(Array.ConvertAll(data.Exports, export => new WasmExport(export.Name, export.Kind switch
@@ -110,7 +125,7 @@ public sealed partial class WasmStore
             + (8L * data.Globals.Length) + (64L * (data.Globals.Length - data.ImportedGlobalCount))
             + (8L * data.Tables.Length) + (96L * (data.Tables.Length - data.ImportedTableCount))
             + (96L * (data.Memories.Length - data.ImportedMemoryCount))
-            + (4L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length;
+            + (8L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length;
         foreach (ElementSegment segment in data.Elements)
         {
             // The references of a segment that is not passive are dropped during instantiation.
@@ -122,14 +137,16 @@ public sealed partial class WasmStore
         return bytes;
     }
 
-    private static bool Matches(WasmExtern value, WasmExternType required) => (value.Type, required) switch
+    // Import matching (specification section "Import Subtyping").
+    private static bool Matches(WasmExtern value, WasmExternType required, TypeDefinition? function) => (value.Type, required) switch
     {
-        (WasmFunctionType actual, WasmFunctionType wanted) => actual.Equals(wanted),
+        (WasmFunctionType, WasmFunctionType) => ((WasmFunction)value).DefinedType.IsSubtypeOf(function!),
         (WasmTableType actual, WasmTableType wanted) => actual.ElementType == wanted.ElementType
             && LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
         (WasmMemoryType actual, WasmMemoryType wanted) =>
             LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
-        (WasmGlobalType actual, WasmGlobalType wanted) => actual == wanted,
+        (WasmGlobalType actual, WasmGlobalType wanted) => actual.Mutable == wanted.Mutable
+            && (wanted.Mutable ? actual.ValueType == wanted.ValueType : actual.ValueType.Matches(wanted.ValueType)),
         _ => false,
     };
 

@@ -13,6 +13,9 @@ internal sealed class Account(long limit)
 
     public long Bytes => Interlocked.Read(ref _bytes);
 
+    /// <summary>Gives back what collected objects held; run after a collection and before refusing.</summary>
+    public Action? Census { get; set; }
+
     /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
     public bool TryAdd(long bytes)
     {
@@ -40,6 +43,7 @@ internal sealed class Account(long limit)
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+        Census?.Invoke();
         _collectedAt = Stopwatch.GetTimestamp();
         _added = 0;
         if (Bytes <= limit)

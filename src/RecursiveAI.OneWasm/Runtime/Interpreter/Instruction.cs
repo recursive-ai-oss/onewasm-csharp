@@ -149,4 +149,52 @@ internal enum Op
 
     /// <summary>A vector instruction; see <c>WasmStore.Vector</c>.</summary>
     Vector,
+
+    // Tail calls: A is where the arguments are, C their slots; B the function.
+    ReturnCall,
+
+    /// <summary>
+    /// A is where the arguments are, B the type, C the slot of the element index; the next instruction's A is
+    /// the table and its B the argument slots.
+    /// </summary>
+    ReturnCallIndirect,
+
+    /// <summary>A is where the callee's frame begins, C the slot of the function reference.</summary>
+    CallRef,
+
+    /// <summary>A is where the arguments are, B their slots, C the slot of the function reference.</summary>
+    ReturnCallRef,
+
+    // Fields and elements. StructGet: A the reference and the result, B the field's offset, C its size in bytes
+    // (0 for a reference), plus 256 to extend the sign. StructSet: A the reference with the value after it, B and
+    // C the same. ArrayGet and ArraySet: the reference, the index and for a set the value from A up; C is 1 to
+    // extend the sign.
+    StructGet,
+    StructSet,
+    ArrayGet,
+    ArraySet,
+
+    // The other instructions on references. Operands start at slot A, where a result goes; B and C are the
+    // instruction's indexes. RefTest and RefCast: B is the type index, or minus the abstract heap type's byte;
+    // C is 1 to take null and, for RefTest, 2 to negate.
+    StructNew,
+    StructNewDefault,
+    ArrayNew,
+    ArrayNewDefault,
+    ArrayNewFixed,
+    ArrayNewData,
+    ArrayNewElem,
+    ArrayLen,
+    ArrayFill,
+    ArrayCopy,
+    ArrayInitData,
+    ArrayInitElem,
+    RefTest,
+    RefCast,
+    RefIsNotNull,
+    RefAsNonNull,
+    RefEq,
+    RefI31,
+    I31GetS,
+    I31GetU,
 }

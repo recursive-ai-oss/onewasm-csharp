@@ -1,3 +1,5 @@
+using RecursiveAI.OneWasm.Types;
+
 namespace RecursiveAI.OneWasm.Binary;
 
 /// <summary>
@@ -11,7 +13,7 @@ internal sealed class ModuleData
     /// <summary>The limits it was compiled with.</summary>
     public required WasmLimits Limits { get; init; }
 
-    public WasmFunctionType[] Types { get; set; } = [];
+    public TypeDefinition[] Types { get; set; } = [];
 
     public ImportEntry[] Imports { get; set; } = [];
 
@@ -23,6 +25,9 @@ internal sealed class ModuleData
     public WasmTableType[] Tables { get; set; } = [];
 
     public int ImportedTableCount { get; set; }
+
+    /// <summary>A defined table's initial element, or empty for null. Indexed like <see cref="Tables"/>.</summary>
+    public ByteRange[] TableInitializers { get; set; } = [];
 
     public WasmMemoryType[] Memories { get; set; } = [];
 
