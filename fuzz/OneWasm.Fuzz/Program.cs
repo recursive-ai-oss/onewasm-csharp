@@ -6,7 +6,8 @@ using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
 
 // Mutates modules, compiles them, and translates and runs what is accepted. Compiling may only throw
-// WasmCompileException or WasmLimitException, and running only a WasmException.
+// WasmCompileException or WasmLimitException, and running only a WasmException. Compiling on several threads, or
+// in pieces as the bytes arrive, must end as compiling whole on one does.
 //   OneWasm.Fuzz <seconds> <random seed> [more seed modules: files or folders]...
 // Or runs random valid modules in both tiers and compares (see TierFuzzer):
 //   OneWasm.Fuzz tiers <seconds> <random seed>
@@ -58,6 +59,12 @@ while (clock.Elapsed < duration)
         if (one != several)
         {
             throw new InvalidOperationException($"one thread: {one}\nfour threads: {several}");
+        }
+
+        string streamed = Streamed(input, limits, random);
+        if (one != streamed)
+        {
+            throw new InvalidOperationException($"whole: {one}\nin pieces: {streamed}");
         }
 
         WasmModule module = WasmModule.Compile(input, limits);
@@ -146,6 +153,34 @@ static string Outcome(byte[] bytes, WasmLimits limits, int threads)
         ModuleData data = ModuleParser.Parse(bytes, limits, default);
         ModuleValidator.Validate(data, threads, chunkBytes: 16, default);
         return "valid";
+    }
+    catch (WasmException error)
+    {
+        return error.GetType().Name + ": " + error.Message;
+    }
+}
+
+// The bytes in pieces of random sizes, with pauses in which the workers may catch up.
+static string Streamed(byte[] bytes, WasmLimits limits, Random random)
+{
+    var compiler = new WasmStreamingCompiler(limits);
+    int largest = 1 << random.Next(12);
+    for (int at = 0, count; at < bytes.Length; at += count)
+    {
+        count = Math.Min(1 + random.Next(largest), bytes.Length - at);
+        compiler.Append(bytes.AsSpan(at, count));
+        if (random.Next(64) == 0)
+        {
+            Thread.Yield();
+        }
+    }
+
+    try
+    {
+        ModuleData data = compiler.FinishAsync().GetAwaiter().GetResult().Data;
+
+        // A good module must not have needed compiling again in one piece.
+        return !compiler.CompiledWhole && data.Bytes.AsSpan().SequenceEqual(bytes) ? "valid" : "valid, but not as it arrived";
     }
     catch (WasmException error)
     {

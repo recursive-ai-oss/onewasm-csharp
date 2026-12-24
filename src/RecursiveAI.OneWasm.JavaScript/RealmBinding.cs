@@ -50,6 +50,12 @@ internal sealed partial class RealmBinding
             },
             chain: (promise, next) => apply(then, promise, [next]),
             later: next => apply(then, resolve(), [next]),
+            // await follows a promise without asking it for a then or a species, which a page can replace.
+            async react(value, fulfilled, rejected) {
+              let settled;
+              try { settled = await value; } catch (e) { rejected(e); return; }
+              fulfilled(settled);
+            },
           };
         })
         """;
@@ -66,6 +72,7 @@ internal sealed partial class RealmBinding
     private readonly EngineState _engine;
     private readonly WasmTaskBridge _bridge;
     private readonly Func<string?>? _refuseCompile;
+    private readonly WasmStreamingSource? _streamingSource;
 
     private JsObject _compileError = null!;
     private JsObject _linkError = null!;
@@ -76,6 +83,7 @@ internal sealed partial class RealmBinding
     private JsValue _sequence;
     private JsValue _chain;
     private JsValue _later;
+    private JsValue _react;
     private JsValue _opaque;
 
     private JsInterface _module = null!;
@@ -120,6 +128,7 @@ internal sealed partial class RealmBinding
             ?? ((r, start, complete) => JsMarshal.FromTask(r, "WebAssembly.compile", start, (_, result) => complete(result)));
 
         _refuseCompile = options.RefuseCompile;
+        _streamingSource = options.StreamingSource;
     }
 
     public JsObject Namespace { get; private set; } = null!;
@@ -142,6 +151,12 @@ internal sealed partial class RealmBinding
         ns.Operation("validate", 1, (_, args) => Validate(args));
         ns.Operation("compile", 1, (_, args) => Compile(args), JsExtendedAttributes.ReturnsPromise);
         ns.Operation("instantiate", 1, (_, args) => Instantiate(args), JsExtendedAttributes.ReturnsPromise);
+        if (_streamingSource is not null)
+        {
+            ns.Operation("compileStreaming", 1, (_, args) => CompileStreaming(args), JsExtendedAttributes.ReturnsPromise);
+            ns.Operation("instantiateStreaming", 1, (_, args) => InstantiateStreaming(args), JsExtendedAttributes.ReturnsPromise);
+        }
+
 
         _module = DefineModule();
         _instance = DefineInstance();
@@ -170,6 +185,7 @@ internal sealed partial class RealmBinding
         _sequence = realm.Get(helpers, "sequence");
         _chain = realm.Get(helpers, "chain");
         _later = realm.Get(helpers, "later");
+        _react = realm.Get(helpers, "react");
         _opaque = realm.Get(helpers, "opaque");
         _built = true;
     }
