@@ -21,25 +21,29 @@ internal sealed partial class RealmBinding
     // "Asynchronously compile a WebAssembly module": the promise of a Module object.
     private JsValue CompileLater(byte[] bytes)
     {
-        WasmLimits limits = _engine.Limits;
         return _bridge(
             _realm,
-            () => Task.Run<object>(() =>
-            {
-                try
-                {
-                    return WasmModule.Compile(bytes, limits);
-                }
-                catch (WasmException error)
-                {
-                    // The CompileError has to be made on the engine's thread.
-                    return error;
-                }
-            }),
+            StartCompile(bytes, _engine.Limits),
             result => result is WasmModule module
                 ? JsValue.FromObject(_module.NewObject(new ModuleBox(module)))
                 : throw CompileError(((WasmException)result).Message));
     }
+
+    // Static, so that the work on the pool thread cannot hold the realm: a host that abandons a page while a
+    // compile runs must be able to let all of it go. A lambda beside one that uses this object would share its
+    // captures, and with them this object.
+    private static Func<Task<object>> StartCompile(byte[] bytes, WasmLimits limits) => () => Task.Run<object>(() =>
+    {
+        try
+        {
+            return WasmModule.Compile(bytes, limits);
+        }
+        catch (WasmException error)
+        {
+            // The CompileError has to be made on the engine's thread.
+            return error;
+        }
+    });
 
     private JsValue Instantiate(ReadOnlySpan<JsValue> args)
     {
