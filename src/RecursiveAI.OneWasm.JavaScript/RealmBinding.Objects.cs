@@ -208,10 +208,13 @@ internal sealed partial class RealmBinding
     // An optional value: when it is left out, DefaultValue (undefined for externref, else the null reference,
     // which a type that is never null does not have).
     private WasmValue ElementValue(ReadOnlySpan<JsValue> args, int position, WasmValueType type) =>
-        args.Length > position ? ToWasm(args[position], type)
-        : type == WasmValueType.ExternRef ? ToWasm(JsValue.Undefined, type)
+        args.Length > position ? Convert(args[position], type)
+        : type == WasmValueType.ExternRef ? Convert(JsValue.Undefined, type)
         : type.IsNullable ? WasmValue.Default(type)
         : throw TypeError($"A value of type {type} is required.");
+
+    // ToWasm from a member of the API, where a refused allocation has to become the script error.
+    private WasmValue Convert(JsValue value, WasmValueType type) => Create(() => ToWasm(value, type));
 
     // ---- Global ----------------------------------------------------------------------------------------
 
@@ -236,8 +239,8 @@ internal sealed partial class RealmBinding
 
             // For an optional argument, undefined means it was left out.
             JsValue initial = Argument(args, 1);
-            WasmValue value = !initial.IsUndefined ? ToWasm(initial, type)
-                : type == WasmValueType.ExternRef ? ToWasm(JsValue.Undefined, type)
+            WasmValue value = !initial.IsUndefined ? Convert(initial, type)
+                : type == WasmValueType.ExternRef ? Convert(JsValue.Undefined, type)
                 : WasmValue.Default(type);
             WasmGlobal created = _engine.Store.CreateGlobal(new WasmGlobalType(type, mutable), value);
             JsHostObject wrapper = _global!.NewObject(new GlobalBox(created), newTarget);
@@ -254,7 +257,7 @@ internal sealed partial class RealmBinding
                 throw TypeError("WebAssembly.Global.value: the global is immutable.");
             }
 
-            g.Value = ToWasm(value, g.GlobalType.ValueType);
+            g.Value = Convert(value, g.GlobalType.ValueType);
         });
         return global;
     }

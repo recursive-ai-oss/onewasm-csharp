@@ -247,7 +247,7 @@ internal sealed partial class RealmBinding
 
             if (options.Builtin(moduleName, name) is { } builtin)
             {
-                WasmFunction made = _engine.Store.CreateFunction(builtin.Type, builtin.Run);
+                WasmFunction made = _engine.Store.CreateFunction(builtin.Type, builtin.Bind(_engine.MaxStringLength));
                 _engine.HostFunctionNames.Add(
                     made, functions++.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 imports.Add(made);
@@ -264,7 +264,7 @@ internal sealed partial class RealmBinding
             WasmExtern? import = type switch
             {
                 WasmFunctionType function => ImportFunction(value, function, functions++),
-                WasmGlobalType global => ImportGlobal(value, global),
+                WasmGlobalType global => Create(() => ImportGlobal(value, global)),
                 WasmMemoryType => Platform<MemoryBox>(value)?.Memory,
                 WasmTagType => Platform<TagBox>(value)?.Tag,
                 _ => Platform<TableBox>(value)?.Table,

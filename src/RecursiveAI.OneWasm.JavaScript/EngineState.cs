@@ -26,9 +26,27 @@ internal sealed partial class EngineState
         JsRealm realm = engine.MainRealm;
         JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
         Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
+        MaxStringLength = (int)realm.Call(realm.Evaluate(LongestString, "webassembly"), JsValue.Undefined).AsNumber;
     }
 
+    // The host cannot read the engine's limit on string length, so it is measured: a concatenation is refused
+    // exactly when it would be longer, and until something reads its characters it costs a few bytes, whatever
+    // its length. Powers of two first, then the largest sum of them that is accepted. Plain objects
+    // without a prototype hold them: nothing the page changed is asked.
+    private const string LongestString = """
+        (() => {
+          let powers = null;
+          try { for (let p = 'a';; p = p + p) powers = { __proto__: null, p, rest: powers }; } catch {}
+          let all = '';
+          for (; powers !== null; powers = powers.rest) { try { all = all + powers.p; } catch {} }
+          return all.length;
+        })
+        """;
+
     public WasmLimits Limits { get; }
+
+    /// <summary>The longest string script can make, which the string builtins keep to.</summary>
+    public int MaxStringLength { get; }
 
     public WasmStore Store { get; }
 

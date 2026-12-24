@@ -120,7 +120,7 @@ internal sealed partial class RealmBinding
             for (int i = 0; i < values.Length; i++)
             {
                 RequireScriptType(types[i], member);
-                values[i] = ToWasm(payload[i], types[i]);
+                values[i] = Convert(payload[i], types[i]);
             }
 
             WasmThrownException thrown = Create(() => new WasmThrownException(tag, values));

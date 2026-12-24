@@ -123,4 +123,69 @@ public class GcTests
         Assert.Null(replay.Exception);
         Assert.Equal("true,7,abcd", replay.Value.AsString);
     }
+
+    private const string Hoard = """
+        (module
+          (import "wasm:js-string" "concat" (func $concat (param externref externref) (result (ref extern))))
+          (import "wasm:js-string" "fromCharCodeArray"
+            (func $from (param (ref null $chars) i32 i32) (result (ref extern))))
+          (import "e" "keep" (func $keep (param externref)))
+          (import "e" "num" (func $num (param i32) (result anyref)))
+          (type $chars (array (mut i16)))
+          (type $a (array (mut anyref)))
+          (global $g (mut (ref null $a)) (ref.null $a))
+          (func (export "strings") (param externref i32)
+            (loop $l local.get 0 local.get 0 call $concat call $keep
+              local.get 1 i32.const 1 i32.sub local.tee 1 br_if $l))
+          (func (export "chars") (param i32) (result externref)
+            local.get 0 array.new_default $chars i32.const 0 local.get 0 call $from)
+          (func (export "numbers") (param $n i32) (local $i i32)
+            local.get $n array.new_default $a global.set $g
+            (loop $l global.get $g local.get $i local.get $i call $num array.set $a
+              local.get $i i32.const 1 i32.add local.tee $i local.get $n i32.lt_u br_if $l))
+          (export "concat" (func $concat)))
+        """;
+
+    private static ScriptEngine Hoarder(long store, int maxStringLength)
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Limits = new EngineLimits { MaxStringLength = maxStringLength },
+            Configure = e => WasmJavaScript.Install(
+                e.MainRealm,
+                new WasmJavaScriptOptions { Limits = WasmLimits.Default with { MaxStoreBytes = store } }),
+        });
+        Run(engine, $"var guest = new Uint8Array([{string.Join(',', WasmText.ToBinary(Hoard))}]);");
+        Run(engine, """
+            var kept = [], wrap = s => s;
+            var x = new WebAssembly.Instance(new WebAssembly.Module(guest, { builtins: ['js-string'] }),
+              { e: { keep: s => { kept.push(wrap(s)); }, num: i => i + 5000 } }).exports;
+            var error = g => { try { g(); } catch (e) { return e.constructor.name; } return 'nothing'; };
+            """);
+        return engine;
+    }
+
+    // As a string of its own, and as a part of one that script has not put together.
+    [Theory]
+    [InlineData("s => s")]
+    [InlineData("s => '<' + s + '>'")]
+    public void AStringStaysChargedWhileScriptHoldsIt(string wrap) => Assert.Equal(
+        "RangeError,true",
+        Run(Hoarder(16 << 20, 1 << 24), $"wrap = {wrap}; String([error(() => x.strings('a'.repeat(1 << 18), 200)), kept.length < 40])"));
+
+    [Theory]
+    [InlineData(1 << 20)]
+    [InlineData(3_000_001)]
+    public void StringsKeepToTheEnginesLongest(int max) => Assert.Equal(
+        "RuntimeError,RuntimeError,nothing,nothing",
+        Run(Hoarder(1 << 30, max), $"""
+            const half = 'a'.repeat({max / 2}), rest = 'a'.repeat({max - (max / 2)});
+            String([error(() => x.concat(half, rest + 'a')), error(() => x.chars({max + 1})),
+              error(() => x.concat(half, rest)), error(() => x.chars({max}))])
+            """));
+
+    [Fact]
+    public void NumbersThatBecomeI31AtTheBorderAreCharged() => Assert.Equal(
+        "nothing,RangeError",
+        Run(Hoarder(16 << 20, 1 << 20), "String([error(() => x.numbers(100000)), error(() => x.numbers(600000))])"));
 }

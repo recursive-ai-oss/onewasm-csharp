@@ -6,7 +6,8 @@ using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.JavaScript;
 
-internal sealed record StringBuiltin(WasmFunctionType Type, WasmHostCallback Run);
+/// <summary>A builtin: its type, and the function it is in an engine with that longest string.</summary>
+internal sealed record StringBuiltin(WasmFunctionType Type, Func<int, WasmHostCallback> Bind);
 
 /// <summary>
 /// The string builtins (WebAssembly JavaScript Interface, "String Builtins"). They work on the .NET string
@@ -14,9 +15,6 @@ internal sealed record StringBuiltin(WasmFunctionType Type, WasmHostCallback Run
 /// </summary>
 internal static class StringBuiltins
 {
-    // The engine's default for the longest string script can make.
-    private const int MaxLength = 536_870_888;
-
     private static readonly FrozenDictionary<string, StringBuiltin> All = Make();
 
     public static StringBuiltin? Find(string name) => All.GetValueOrDefault(name);
@@ -44,11 +42,11 @@ internal static class StringBuiltins
             """;
         return WasmModule.Compile(WasmText.ToBinary(Signatures)).Imports.ToFrozenDictionary(
             i => i.Name,
-            i => new StringBuiltin((WasmFunctionType)i.Type, Body(i.Name)),
+            i => new StringBuiltin((WasmFunctionType)i.Type, max => Body(i.Name, max)),
             StringComparer.Ordinal);
     }
 
-    private static WasmHostCallback Body(string name) => name switch
+    private static WasmHostCallback Body(string name, int max) => name switch
     {
         "cast" => static (_, a, r) =>
         {
@@ -56,11 +54,14 @@ internal static class StringBuiltins
             r[0] = WasmValue.FromReference(ResultType, a[0].Reference);
         },
         "test" => static (_, a, r) => r[0] = a[0].Reference is JsValue { IsString: true } ? 1 : 0,
-        "fromCharCodeArray" => FromCharCodeArray,
+        "fromCharCodeArray" => (caller, a, r) => FromCharCodeArray(max, caller, a, r),
         "intoCharCodeArray" => IntoCharCodeArray,
-        "fromCharCode" => static (caller, a, r) =>
-            r[0] = Made(caller, ((char)a[0].AsInt32()).ToString()),
-        "fromCodePoint" => static (caller, a, r) =>
+        "fromCharCode" => (caller, a, r) =>
+        {
+            Charge(caller, max, 1);
+            r[0] = Track(caller, new string((char)a[0].AsInt32(), 1));
+        },
+        "fromCodePoint" => (caller, a, r) =>
         {
             uint point = (uint)a[0].AsInt32();
             if (point > 0x10FFFF)
@@ -69,7 +70,9 @@ internal static class StringBuiltins
             }
 
             // A surrogate is a code point of its own here, as for String.fromCodePoint.
-            r[0] = Made(caller, point <= 0xFFFF ? ((char)point).ToString() : char.ConvertFromUtf32((int)point));
+            int length = point <= 0xFFFF ? 1 : 2;
+            Charge(caller, max, length);
+            r[0] = Track(caller, length == 1 ? new string((char)point, 1) : char.ConvertFromUtf32((int)point));
         },
         "charCodeAt" => static (_, a, r) =>
         {
@@ -85,14 +88,21 @@ internal static class StringBuiltins
                 : text[at];
         },
         "length" => static (_, a, r) => r[0] = Unwrap(a[0]).Length,
-        "concat" => static (caller, a, r) =>
+        // A result that is one of the arguments, or empty, is no new string and is not charged again.
+        "concat" => (caller, a, r) =>
         {
             string first = Unwrap(a[0]);
             string second = Unwrap(a[1]);
-            Charge(caller, (long)first.Length + second.Length);
+            if (first.Length == 0 || second.Length == 0)
+            {
+                r[0] = WasmValue.FromReference(ResultType, a[first.Length == 0 ? 1 : 0].Reference);
+                return;
+            }
+
+            Charge(caller, max, (long)first.Length + second.Length);
             r[0] = Track(caller, string.Concat(first, second));
         },
-        "substring" => static (caller, a, r) =>
+        "substring" => (caller, a, r) =>
         {
             string text = Unwrap(a[0]);
             uint start = (uint)a[1].AsInt32();
@@ -100,8 +110,19 @@ internal static class StringBuiltins
             int length = start > end || start > (uint)text.Length
                 ? 0
                 : (int)(Math.Min(end, (uint)text.Length) - start);
-            Charge(caller, length);
-            r[0] = Track(caller, length == 0 ? "" : text.Substring((int)start, length));
+            if (length == text.Length)
+            {
+                r[0] = WasmValue.FromReference(ResultType, a[0].Reference);
+            }
+            else if (length == 0)
+            {
+                r[0] = WasmValue.FromReference(ResultType, Empty);
+            }
+            else
+            {
+                Charge(caller, max, length);
+                r[0] = Track(caller, text.Substring((int)start, length));
+            }
         },
         "equals" => static (caller, a, r) =>
         {
@@ -127,7 +148,7 @@ internal static class StringBuiltins
 
     private static WasmValueType ResultType { get; } = new(0x6F, nonNull: true);
 
-    private static void FromCharCodeArray(WasmCaller caller, ReadOnlySpan<WasmValue> a, Span<WasmValue> r)
+    private static void FromCharCodeArray(int max, WasmCaller caller, ReadOnlySpan<WasmValue> a, Span<WasmValue> r)
     {
         uint start = (uint)a[1].AsInt32();
         uint end = (uint)a[2].AsInt32();
@@ -138,7 +159,13 @@ internal static class StringBuiltins
         }
 
         int length = (int)(end - start);
-        Charge(caller, length);
+        if (length == 0)
+        {
+            r[0] = WasmValue.FromReference(ResultType, Empty);
+            return;
+        }
+
+        Charge(caller, max, length);
         r[0] = Track(caller, string.Create(length, (array.Data, (int)start), static (text, from) =>
         {
             // Unit by unit: a decoder would replace surrogates that have no partner.
@@ -206,28 +233,25 @@ internal static class StringBuiltins
 
     private static long Bytes(long length) => 64 + (2 * length);
 
-    // Before a string of that length is made.
-    private static void Charge(WasmCaller caller, long length)
+    private static object Empty { get; } = JsValue.FromString("");
+
+    // Before a string of that length is made. A step of a builtin that fails is a trap ("create a builtin
+    // function"), as the String function it stands for fails for a string that is too long.
+    private static void Charge(WasmCaller caller, int max, long length)
     {
-        if (length > MaxLength)
+        if (length > max)
         {
-            Traps.Limit(WasmLimitKind.Memory, "A string is longer than the engine allows.");
+            Traps.Throw(WasmTrapKind.Unspecified);
         }
 
         caller.Store.ChargeHostAllocation(Bytes(length));
     }
 
-    // The boxed value is what WebAssembly holds; the charge lasts while it is reachable.
+    // The charge lasts while the string itself is reachable, whether WebAssembly holds it or script does: in a
+    // variable, or as a part of a longer string that is not yet put together.
     private static WasmValue Track(WasmCaller caller, string text)
     {
-        object made = JsValue.FromString(text);
-        caller.Store.TrackHostAllocation(made, Bytes(text.Length));
-        return WasmValue.FromReference(ResultType, made);
-    }
-
-    private static WasmValue Made(WasmCaller caller, string text)
-    {
-        Charge(caller, text.Length);
-        return Track(caller, text);
+        caller.Store.TrackHostAllocation(text, Bytes(text.Length));
+        return WasmValue.FromReference(ResultType, JsValue.FromString(text));
     }
 }

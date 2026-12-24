@@ -147,7 +147,8 @@ internal sealed partial class RealmBinding
             double number = value.AsNumber;
             if (number >= -0x4000_0000 && number < 0x4000_0000 && number == Math.Truncate(number))
             {
-                return I31.Shared((int)number) ?? new I31((int)number);
+                // Charged like one made by ref.i31. A refusal is a WasmLimitException, for the caller to translate.
+                return _engine.Store.NewI31((int)number);
             }
         }
         else if (value.IsObject && _engine.ExportedObjects.TryGetValue(value.AsObject!, out WasmObject? made))
@@ -184,14 +185,14 @@ internal sealed partial class RealmBinding
         WasmFunctionType type = function.FunctionType;
         RequireScriptTypes(type);
         var arguments = new WasmValue[type.Parameters.Length];
-        for (int i = 0; i < arguments.Length; i++)
-        {
-            arguments[i] = ToWasm(Argument(args, i), type.Parameters[i]);
-        }
-
         var results = new WasmValue[type.Results.Length];
         try
         {
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                arguments[i] = ToWasm(Argument(args, i), type.Parameters[i]);
+            }
+
             function.Call(arguments, results);
         }
         catch (WasmException error)
