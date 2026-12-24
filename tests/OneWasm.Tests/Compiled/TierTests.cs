@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Tests.Runtime;
@@ -423,18 +424,69 @@ public class TierTests
         int expected = Load(WasmExecutionMode.InterpreterOnly).Call("wide", 20_000).AsInt32();
         int thin = 0;
         int actual = 0;
-        var thread = new Thread(
-            () =>
-            {
-                WasmInstance instance = Load(WasmExecutionMode.Eager);
-                thin = instance.Call("thin", 20_000).AsInt32();
-                actual = instance.Call("wide", 20_000).AsInt32();
-            },
-            stackBytes);
-        thread.Start();
-        thread.Join();
+        OnThread(stackBytes, () =>
+        {
+            WasmInstance instance = Load(WasmExecutionMode.Eager);
+            thin = instance.Call("thin", 20_000).AsInt32();
+            actual = instance.Call("wide", 20_000).AsInt32();
+        });
         Assert.Equal(0, thin);
         Assert.Equal(expected, actual);
+    }
+
+    // A compiled function and one that stays interpreted, calling each other: each turn from the one to the other
+    // could take host stack. It must not, past a few, whatever the thread has and whenever code gets compiled.
+    [Theory]
+    [InlineData(256 << 10)]
+    [InlineData(384 << 10)]
+    [InlineData(1 << 20)]
+    [InlineData(8 << 20)]
+    public void CallsThatAlternateBetweenTiersDoNotTakeMoreStackTheDeeperTheyGo(int stackBytes)
+    {
+        const string Deeper = "(if (result i32) (local.get 0) (then (call {0} (i32.sub (local.get 0) (i32.const 1)))) (else (call $h) (i32.const 7)))";
+        string text = "(module (import \"h\" \"h\" (func $h)) "
+            + $"(func $a (export \"a\") (param i32) (result i32) {string.Format(CultureInfo.InvariantCulture, Deeper, "$b")}) "
+            + $"(func $b (param i32) (result i32) (block $x (try_table (catch_all $x))) {string.Format(CultureInfo.InvariantCulture, Deeper, "$a")}))";
+        OnThread(stackBytes, () =>
+        {
+            WasmStore store = Store(WasmExecutionMode.Eager, new WasmLimits { MaxCallDepth = 50_000 });
+            WasmInstance instance = Wat.Load(text, new WasmImports().Add("h", "h", store.CreateFunction(() => { })), store);
+            Assert.Equal(7, instance.Call("a", 20_000).AsInt32());
+            Assert.NotNull(instance.GetFunction("a").Compiled);
+        });
+    }
+
+    // The same between compiled functions that call each other through the store, having too many parameters for
+    // a direct method.
+    [Theory]
+    [InlineData(256 << 10)]
+    [InlineData(384 << 10)]
+    [InlineData(1 << 20)]
+    public void RecursionThroughTheStoreEndsAboveTheHostsNeeds(int stackBytes)
+    {
+        string parameters = string.Concat(Enumerable.Repeat(" i32", 14));
+        string rest = string.Concat(Enumerable.Range(1, 13).Select(i => $"(local.get {i}) "));
+        string text = $"(module (import \"h\" \"h\" (func $h)) (func $a (export \"a\") (param{parameters}) (result i32) "
+            + $"(if (result i32) (local.get 0) (then (call $a (i32.sub (local.get 0) (i32.const 1)) {rest})) (else (call $h) (i32.const 7)))))";
+        OnThread(stackBytes, () =>
+        {
+            WasmStore store = Store(WasmExecutionMode.Eager, new WasmLimits { MaxCallDepth = 50_000 });
+            WasmInstance instance = Wat.Load(text, new WasmImports().Add("h", "h", store.CreateFunction(() => { })), store);
+            var arguments = new WasmValue[14];
+            Array.Fill(arguments, (WasmValue)0);
+            arguments[0] = 20_000;
+            Assert.Equal(7, instance.Call("a", arguments).AsInt32());
+        });
+    }
+
+    // An exception that leaves a thread ends the test process: it is brought back and thrown here.
+    private static void OnThread(int stackBytes, Action action)
+    {
+        Exception? error = null;
+        var thread = new Thread(() => error = Record.Exception(action), stackBytes);
+        thread.Start();
+        thread.Join();
+        Assert.Null(error);
     }
 
     [Theory]
