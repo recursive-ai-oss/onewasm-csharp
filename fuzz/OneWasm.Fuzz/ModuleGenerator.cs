@@ -435,7 +435,7 @@ internal sealed class ModuleGenerator(Random random)
     // A throw, a catch or a tail call; false when what follows cannot be reached.
     private bool Exotic(int depth)
     {
-        switch (random.Next(depth < 4 ? 4 : 2))
+        switch (random.Next(depth < 4 ? 6 : 2))
         {
             case 0:
                 // Throws one time in a few.
@@ -502,6 +502,39 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
+            case 3:
+            {
+                // The older form: a handler for each tag and one for the rest, any of which may rethrow.
+                Emit(0x06, 0x40);
+                _labels.Add(([], false));
+                Statements(depth + 1);
+                Emit(0x07, 0, 0x24, (byte)Array.IndexOf(Numbers, I32));
+                Handler(depth);
+                Emit(0x07, 1);
+                Handler(depth);
+                if (random.Next(2) == 0)
+                {
+                    Emit(0x19);
+                    Handler(depth);
+                }
+
+                Emit(0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            }
+
+            case 4:
+            {
+                // A try that hands what is thrown in it to a block further out, the function among them.
+                int target = random.Next(_labels.Count);
+                Emit(0x06, 0x40);
+                _labels.Add(([], false));
+                Statements(depth + 1);
+                Emit(0x18, (byte)target);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            }
+
             default:
                 // Catch whatever comes as a reference, and throw it on or drop it.
                 Emit(0x02, 0x40, 0x02, ExnRef);
@@ -514,6 +547,16 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(random.Next(2) == 0 ? (byte)0x0A : (byte)0x1A, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
+        }
+    }
+
+    private void Handler(int depth)
+    {
+        Statements(depth + 1);
+        if (random.Next(3) == 0)
+        {
+            Value(I32, depth + 1);
+            Emit(0x04, 0x40, 0x09, 1, 0x0B);
         }
     }
 

@@ -1,0 +1,140 @@
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Runtime.Interpreter;
+
+namespace RecursiveAI.OneWasm;
+
+/// <content>
+/// What has been raised and not yet caught, on its way to the frame that looks for a handler: from compiled code
+/// to its caller, and between the two tiers. The interpreter's frames do not need it among themselves.
+/// </content>
+public sealed partial class WasmStore
+{
+    // Null when nothing is raised. Compiled code of a module with tags tests it after every call.
+    private WasmTag? _raisedTag;
+
+    // The exception object if there is one; else the values are in the stack slots from _raisedSource, where the
+    // throw had them. Nothing writes the stack until a handler has taken them.
+    private WasmThrownException? _raised;
+    private int _raisedSource;
+
+    // Steps of the search not yet counted. Whoever takes this over from a callee adds one for leaving its frame.
+    private long _raisedSteps;
+
+    private void SetRaised(WasmThrownException thrown, long steps)
+    {
+        _raisedTag = thrown.Tag;
+        _raised = thrown;
+        _raisedSteps = steps;
+    }
+
+    private void SetRaised(WasmTag tag, WasmThrownException? thrown, int source, long steps)
+    {
+        _raisedTag = tag;
+        _raised = thrown;
+        _raisedSource = source;
+        _raisedSteps = steps;
+    }
+
+    private void ClearRaised()
+    {
+        _raisedTag = null;
+        _raised = null;
+    }
+
+    // Ends the search as a .NET exception: for the host, and for compiled code that does not test for one.
+    private void ThrowRaised()
+    {
+        WasmThrownException thrown = _raised ?? Materialize(_raisedTag!, _raisedSource);
+        long steps = _raisedSteps;
+        ClearRaised();
+        Count(steps);
+        throw thrown;
+    }
+
+    // A call from compiled code that does not go to a direct method.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CallSlow(WasmFunction callee, WasmInstance caller, int fp)
+    {
+        if (caller.Module.Data.Tags.Length != 0)
+        {
+            CallCatching(callee, caller, fp);
+            return;
+        }
+
+        Dispatch(callee, caller, fp);
+        if (_raisedTag is not null)
+        {
+            ThrowRaised();
+        }
+    }
+
+    // Apart, so that the other keeps its small frame, of which recursion has many.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CallCatching(WasmFunction callee, WasmInstance caller, int fp)
+    {
+        int depth = _depth;
+        int stack = _hostStack;
+        try
+        {
+            Dispatch(callee, caller, fp);
+        }
+        // From the host, or through compiled code of a module without tags.
+        catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
+        {
+            SetRaised(thrown, _depth - depth);
+            _depth = depth;
+            _hostStack = stack;
+        }
+    }
+
+    // What follows is called by compiled code.
+
+    private void ThrowCompiled(WasmInstance instance, int tag, int source) => SetRaised(instance.Tags[tag], null, source, 1);
+
+    private void ThrowRefCompiled(object? exception)
+    {
+        if (exception is not WasmThrownException thrown)
+        {
+            Traps.Throw(WasmTrapKind.NullReference);
+            return;
+        }
+
+        SetRaised(thrown, 1);
+    }
+
+    private void SearchStep() => CountSearchStep(ref _raisedSteps);
+
+    private bool Catches(WasmInstance instance, int tag)
+    {
+        SearchStep();
+        return tag < 0 || instance.Tags[tag] == _raisedTag;
+    }
+
+    // A handler takes what was raised: its values, and if asked the exception, go to the slots from slot.
+    private WasmThrownException? Land(int tag, int pushes, int kept, int slot)
+    {
+        var clause = new Clause { Tag = tag, PushesException = pushes != 0 };
+        WasmTag raised = _raisedTag!;
+        WasmThrownException? thrown = _raised;
+        long steps = _raisedSteps;
+        ClearRaised();
+        thrown = Deliver(in clause, slot, raised, _raisedSource, thrown, kept != 0);
+        Count(steps);
+        return thrown;
+    }
+
+    // For compiled code entered at a loop inside a handler: what the handler at this block depth kept, if it did.
+    private WasmThrownException? CaughtAt(int block)
+    {
+        for (int i = _caughtCount - 1; i >= 0 && _caught[i].Call >= _depth; i--)
+        {
+            if (_caught[i].Call == _depth && _caught[i].Block == block)
+            {
+                return _caught[i].Exception;
+            }
+        }
+
+        return null;
+    }
+}

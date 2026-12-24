@@ -2,54 +2,342 @@ using RecursiveAI.OneWasm.Tests.Runtime;
 
 namespace RecursiveAI.OneWasm.Tests.Compiled;
 
-/// <summary>Functions that handle or throw exceptions are interpreted; exceptions cross the compiled ones between.</summary>
+/// <summary>Throwing and catching does the same, at the same cost in work, however each function runs.</summary>
 public class TierExceptionTests
 {
-    private const string Module = """
+    private const string Thrower = """
         (module
           (tag $e (export "e") (param i32))
-          (func $throw (param i32) (result i32) (throw $e (local.get 0)))
-          (func $deeper (param i32) (result i32) (call $throw (local.get 0)))
-          (func $middle (export "middle") (param i32) (result i32) (call $deeper (local.get 0)))
-          (func $outer (param i32) (result i32) (call $middle (local.get 0)))
-          (func $looping (export "looping") (param $n i32) (result i32) (local $i i32)
-            (loop $l
-              (local.set $i (i32.add (local.get $i) (i32.const 1)))
-              (br_if $l (i32.lt_u (local.get $i) (i32.const 20))))
-            (call $outer (local.get $n)))
-          (func (export "catch") (param i32) (result i32)
-            (block $h (result i32)
-              (try_table (result i32) (catch $e $h) (call $outer (local.get 0)))))
-          (func (export "catchLoop") (param i32) (result i32)
-            (block $h (result i32)
-              (try_table (result i32) (catch $e $h) (call $looping (local.get 0))))))
+          (tag $f (export "f") (param i32 i64 f64 externref))
+          (func $throw (export "throw") (param i32) (result i32) (throw $e (local.get 0)))
+          (func (export "throwF") (param i32)
+            (throw $f (local.get 0) (i64.const -5) (f64.const 2.5) (ref.null extern))))
         """;
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ExceptionsCrossCompiledFramesAtTheSameCost(bool atLoops)
+    // It has no tag, so an exception of the other module's passes its compiled frames.
+    private const string Middle = """
+        (module
+          (import "a" "throw" (func $throw (param i32) (result i32)))
+          (func $inner (param i32) (result i32) (call $throw (local.get 0)))
+          (func (export "pass") (param i32) (result i32) (call $inner (local.get 0))))
+        """;
+
+    private const string Catcher = """
+        (module
+          (import "a" "e" (tag $e (param i32)))
+          (import "a" "f" (tag $f (param i32 i64 f64 externref)))
+          (import "a" "throw" (func $foreign (param i32) (result i32)))
+          (import "a" "throwF" (func $foreignF (param i32)))
+          (import "b" "pass" (func $through (param i32) (result i32)))
+          (import "h" "host" (func $host (param i32)))
+          (tag $own (param i32 i32))
+          (tag $none)
+          (tag $other (param i32))
+          (type $t (func (param i32) (result i32)))
+          (table 4 funcref)
+          (elem (i32.const 0) $throws $deeper $foreign $through)
+          (func $throws (param i32) (result i32)
+            (if (i32.eqz (i32.rem_u (local.get 0) (i32.const 3))) (then (return (i32.const 100))))
+            (throw $e (local.get 0)))
+          (func $deeper (param i32) (result i32) (i32.add (i32.const 1) (call $throws (local.get 0))))
+          (func $pair (param i32) (result i32 i32) (throw $own (local.get 0) (i32.const 7)))
+          (func $deep (param i32) (result i32)
+            (if (result i32) (local.get 0)
+              (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+              (else (call $deeper (i32.const 7)))))
+
+          (func (export "direct") (param i32) (result i32)
+            (i32.add (i32.const 1000)
+              (block $h (result i32)
+                (try_table (result i32) (catch $e $h) (call $deeper (local.get 0))))))
+          (func (export "here") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (result i32) (catch $other $h) (catch $e $h) (throw $e (local.get 0)))))
+          (func (export "deep") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (catch $e $h) (drop (call $deep (local.get 0))))
+              (i32.const -1)))
+          (func (export "indirect") (param $x i32) (result i32) (local $i i32) (local $s i32)
+            (loop $next
+              (local.set $s (i32.add (local.get $s)
+                (block $h (result i32)
+                  (try_table (result i32) (catch $e $h)
+                    (call_indirect (type $t) (local.get $x) (local.get $i))))))
+              (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4))))
+            (local.get $s))
+          (func (export "pair") (param i32) (result i32)
+            (block $h (result i32 i32)
+              (try_table (result i32 i32) (catch $own $h) (call $pair (local.get 0))))
+            i32.sub)
+          (func (export "many") (param i32) (result i32) (local $l i64) (local $d f64) (local $r externref)
+            (block $h (result i32 i64 f64 externref)
+              (try_table (catch $f $h) (call $foreignF (local.get 0)))
+              unreachable)
+            local.set $r local.set $d local.set $l
+            (i32.add (i32.wrap_i64 (local.get $l)))
+            (i32.add (i32.trunc_f64_s (local.get $d)))
+            (i32.add (ref.is_null (local.get $r))))
+          (func (export "returns") (param i32) (result i32)
+            (try_table (catch $e 0) (drop (call $throws (local.get 0))))
+            (i32.const -3))
+          (func (export "retry") (param $n i32) (result i32) (local $tries i32)
+            (loop $again
+              (try_table (catch_all $again)
+                (local.set $tries (i32.add (local.get $tries) (i32.const 1)))
+                (if (i32.lt_u (local.get $tries) (local.get $n)) (then (call $host (i32.const 1))))))
+            (local.get $tries))
+          (func (export "again") (param i32) (result i32)
+            (block $outer (result i32)
+              (try_table (result i32) (catch $e $outer)
+                (block $h (result i32 exnref)
+                  (try_table (catch_ref $e $h) (drop (call $foreign (local.get 0))))
+                  unreachable)
+                throw_ref)))
+          (func (export "all") (param i32) (result i32)
+            (block $outer (result i32)
+              (try_table (catch $e $outer)
+                (block $h (result exnref)
+                  (try_table (catch_all_ref $h) (drop (call $through (local.get 0))))
+                  unreachable)
+                throw_ref)
+              unreachable))
+
+          (func (export "old") (param i32) (result i32)
+            (try (result i32)
+              (do (call $deeper (local.get 0)))
+              (catch $none (i32.const 1))
+              (catch $e (i32.const 2) i32.add)
+              (catch_all (i32.const 3))))
+          (func (export "rethrown") (param i32) (result i32) (local $seen i32)
+            (try (result i32)
+              (do
+                (try (result i32)
+                  (do (call $deeper (local.get 0)))
+                  (catch_all
+                    (try (do (call $host (i32.const 1))) (catch_all))
+                    (local.set $seen (i32.const 5000))
+                    rethrow 0)))
+              (catch $e (local.get $seen) i32.add)))
+          (func (export "inLoop") (param $x i32) (result i32) (local $i i32) (local $s i32)
+            (try (result i32)
+              (do
+                (try (result i32)
+                  (do (call $deeper (local.get $x)))
+                  (catch $e
+                    (local.set $s)
+                    (loop $l
+                      (local.set $s (i32.add (local.get $s) (i32.const 1)))
+                      (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 30))))
+                    (if (i32.gt_u (local.get $s) (i32.const 0)) (then rethrow 1))
+                    (i32.const 0))))
+              (catch $e (local.get $s) i32.add)))
+          (func (export "delegated") (param i32) (result i32)
+            (try (result i32)
+              (do
+                (try (result i32)
+                  (do
+                    (try (result i32)
+                      (do (call $deeper (local.get 0)))
+                      (delegate 1)))
+                  (catch_all (i32.const -100))))
+              (catch $e)))
+          (func $toCaller (param i32) (result i32)
+            (try (result i32)
+              (do (try (result i32) (do (call $throws (local.get 0))) (delegate 1)))
+              (catch_all (i32.const -100))))
+          (func (export "delegateOut") (param i32) (result i32)
+            (try (result i32) (do (call $toCaller (local.get 0))) (catch $e)))
+          (func (export "fromHandler") (param i32) (result i32)
+            (try (result i32)
+              (do
+                (try (result i32)
+                  (do (call $deeper (local.get 0)))
+                  (catch $e (call $throws))))
+              (catch $e (i32.const 9000) i32.add)))
+
+          (func (export "uncaught") (param i32) (result i32) (call $deeper (local.get 0)))
+          (func (export "uncaughtPair") (param i32) (result i32) (call $pair (local.get 0)) i32.add)
+          (func (export "trap") (param i32) (result i32)
+            (try (result i32)
+              (do (drop (i32.div_u (i32.const 1) (i32.const 0))) (call $throws (local.get 0)))
+              (catch_all (i32.const -1))))
+          (func (export "unreachable") (param i32) (result i32)
+            (block $h
+              (try_table (catch_all $h) unreachable))
+            (i32.const -1))
+          (func (export "null") (param i32) (result i32)
+            (block $h (try_table (catch_all $h) (throw_ref (ref.null exn))))
+            (i32.const -1))
+          (func $endless (param i32) (result i32)
+            (try (result i32) (do (call $endless (local.get 0))) (catch_all (i32.const -1))))
+          (func (export "endless") (param i32) (result i32) (call $endless (local.get 0))))
+        """;
+
+    private static readonly string[] Exports =
+    [
+        "direct", "here", "deep", "indirect", "pair", "many", "returns", "retry", "again", "all", "old", "rethrown",
+        "inLoop", "delegated", "delegateOut", "fromHandler", "uncaught", "uncaughtPair", "trap", "unreachable", "null",
+        "endless",
+    ];
+
+    private static (WasmInstance Instance, WasmStore Store) Load(string mode, long work)
     {
-        var interpreter = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
-        var compiled = atLoops
-            ? new WasmStore { CallThreshold = int.MaxValue, CompileLoopsAtOnce = true, CompileInBackground = false, ExecutionMode = WasmExecutionMode.Auto }
-            : new WasmStore { ExecutionMode = WasmExecutionMode.Eager };
-        WasmInstance expected = Wat.Load(Module, store: interpreter);
-        WasmInstance actual = Wat.Load(Module, store: compiled);
-
-        for (int i = 1; i < 4; i++)
+        var limits = new WasmLimits { MaxWork = work, MaxCallDepth = 300 };
+        WasmStore store = mode switch
         {
-            Assert.Equal(i, expected.Call("catch", i).AsInt32());
-            Assert.Equal(i, actual.Call("catch", i).AsInt32());
-            Assert.Equal(i, expected.Call("catchLoop", i).AsInt32());
-            Assert.Equal(i, actual.Call("catchLoop", i).AsInt32());
-            foreach (string name in (ReadOnlySpan<string>)["middle", "looping"])
+            "interpreter" => new WasmStore(limits) { ExecutionMode = WasmExecutionMode.InterpreterOnly },
+            "eager" => new WasmStore(limits) { ExecutionMode = WasmExecutionMode.Eager },
+            "loops" => new WasmStore(limits)
             {
-                Assert.Throws<WasmThrownException>(() => expected.Call(name, i));
-                Assert.Throws<WasmThrownException>(() => actual.Call(name, i));
-            }
+                ExecutionMode = WasmExecutionMode.Auto,
+                CallThreshold = int.MaxValue,
+                CompileLoopsAtOnce = true,
+                CompileInBackground = false,
+            },
+            // Some functions compiled and some not, changing as the calls go on.
+            _ => new WasmStore(limits) { ExecutionMode = WasmExecutionMode.Auto, CallThreshold = 3, CompileInBackground = false },
+        };
+        WasmInstance thrower = Wat.Load(Thrower, store: store);
+        var first = new WasmImports().Add("a", "throw", thrower.GetFunction("throw"));
+        WasmInstance middle = Wat.Load(Middle, first, store);
+        var imports = new WasmImports()
+            .Add("a", "e", thrower.GetTag("e"))
+            .Add("a", "f", thrower.GetTag("f"))
+            .Add("a", "throw", thrower.GetFunction("throw"))
+            .Add("a", "throwF", thrower.GetFunction("throwF"))
+            .Add("b", "pass", middle.GetFunction("pass"))
+            .Add("h", "host", store.CreateFunction((int x) =>
+            {
+                throw new WasmThrownException(thrower.GetTag("e"), x);
+            }));
+        return (Wat.Load(Catcher, imports, store), store);
+    }
 
-            Assert.Equal(interpreter.RemainingWork, compiled.RemainingWork);
+    private static string Run(WasmInstance instance, WasmStore store, string name, int argument)
+    {
+        string outcome;
+        try
+        {
+            outcome = instance.Call(name, argument).AsInt32().ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
+        catch (WasmThrownException thrown)
+        {
+            outcome = "thrown " + string.Join(",", thrown.Values.Select(v => v.ToString()));
+        }
+        catch (WasmTrapException trap)
+        {
+            outcome = "trap " + trap.Kind;
+        }
+        catch (WasmLimitException limit)
+        {
+            outcome = "limit " + limit.Kind;
+        }
+
+        return $"{name}({argument}): {outcome}, {store.RemainingWork} left";
+    }
+
+    [Theory]
+    [InlineData("eager")]
+    [InlineData("loops")]
+    [InlineData("mixed")]
+    public void ExceptionsDoTheSameAtTheSameCost(string mode)
+    {
+        (WasmInstance expected, WasmStore interpreter) = Load("interpreter", 10_000_000);
+        (WasmInstance actual, WasmStore compiled) = Load(mode, 10_000_000);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            foreach (string name in Exports)
+            {
+                foreach (int argument in (ReadOnlySpan<int>)[1, 3, 40])
+                {
+                    Assert.Equal(Run(expected, interpreter, name, argument), Run(actual, compiled, name, argument));
+                }
+            }
+        }
+
+        if (mode == "eager")
+        {
+            Assert.All(Exports, name => Assert.NotNull(actual.GetFunction(name).Compiled));
+        }
+    }
+
+    // The budget ends at every place in turn, the middle of a search among them.
+    [Theory]
+    [InlineData("eager")]
+    [InlineData("mixed")]
+    public void TheWorkBudgetEndsASearchAtTheSamePoint(string mode)
+    {
+        foreach (string name in (ReadOnlySpan<string>)["direct", "indirect", "rethrown", "delegated", "all"])
+        {
+            (WasmInstance expected, WasmStore interpreter) = Load("interpreter", long.MaxValue);
+            (WasmInstance actual, WasmStore compiled) = Load(mode, long.MaxValue);
+            for (int budget = 0; budget < 150; budget++)
+            {
+                interpreter.RemainingWork = budget;
+                compiled.RemainingWork = budget;
+                Assert.Equal(Run(expected, interpreter, name, 1), Run(actual, compiled, name, 1));
+            }
+        }
+    }
+
+    // A search through many frames is charged and checked on the way, as in the interpreter.
+    [Fact]
+    public void ALongSearchCostsTheSame()
+    {
+        const string text = """
+            (module
+              (tag $e) (tag $other)
+              (func $down (param i32)
+                (try_table (catch $other 0) (catch $other 0) (catch $other 0) (catch $other 0) (catch $other 0)
+                  (if (local.get 0)
+                    (then (call $down (i32.sub (local.get 0) (i32.const 1))))
+                    (else (throw $e)))))
+              (func (export "f") (param i32) (result i32)
+                (block $h (try_table (catch $e $h) (call $down (local.get 0))))
+                (i32.const 1)))
+            """;
+        WasmInstance expected = Wat.Load(text, store: new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly });
+        WasmInstance actual = Wat.Load(text, store: new WasmStore { ExecutionMode = WasmExecutionMode.Eager });
+        var checks = new int[2];
+        WasmInstance[] both = [expected, actual];
+        for (int i = 0; i < 2; i++)
+        {
+            int at = i;
+            both[i].Store.Checkpoint = () => checks[at]++;
+            both[i].Store.CheckpointInterval = 500;
+            Assert.Equal(1, both[i].Call("f", 2_000).AsInt32());
+        }
+
+        Assert.Equal(expected.Store.RemainingWork, actual.Store.RemainingWork);
+        Assert.InRange(checks[1], checks[0] - 2, checks[0] + 2);
+    }
+
+    [Fact]
+    public void CompiledCodeThrowsAndCatchesByTagWithoutAllocating()
+    {
+        const string text = """
+            (module
+              (tag $e (param i32))
+              (func $throw (param i32) (throw $e (local.get 0)))
+              (func $deeper (param i32) (call $throw (local.get 0)))
+              (func (export "f") (param $n i32) (result i32) (local $s i32)
+                (loop $l
+                  (local.set $s (i32.add (local.get $s)
+                    (block $h (result i32)
+                      (try_table (catch $e $h) (call $deeper (local.get $n)))
+                      (i32.const 0))))
+                  (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+                (local.get $s)))
+            """;
+        WasmInstance instance = Wat.Load(text, store: new WasmStore { ExecutionMode = WasmExecutionMode.Eager });
+        WasmFunction function = instance.GetFunction("f");
+        WasmValue[] arguments = [10];
+        WasmValue[] results = new WasmValue[1];
+        function.Call(arguments, results);
+        arguments[0] = 10_000;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        function.Call(arguments, results);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000);
+        Assert.Equal(50_005_000, results[0].AsInt32());
     }
 }

@@ -110,6 +110,10 @@ public sealed partial class WasmStore
         // The host may call in from another thread, with less stack left, so direct calls look again soon.
         int hostLimit = _hostLimit;
         _hostLimit = hostStack + HostStackStep;
+        // A checkpoint may call in while something is raised below.
+        (WasmTag? Tag, WasmThrownException? Exception, int Source, long Steps) raised =
+            (_raisedTag, _raised, _raisedSource, _raisedSteps);
+        ClearRaised();
         if (_entries++ == 0)
         {
             StartClock();
@@ -130,14 +134,14 @@ public sealed partial class WasmStore
             if (function.Instance is { } instance)
             {
                 FunctionCode code = Enter(function, instance, top);
-                if (!TryCallCompiled(function, instance, code, top, out WasmThrownException? thrown, out int crossed))
+                if (!TryCallCompiled(function, instance, code, top))
                 {
                     Run(instance, code, top);
                 }
-                else if (thrown is not null)
+
+                if (_raisedTag is not null)
                 {
-                    Count(crossed);
-                    throw thrown;
+                    ThrowRaised();
                 }
             }
             else
@@ -159,6 +163,7 @@ public sealed partial class WasmStore
             _stackTop = top;
             _hostStack = hostStack;
             _hostLimit = hostLimit;
+            (_raisedTag, _raised, _raisedSource, _raisedSteps) = raised;
             if (--_entries == 0)
             {
                 // Nothing left over may keep objects alive.

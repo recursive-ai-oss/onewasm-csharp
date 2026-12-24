@@ -14,7 +14,7 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// arguments, to call, to return, and to hold what a loop has while the store does its own work.
 /// </summary>
 [RequiresDynamicCode("Emits IL.")]
-internal sealed class IlCompiler
+internal sealed partial class IlCompiler
 {
     // Past these a function stays interpreted: the .NET compiler's time grows faster than the function, and
     // a frame with thousands of locals would use much of the host stack.
@@ -92,6 +92,7 @@ internal sealed class IlCompiler
         _loop = loop;
         _maxIl = maxIl;
         _hasMemory = module.Memories.Length != 0;
+        _raises = module.Tags.Length != 0;
         _types = new WasmValueType[code.FrameSlots + 1];
         _stackBytes = 192 + (code.FrameSlots * 24);
         _signature = Signature(module, functionIndex);
@@ -186,6 +187,7 @@ internal sealed class IlCompiler
         }
 
         compiler.ReturnNothing();
+        compiler.EmitSearches();
         compiler.EmitDueBlocks();
         return compiler.Finish();
     }
@@ -260,7 +262,18 @@ internal sealed class IlCompiler
         {
             LocalBuilder result = _il.DeclareLocal(_result);
             _il.Emit(OpCodes.Stloc, result);
+
+            // Nothing is returned when something was raised, and the slot may hold what goes with it.
+            Label raised = _il.DefineLabel();
+            if (_raises)
+            {
+                LoadStore();
+                _il.Emit(OpCodes.Ldfld, Raised);
+                _il.Emit(OpCodes.Brtrue, raised);
+            }
+
             WriteSlot(0, _signature.Results[0], result);
+            _il.MarkLabel(raised);
         }
 
         LoadStore();
@@ -312,7 +325,8 @@ internal sealed class IlCompiler
     // is emitted, so that a type or instruction added to the engine stays interpreted until it is added here.
     private static bool Supports(WasmValueType type) =>
         type == WasmValueType.I32 || type == WasmValueType.I64 || type == WasmValueType.F32
-        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef;
+        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef
+        || type == WasmValueType.ExnRef || type == WasmValueType.ExnRef.AsNonNull();
 
     private static void Require(ReadOnlySpan<WasmValueType> types)
     {
@@ -508,7 +522,8 @@ internal sealed class IlCompiler
             _locals[i] = _il.DeclareLocal(ClrType(_localTypes[i]));
         }
 
-        _blocks[0] = default;
+        _region = NewRegion(null);
+        _blocks[0] = new Block { Inside = _region };
 
         // At the start only the parameters have values; at a loop header every local does.
         int count = _loop < 0 ? body.Type.Parameters.Length : _locals.Length;
@@ -594,14 +609,14 @@ internal sealed class IlCompiler
     {
         Require(info.Parameters);
         Require(info.Results);
-        SetBlock(info.Depth, new Block { Label = _il.DefineLabel() });
+        SetBlock(info.Depth, new Block { Label = _il.DefineLabel(), Inside = _region });
     }
 
     private void BeginLoop(in BlockInfo info)
     {
         Require(info.Parameters);
         Require(info.Results);
-        var block = new Block { Label = _il.DefineLabel() };
+        var block = new Block { Label = _il.DefineLabel(), Inside = _region };
         var operands = new (int, WasmValueType)[info.BaseSlot + info.Parameters.Length - _operandBase];
         for (int i = 0; i < operands.Length; i++)
         {
@@ -623,6 +638,8 @@ internal sealed class IlCompiler
                 ReadSlot(slot, _types[slot]);
                 _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
             }
+
+            LoadKept(info.Depth);
         }
 
         _il.MarkLabel(block.Label);
@@ -632,7 +649,7 @@ internal sealed class IlCompiler
     {
         Require(info.Parameters);
         Require(info.Results);
-        var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel() };
+        var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel(), Inside = _region };
         SetBlock(info.Depth, block);
         Load(info.ConditionSlot, WasmValueType.I32);
         _il.Emit(OpCodes.Brfalse, block.Else);
@@ -672,6 +689,12 @@ internal sealed class IlCompiler
         if (info.Kind != LabelKind.Loop)
         {
             _il.MarkLabel(block.Label);
+        }
+
+        // A try or try_table ends.
+        if (block.Own is not null)
+        {
+            _region = block.Outer!;
         }
 
         SetTypes(info.BaseSlot, info.Results);
@@ -915,6 +938,7 @@ internal sealed class IlCompiler
 
         _il.MarkLabel(done);
         ReloadMemory();
+        CheckRaised();
 
         // A direct method with several results leaves them in its frame, as the others do.
         if (!single)
@@ -1180,6 +1204,16 @@ internal sealed class IlCompiler
                 ReturnNothing();
                 break;
 
+            case Opcode.Throw:
+                Throw(index, (int)instruction.Value);
+                break;
+            case Opcode.ThrowRef:
+                ThrowReference(Operand(top - 1, _types[top - 1]));
+                break;
+            case Opcode.Rethrow:
+                Rethrow(index);
+                break;
+
             case Opcode.Call:
                 Call(_module.Types[_module.FunctionTypes[index]].Function!, (int)instruction.Value, instruction);
                 break;
@@ -1365,6 +1399,16 @@ internal sealed class IlCompiler
         public LoopHeader? Loop;
         public Label Else;
         public bool HasElse;
+
+        /// <summary>Where what is raised directly inside is looked for.</summary>
+        public Region? Inside;
+
+        /// <summary>For a try or try_table, its own region, and the one around it.</summary>
+        public Region? Own;
+        public Region? Outer;
+
+        /// <summary>For a try, the catch handler it is in.</summary>
+        public Handler? Handler;
     }
 
     private readonly struct Sink(IlCompiler compiler) : IBodySink
@@ -1395,16 +1439,15 @@ internal sealed class IlCompiler
         {
         }
 
-        // Exception handling has no compiled form yet: a function that uses it stays interpreted.
-        public void Try(in BlockInfo block) => throw new LeftInterpretedException();
+        public void Try(in BlockInfo block) => compiler.BeginTry(block);
 
-        public void TryTable(in BlockInfo block) => throw new LeftInterpretedException();
+        public void TryTable(in BlockInfo block) => compiler.BeginTryTable(block);
 
-        public void CatchClause(in CatchInfo clause) => throw new LeftInterpretedException();
+        public void CatchClause(in CatchInfo clause) => compiler.CatchClause(clause);
 
         public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) =>
-            throw new LeftInterpretedException();
+            compiler.Catch(block, tagIndex, values);
 
-        public void Delegate(in BlockInfo block, int targetDepth) => throw new LeftInterpretedException();
+        public void Delegate(in BlockInfo block, int targetDepth) => compiler.Delegate(block, targetDepth);
     }
 }
