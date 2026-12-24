@@ -1,3 +1,5 @@
+using RecursiveAI.OneWasm.Validation;
+
 namespace RecursiveAI.OneWasm.Binary;
 
 /// <summary>
@@ -19,6 +21,13 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
 
     /// <summary>The module so far; null before its header. Its sections before the code are complete once a body is.</summary>
     public ModuleData? Module => _sections?.Module;
+
+    /// <summary>
+    /// How many bytes must have arrived before going on is worth a worker's time: to the end of the section or
+    /// body it is waiting for, and inside the code section a chunk of bodies, so that a thread is not woken for
+    /// every piece off the network.
+    /// </summary>
+    public int Needed { get; private set; } = 8;
 
     /// <summary>The code section's declared size, known before any of it has arrived.</summary>
     public int CodeSize { get; private set; }
@@ -58,6 +67,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
 
             if (_position >= length || !HasNumber(bytes, _position + 1, length))
             {
+                Needed = length + 1;
                 return;
             }
 
@@ -74,6 +84,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
                 int end = reader.Position + (int)size;
                 if (!HasNumber(bytes, reader.Position, Math.Min(length, end)))
                 {
+                    Needed = length + 1;
                     return;
                 }
 
@@ -87,6 +98,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
             }
             else if (size > (uint)reader.Remaining)
             {
+                Needed = reader.Position + (int)size;
                 return;
             }
             else
@@ -113,6 +125,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
             cancellationToken.ThrowIfCancellationRequested();
             if (!HasNumber(bytes, _position, available))
             {
+                Needed = Math.Min(_codeEnd, _position + ModuleValidator.ChunkBytes);
                 return false;
             }
 
@@ -125,6 +138,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
 
             if (size > (uint)reader.Remaining)
             {
+                Needed = Math.Min(_codeEnd, Math.Max(reader.Position + (int)size, _position + ModuleValidator.ChunkBytes));
                 return false;
             }
 

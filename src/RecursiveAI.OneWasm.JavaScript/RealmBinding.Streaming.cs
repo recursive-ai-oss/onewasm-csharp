@@ -9,17 +9,33 @@ internal sealed partial class RealmBinding
     {
         const string member = "WebAssembly.compileStreaming";
         Require(args, 1, member);
+        JsValue source = ToPromise(args[0]);
         CompileOptions options = ReadCompileOptions(Argument(args, 1), member);
-        return CompileResponse(args[0], options, member);
+        return CompileResponse(source, options, member);
     }
 
     private JsValue InstantiateStreaming(ReadOnlySpan<JsValue> args)
     {
         const string member = "WebAssembly.instantiateStreaming";
         Require(args, 1, member);
+        JsValue source = ToPromise(args[0]);
         JsValue importObject = ImportObject(Argument(args, 1), member);
         CompileOptions options = ReadCompileOptions(Argument(args, 2), member);
-        return InstantiateCompiled(CompileResponse(args[0], options, member), importObject, member);
+        return InstantiateCompiled(CompileResponse(source, options, member), importObject, member);
+    }
+
+    // Web IDL converts the arguments in order, and the source, a Promise<Response>, comes first: a thenable is
+    // asked for its "then" before any compile option is read.
+    private JsValue ToPromise(JsValue source)
+    {
+        if (_realm.AsPromise(source) is not null)
+        {
+            return source;
+        }
+
+        JsPromise promise = _realm.NewPromise();
+        promise.Resolve(source);
+        return promise.Value;
     }
 
     // "Compile a potential WebAssembly response".
@@ -73,13 +89,22 @@ internal sealed partial class RealmBinding
         var sink = new WasmStreamingSink(_realm, body, new WasmStreamingCompiler(_engine.Limits, ScriptFeatures));
         try
         {
-            JsValue compiled = _bridge(_realm, Outcome(sink), outcome => outcome switch
+            // The module resolves the caller's promise from here and the bridge's gets nothing, so that script sees
+            // one resolution with it, as from compile: resolving reads the module's "then".
+            JsValue compiled = _bridge(_realm, Outcome(sink), outcome =>
             {
-                WasmModule module => JsValue.FromObject(NewModule(module, options)),
-                WasmException error => throw CompileError($"{member}: {error.Message}"),
-                _ => throw new JsException(((WasmStreamingSink.Failure)outcome).Reason),
+                switch (outcome)
+                {
+                    case WasmModule module:
+                        result.Resolve(JsValue.FromObject(NewModule(module, options)));
+                        return JsValue.Undefined;
+                    case WasmException error:
+                        throw CompileError($"{member}: {error.Message}");
+                    default:
+                        throw new JsException(((WasmStreamingSink.Failure)outcome).Reason);
+                }
             });
-            React(compiled, result.Resolve, result.Reject);
+            React(compiled, static _ => { }, result.Reject);
 
             body.Read(sink);
         }

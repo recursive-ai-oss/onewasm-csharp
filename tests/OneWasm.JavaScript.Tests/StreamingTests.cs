@@ -224,6 +224,45 @@ public sealed class StreamingTests
     }
 
     [Fact]
+    public void ObjectPrototypeThenIsReadAsOftenAsWithBytes()
+    {
+        ScriptEngine engine = Engine(new Host());
+        Run(engine, """
+            var reads;
+            const count = start => {
+              reads = 0;
+              Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { if (this instanceof WebAssembly.Module || this?.instance) reads++; } });
+              start().then(() => { delete Object.prototype.then; });
+            };
+            0
+            """);
+        string Reads(string start)
+        {
+            Run(engine, $"count(() => {start}); 0");
+            return Run(engine, "reads");
+        }
+
+        Assert.Equal("1", Reads("WebAssembly.compile(bytes)"));
+        Assert.Equal("1", Reads("WebAssembly.compileStreaming(response)"));
+        Assert.Equal(Reads("WebAssembly.instantiate(bytes)"), Reads("WebAssembly.instantiateStreaming(response)"));
+    }
+
+    [Fact]
+    public void TheSourceIsConvertedBeforeTheOptionsAreRead()
+    {
+        ScriptEngine engine = Engine(new Host());
+        Run(engine, """
+            const seen = [];
+            const source = { get then() { seen.push('then'); } };
+            const options = { get builtins() { seen.push('options'); return []; } };
+            show(WebAssembly.compileStreaming(source, options));
+            show(WebAssembly.instantiateStreaming(source, {}, options));
+            0
+            """);
+        Assert.Equal("then,options,then,options", Run(engine, "`${seen}`"));
+    }
+
+    [Fact]
     public async Task ARunReplays()
     {
         static void Configure(ScriptEngine e) =>
