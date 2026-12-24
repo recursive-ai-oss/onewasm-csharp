@@ -32,6 +32,8 @@ internal sealed partial class RealmBinding
               defineProperty(prototype, toStringTag, { __proto__: null, value, configurable: true });
             },
             asIntN: v => asIntN(64, v),
+            // ToBigInt: so many bits that no value anyone can give is cut short.
+            exactBigInt: v => asIntN(0x100000, v),
             string: v => `${v}`,
             sequence(v) {
               const method = v === null || v === undefined ? undefined : v[iterator];
@@ -62,6 +64,7 @@ internal sealed partial class RealmBinding
     private JsObject _runtimeError = null!;
     private JsValue _freeze;
     private JsValue _asIntN;
+    private JsValue _exactBigInt;
     private JsValue _string;
     private JsValue _sequence;
     private JsValue _chain;
@@ -154,6 +157,7 @@ internal sealed partial class RealmBinding
         _runtimeError = DefineError(helpers, "RuntimeError");
         _freeze = realm.Get(helpers, "freeze");
         _asIntN = realm.Get(helpers, "asIntN");
+        _exactBigInt = realm.Get(helpers, "exactBigInt");
         _string = realm.Get(helpers, "string");
         _sequence = realm.Get(helpers, "sequence");
         _chain = realm.Get(helpers, "chain");

@@ -213,4 +213,11 @@ internal enum Op
     RefI31,
     I31GetS,
     I31GetU,
+
+    // The instructions after this one, up to the next of its kind, use memory A.
+    UseMemory,
+
+    // A = the 64-bit address, length or index at B, or the largest 32-bit number if it is larger. No memory or table
+    // is that long, so what was out of bounds stays so, and the instruction after it can read 32 bits.
+    ClampAddress,
 }

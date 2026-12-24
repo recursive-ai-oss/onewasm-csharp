@@ -303,7 +303,8 @@ internal partial struct Translator : IBodySink
                 {
                     Operand element = Consume(top - 1);
                     Flush();
-                    Emit(Op.ReturnCallIndirect, (int)instruction.Value, index, Register(element, top - 1));
+                    int elementSlot = Element(element, top - 1, instruction.Index2);
+                    Emit(Op.ReturnCallIndirect, (int)instruction.Value, index, elementSlot);
                     Emit(Op.Unreachable, instruction.Index2, 0, 0);
                     break;
                 }
@@ -316,7 +317,7 @@ internal partial struct Translator : IBodySink
                 {
                     Operand element = Consume(top - 1);
                     Flush();
-                    int elementSlot = Register(element, top - 1);
+                    int elementSlot = Element(element, top - 1, instruction.Index2);
                     Emit(instruction.Index2 == 0 ? Op.CallIndirect : Op.CallIndirectTable, (int)instruction.Value, index, elementSlot);
                     if (instruction.Index2 != 0)
                     {
@@ -396,55 +397,61 @@ internal partial struct Translator : IBodySink
             case Opcode.I32Load:
             case Opcode.F32Load:
             case Opcode.I64Load32U:
-                Load(Op.Load32, top, instruction.Value);
+                Load(Op.Load32, top, instruction.Value, index);
                 break;
             case Opcode.I64Load:
             case Opcode.F64Load:
-                Load(Op.Load64, top, instruction.Value);
+                Load(Op.Load64, top, instruction.Value, index);
                 break;
             case Opcode.I32Load8S:
             case Opcode.I64Load8S:
-                Load(Op.Load8S, top, instruction.Value);
+                Load(Op.Load8S, top, instruction.Value, index);
                 break;
             case Opcode.I32Load8U:
             case Opcode.I64Load8U:
-                Load(Op.Load8U, top, instruction.Value);
+                Load(Op.Load8U, top, instruction.Value, index);
                 break;
             case Opcode.I32Load16S:
             case Opcode.I64Load16S:
-                Load(Op.Load16S, top, instruction.Value);
+                Load(Op.Load16S, top, instruction.Value, index);
                 break;
             case Opcode.I32Load16U:
             case Opcode.I64Load16U:
-                Load(Op.Load16U, top, instruction.Value);
+                Load(Op.Load16U, top, instruction.Value, index);
                 break;
             case Opcode.I64Load32S:
-                Load(Op.Load32S, top, instruction.Value);
+                Load(Op.Load32S, top, instruction.Value, index);
                 break;
             case Opcode.I32Store:
             case Opcode.F32Store:
             case Opcode.I64Store32:
-                Store(Op.Store32, top, instruction.Value);
+                Store(Op.Store32, top, instruction.Value, index);
                 break;
             case Opcode.I64Store:
             case Opcode.F64Store:
-                Store(Op.Store64, top, instruction.Value);
+                Store(Op.Store64, top, instruction.Value, index);
                 break;
             case Opcode.I32Store8:
             case Opcode.I64Store8:
-                Store(Op.Store8, top, instruction.Value);
+                Store(Op.Store8, top, instruction.Value, index);
                 break;
             case Opcode.I32Store16:
             case Opcode.I64Store16:
-                Store(Op.Store16, top, instruction.Value);
+                Store(Op.Store16, top, instruction.Value, index);
                 break;
 
             case Opcode.MemorySize:
+                Use(index);
                 Emit(Op.MemorySize, top, 0, 0);
+                Done(index);
                 break;
             case Opcode.MemoryGrow:
-                Emit(Op.MemoryGrow, top - 1, Register(Consume(top - 1), top - 1), 0);
-                break;
+                {
+                    int delta = Address(Register(Consume(top - 1), top - 1), top - 1, index);
+                    Emit(Op.MemoryGrow, top - 1, delta, index);
+                    Widen(_module.Memories[index].Is64, top - 1);
+                    break;
+                }
 
             // The bits are already in the slot, and readers of 32-bit values truncate.
             case Opcode.I32WrapI64:
@@ -467,10 +474,12 @@ internal partial struct Translator : IBodySink
 
             case Opcode.TableGet:
                 Flush();
+                Clamp(_module.Tables[index].Is64, top - 1);
                 Emit(Op.TableGet, top - 1, index, 0);
                 break;
             case Opcode.TableSet:
                 Flush();
+                Clamp(_module.Tables[index].Is64, top - 2);
                 Emit(Op.TableSet, top - 2, index, 0);
                 break;
             case Opcode.TableSize:
@@ -478,18 +487,31 @@ internal partial struct Translator : IBodySink
                 break;
             case Opcode.TableGrow:
                 Flush();
+                Clamp(_module.Tables[index].Is64, top - 1);
                 Emit(Op.TableGrow, top - 2, index, 0);
+                Widen(_module.Tables[index].Is64, top - 2);
                 break;
             case Opcode.TableFill:
                 Flush();
+                Clamp(_module.Tables[index].Is64, top - 3);
+                Clamp(_module.Tables[index].Is64, top - 1);
                 Emit(Op.TableFill, top - 3, index, 0);
                 break;
             case Opcode.TableCopy:
-                Flush();
-                Emit(Op.TableCopy, top - 3, index, instruction.Index2);
-                break;
+                {
+                    bool to = _module.Tables[index].Is64;
+                    bool from = _module.Tables[instruction.Index2].Is64;
+                    Flush();
+                    Clamp(to, top - 3);
+                    Clamp(from, top - 2);
+                    Clamp(to && from, top - 1);
+                    Emit(Op.TableCopy, top - 3, index, instruction.Index2);
+                    break;
+                }
+
             case Opcode.TableInit:
                 Flush();
+                Clamp(_module.Tables[instruction.Index2].Is64, top - 3);
                 Emit(Op.TableInit, top - 3, index, instruction.Index2);
                 break;
             case Opcode.ElemDrop:
@@ -497,18 +519,29 @@ internal partial struct Translator : IBodySink
                 break;
             case Opcode.MemoryInit:
                 Flush();
-                Emit(Op.MemoryInit, top - 3, index, 0);
+                Clamp(_module.Memories[instruction.Index2].Is64, top - 3);
+                Emit(Op.MemoryInit, top - 3, index, instruction.Index2);
                 break;
             case Opcode.DataDrop:
                 Emit(Op.DataDrop, 0, index, 0);
                 break;
             case Opcode.MemoryCopy:
-                Flush();
-                Emit(Op.MemoryCopy, top - 3, 0, 0);
-                break;
+                {
+                    bool to = _module.Memories[index].Is64;
+                    bool from = _module.Memories[instruction.Index2].Is64;
+                    Flush();
+                    Clamp(to, top - 3);
+                    Clamp(from, top - 2);
+                    Clamp(to && from, top - 1);
+                    Emit(Op.MemoryCopy, top - 3, index, instruction.Index2);
+                    break;
+                }
+
             case Opcode.MemoryFill:
                 Flush();
-                Emit(Op.MemoryFill, top - 3, 0, 0);
+                Clamp(_module.Memories[index].Is64, top - 3);
+                Clamp(_module.Memories[index].Is64, top - 1);
+                Emit(Op.MemoryFill, top - 3, index, 0);
                 break;
 
             case >= Opcode.Vector:
@@ -530,6 +563,19 @@ internal partial struct Translator : IBodySink
         }
     }
 
+    // The register of an indirect call's table index.
+    private int Element(Operand element, int slot, int table)
+    {
+        int register = Register(element, slot);
+        if (!_module.Tables[table].Is64)
+        {
+            return register;
+        }
+
+        Emit(Op.ClampAddress, slot, register, 0);
+        return slot;
+    }
+
     private void Vector(in InstructionInfo instruction)
     {
         int code = (int)instruction.Opcode - (int)Opcode.Vector;
@@ -545,8 +591,17 @@ internal partial struct Translator : IBodySink
         // Vector instructions read their operands from the operands' own slots.
         Flush();
         VectorInstruction vector = VectorTable.Get(code);
-        int immediate = vector.Shape == VectorShape.Shuffle ? instruction.Index : (int)(uint)instruction.Value;
-        Emit(Op.Vector, top - FrameLayout.Width(vector.Parameters), code | (instruction.Index2 << 16), immediate);
+        int first = top - FrameLayout.Width(vector.Parameters);
+        bool accesses = vector.Shape is VectorShape.Load or VectorShape.Store
+            or VectorShape.LoadLane or VectorShape.StoreLane;
+        int memory = accesses ? instruction.Index : 0;
+        if (accesses)
+        {
+            Clamp(_module.Memories[memory].Is64, first);
+        }
+
+        int immediate = vector.Shape == VectorShape.Shuffle ? instruction.Index : Offset(instruction.Value);
+        Emit(Op.Vector, first, code | (instruction.Index2 << 16) | (memory << 24), immediate);
     }
 
     private static bool IsNumber(WasmValueType type) => !type.IsReference && type != WasmValueType.V128;
@@ -667,26 +722,81 @@ internal partial struct Translator : IBodySink
         }
     }
 
-    private void Load(Op op, int top, ulong offset)
+    // No memory reaches 2^32 bytes, so a larger 64-bit offset is as far out of bounds as the largest 32-bit one.
+    private static int Offset(ulong offset) => (int)(uint)Math.Min(offset, uint.MaxValue);
+
+    // The address as a 32-bit number in a register, clamped into its own slot if the memory's addresses are wider.
+    private int Address(int register, int slot, int memory)
     {
-        int slot = top - 1;
-        int address = Register(Consume(slot), slot);
-        Emit(op, slot, address, (int)(uint)offset);
+        if (!_module.Memories[memory].Is64)
+        {
+            return register;
+        }
+
+        Emit(Op.ClampAddress, slot, register, 0);
+        return slot;
     }
 
-    private void Store(Op op, int top, ulong offset)
+    // Loads, stores and memory.size work on memory 0; for another one they stand between two switches.
+    private void Use(int memory)
+    {
+        if (memory != 0)
+        {
+            Emit(Op.UseMemory, memory, 0, 0);
+        }
+    }
+
+    private void Done(int memory)
+    {
+        if (memory != 0)
+        {
+            Emit(Op.UseMemory, 0, 0, 0);
+        }
+    }
+
+    // Clamps an operand of an instruction that reads its operands from their own slots, after a flush.
+    private void Clamp(bool wide, int slot)
+    {
+        if (wide)
+        {
+            Emit(Op.ClampAddress, slot, slot, 0);
+        }
+    }
+
+    // memory.grow and table.grow give -1 as a 32-bit number, which is extended for a 64-bit address type.
+    private void Widen(bool wide, int slot)
+    {
+        if (wide)
+        {
+            Emit(Op.Extend32S, slot, slot, 0);
+        }
+    }
+
+    private void Load(Op op, int top, ulong offset, int memory)
+    {
+        int slot = top - 1;
+        int address = Address(Register(Consume(slot), slot), slot, memory);
+        Use(memory);
+        Emit(op, slot, address, Offset(offset));
+        Done(memory);
+    }
+
+    private void Store(Op op, int top, ulong offset, int memory)
     {
         Operand value = Consume(top - 1);
         Operand address = Consume(top - 2);
-        int addressRegister = Register(address, top - 2);
+        int addressRegister = Address(Register(address, top - 2), top - 2, memory);
+        Use(memory);
         if (value.IsConstant && op is Op.Store8 or Op.Store32)
         {
-            Emit(op == Op.Store8 ? Op.Store8Imm : Op.Store32Imm, addressRegister, (int)value.Constant, (int)(uint)offset);
+            Emit(op == Op.Store8 ? Op.Store8Imm : Op.Store32Imm, addressRegister, (int)value.Constant, Offset(offset));
         }
         else
         {
-            Emit(op, addressRegister, Register(value, top - 1), (int)(uint)offset);
+            Emit(op, addressRegister, Register(value, top - 1), Offset(offset));
         }
+
+        Done(memory);
     }
 
     private void Select(int top, WasmValueType type)

@@ -34,6 +34,12 @@ internal sealed class ModuleData
 
     public WasmMemoryType[] Memories { get; set; } = [];
 
+    /// <summary>
+    /// Whether the module has several memories, or a memory or table with 64-bit addresses.
+    /// </summary>
+    public bool HasSeveralOrWideAddresses =>
+        Memories.Length > 1 || System.Array.Exists(Memories, m => m.Is64) || System.Array.Exists(Tables, t => t.Is64);
+
     public int ImportedMemoryCount { get; set; }
 
     public GlobalEntry[] Globals { get; set; } = [];

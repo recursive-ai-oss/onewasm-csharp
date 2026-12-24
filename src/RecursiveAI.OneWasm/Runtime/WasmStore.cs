@@ -158,13 +158,15 @@ public sealed partial class WasmStore
     public WasmMemory CreateMemory(WasmMemoryType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        if (type.Minimum > 65536 || type.Maximum > 65536 || type.Maximum < type.Minimum)
+        ulong most = type.Is64 ? 1UL << 48 : 65536;
+        if (type.Minimum > most || type.Maximum > most || type.Maximum < type.Minimum)
         {
             throw new ArgumentException("Not a memory type.", nameof(type));
         }
 
-        long bytes = (long)type.Minimum * WasmMemory.PageSize;
+        // The size in bytes is worked out only once the pages are known to fit.
         var charge = new Charge(_account);
+        long bytes = (long)Math.Min(type.Minimum, WasmMemory.MaxPages) * WasmMemory.PageSize;
         if (type.Minimum > WasmMemory.MaxPages || !charge.TryResize(bytes))
         {
             throw new WasmLimitException(WasmLimitKind.Memory, "The store's memory limit is reached.");
@@ -172,7 +174,7 @@ public sealed partial class WasmStore
 
         try
         {
-            return new WasmMemory(this, new byte[bytes], type.Maximum, charge);
+            return new WasmMemory(this, new byte[bytes], type.Maximum, charge) { Is64 = type.Is64 };
         }
         catch (OutOfMemoryException)
         {
@@ -187,7 +189,7 @@ public sealed partial class WasmStore
     public WasmTable CreateTable(WasmTableType type, WasmValue initial)
     {
         ArgumentNullException.ThrowIfNull(type);
-        if (!type.ElementType.IsReference || type.Maximum < type.Minimum)
+        if (!type.ElementType.IsReference || type.Maximum < type.Minimum || (!type.Is64 && type.Maximum > uint.MaxValue))
         {
             throw new ArgumentException("Not a table type.", nameof(type));
         }

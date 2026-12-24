@@ -51,9 +51,17 @@ internal sealed partial class RealmBinding
         return args[0].IsObject ? args[0].AsObject! : throw TypeError($"{member}: the descriptor must be an object.");
     }
 
-    // AddressValueToU64 for i32: [EnforceRange] unsigned long.
-    private uint AddressValue(JsValue value, string member)
+    // "AddressValueToU64": [EnforceRange] unsigned long for i32, and a BigInt for i64.
+    private ulong AddressValue(JsValue value, bool wide, string member)
     {
+        if (wide)
+        {
+            System.Numerics.BigInteger big = _realm.Call(_exactBigInt, JsValue.Undefined, value).AsBigInt;
+            return big >= 0 && big <= ulong.MaxValue
+                ? (ulong)big
+                : throw TypeError($"{member}: the value must be an integer from 0 to 2^64 - 1.");
+        }
+
         double number = _realm.ToNumber(value);
         double whole = Math.Truncate(number);
         return double.IsFinite(number) && whole >= 0 && whole <= uint.MaxValue
@@ -61,16 +69,23 @@ internal sealed partial class RealmBinding
             : throw TypeError($"{member}: the value must be an integer from 0 to 4294967295.");
     }
 
-    private void RequireAddress32(JsObject descriptor, string member)
+    // "U64ToAddressValue".
+    private static JsValue ToAddressValue(long value, bool wide) =>
+        wide ? JsValue.FromBigInt(value) : JsValue.FromNumber(value);
+
+    // Whether the descriptor's "address" is "i64".
+    private bool IsWide(JsObject descriptor, string member)
     {
         JsValue address = _realm.Get(descriptor, "address");
-        if (!address.IsUndefined && ToStringValue(address) != "i32")
+        return !address.IsUndefined && ToStringValue(address) switch
         {
-            throw TypeError($"{member}: only 32-bit addresses are supported.");
-        }
+            "i32" => false,
+            "i64" => true,
+            _ => throw TypeError($"{member}: \"address\" must be \"i32\" or \"i64\"."),
+        };
     }
 
-    private (uint Initial, uint? Maximum) Limits(JsObject descriptor, string member)
+    private (ulong Initial, ulong? Maximum) Limits(JsObject descriptor, bool wide, string member)
     {
         JsValue initial = _realm.Get(descriptor, "initial");
         if (initial.IsUndefined)
@@ -78,9 +93,9 @@ internal sealed partial class RealmBinding
             throw TypeError($"{member}: the descriptor needs \"initial\".");
         }
 
-        uint minimum = AddressValue(initial, member);
+        ulong minimum = AddressValue(initial, wide, member);
         JsValue maximum = _realm.Get(descriptor, "maximum");
-        return (minimum, maximum.IsUndefined ? null : AddressValue(maximum, member));
+        return (minimum, maximum.IsUndefined ? null : AddressValue(maximum, wide, member));
     }
 
     private T Create<T>(Func<T> create)
@@ -107,14 +122,15 @@ internal sealed partial class RealmBinding
         {
             const string member = "WebAssembly.Memory";
             JsObject descriptor = Descriptor(args, member);
-            RequireAddress32(descriptor, member);
-            (uint initial, uint? maximum) = Limits(descriptor, member);
-            if (initial > MaxPages || maximum > MaxPages || maximum < initial)
+            bool wide = IsWide(descriptor, member);
+            (ulong initial, ulong? maximum) = Limits(descriptor, wide, member);
+            ulong most = wide ? 1UL << 48 : MaxPages;
+            if (initial > most || maximum > most || maximum < initial)
             {
                 throw RangeError($"{member}: the limits are not valid for a memory.");
             }
 
-            WasmMemory created = Create(() => _engine.Store.CreateMemory(new WasmMemoryType(initial, maximum)));
+            WasmMemory created = Create(() => _engine.Store.CreateMemory(new WasmMemoryType(initial, maximum) { Is64 = wide }));
             var box = new MemoryBox(_realm, created);
             box.Object = _memory!.NewObject(box, newTarget);
             _engine.Memories.Add(created, box);
@@ -125,11 +141,13 @@ internal sealed partial class RealmBinding
         {
             const string member = "WebAssembly.Memory.grow";
             Require(args, 1, member);
-            uint delta = AddressValue(args[0], member);
-            long before = Create(() => ((MemoryBox)self.Target).Memory.Grow(delta));
+            WasmMemory grown = ((MemoryBox)self.Target).Memory;
+            bool wide = ((WasmMemoryType)grown.Type).Is64;
+            ulong delta = AddressValue(args[0], wide, member);
+            long before = Create(() => grown.Grow((long)Math.Min(delta, long.MaxValue)));
             return before < 0
                 ? throw RangeError($"{member}: the memory cannot grow by {delta} pages.")
-                : JsValue.FromNumber(before);
+                : ToAddressValue(before, wide);
         });
         memory.Operation("toFixedLengthBuffer", 0, (self, _) => JsValue.FromObject(((MemoryBox)self.Target).Buffer));
         memory.Attribute("buffer", self => JsValue.FromObject(((MemoryBox)self.Target).Buffer));
@@ -144,7 +162,7 @@ internal sealed partial class RealmBinding
         {
             const string member = "WebAssembly.Table";
             JsObject descriptor = Descriptor(args, member);
-            RequireAddress32(descriptor, member);
+            bool wide = IsWide(descriptor, member);
             JsValue element = _realm.Get(descriptor, "element");
             WasmValueType type = (element.IsUndefined ? null : ToStringValue(element)) switch
             {
@@ -152,14 +170,14 @@ internal sealed partial class RealmBinding
                 "externref" => WasmValueType.ExternRef,
                 _ => throw TypeError($"{member}: \"element\" must be \"anyfunc\" or \"externref\"."),
             };
-            (uint initial, uint? maximum) = Limits(descriptor, member);
+            (ulong initial, ulong? maximum) = Limits(descriptor, wide, member);
             if (maximum < initial)
             {
                 throw RangeError($"{member}: \"maximum\" is below \"initial\".");
             }
 
             WasmValue value = ElementValue(args, 1, type);
-            WasmTable created = Create(() => _engine.Store.CreateTable(new WasmTableType(type, initial, maximum), value));
+            WasmTable created = Create(() => _engine.Store.CreateTable(new WasmTableType(type, initial, maximum) { Is64 = wide }, value));
             JsHostObject wrapper = _table!.NewObject(new TableBox(created), newTarget);
             _engine.Tables.Add(created, wrapper);
             return JsValue.FromObject(wrapper);
@@ -170,12 +188,13 @@ internal sealed partial class RealmBinding
             const string member = "WebAssembly.Table.grow";
             Require(args, 1, member);
             WasmTable t = ((TableBox)self.Target).Table;
-            uint delta = AddressValue(args[0], member);
+            bool wide = ((WasmTableType)t.Type).Is64;
+            ulong delta = AddressValue(args[0], wide, member);
             WasmValue value = ElementValue(args, 1, ElementType(t));
-            long before = Create(() => t.Grow(delta, value));
+            long before = Create(() => t.Grow((long)Math.Min(delta, long.MaxValue), value));
             return before < 0
                 ? throw RangeError($"{member}: the table cannot grow by {delta} elements.")
-                : JsValue.FromNumber(before);
+                : ToAddressValue(before, wide);
         });
         table.Operation("get", 1, (self, args) =>
         {
@@ -193,7 +212,11 @@ internal sealed partial class RealmBinding
             t.Set(index, ElementValue(args, 1, ElementType(t)));
             return JsValue.Undefined;
         });
-        table.Attribute("length", self => JsValue.FromNumber(((TableBox)self.Target).Table.Length));
+        table.Attribute("length", self =>
+        {
+            WasmTable t = ((TableBox)self.Target).Table;
+            return ToAddressValue(t.Length, ((WasmTableType)t.Type).Is64);
+        });
         return table;
     }
 
@@ -201,8 +224,8 @@ internal sealed partial class RealmBinding
 
     private long Index(WasmTable table, JsValue value, string member)
     {
-        uint index = AddressValue(value, member);
-        return index < table.Length ? index : throw RangeError($"{member}: index {index} is out of bounds.");
+        ulong index = AddressValue(value, ((WasmTableType)table.Type).Is64, member);
+        return index < (ulong)table.Length ? (long)index : throw RangeError($"{member}: index {index} is out of bounds.");
     }
 
     // An optional value: when it is left out, DefaultValue (undefined for externref, null for funcref).
