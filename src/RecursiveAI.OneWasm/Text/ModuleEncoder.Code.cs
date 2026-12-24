@@ -620,6 +620,9 @@ internal sealed partial class ModuleEncoder
             case Immediate.Table:
                 into.Unsigned(OptionalIndex(_tables));
                 break;
+            case Immediate.ZeroByte:
+                into.Byte(0);
+                break;
             case Immediate.Memory:
                 into.Unsigned(OptionalIndex(_memories));
                 break;

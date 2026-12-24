@@ -71,6 +71,8 @@ internal sealed class IlCompiler
     private readonly Type _result;
     private int _first;
     private LocalBuilder? _zero;
+    private LocalBuilder? _returned;
+    private Label? _exit;
     // What a direct method and its entry are closed over.
     private readonly FrameEstimate _estimate = new();
     private readonly Dictionary<Type, LocalBuilder> _callees = [];
@@ -188,8 +190,15 @@ internal sealed class IlCompiler
     /// </summary>
     public static CompiledBody? Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
     {
+        // Compiled accesses check against the array's length, which is not the size of a shared memory.
+        if (module.SharesMemory)
+        {
+            return null;
+        }
+
         int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
-        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots)
+        // The compiled code knows one memory, and 32-bit addresses.
+        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots || module.HasSeveralOrWideAddresses)
         {
             return null;
         }
@@ -206,6 +215,7 @@ internal sealed class IlCompiler
         }
 
         compiler.ReturnNothing();
+        compiler.EmitExit();
         compiler.EmitDueBlocks();
         return compiler.Finish();
     }
@@ -486,8 +496,11 @@ internal sealed class IlCompiler
     {
         if (_memory is not null)
         {
+            // The module has a memory, so the instance has one, and two loads reach its array: no call, and no
+            // temporary in the frame, after every call a function makes.
             LoadInstance();
-            EmitCall(typeof(WasmInstance).GetProperty(nameof(WasmInstance.MemoryBytes), Members)!.GetMethod!);
+            _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Memory), Members)!);
+            _il.Emit(OpCodes.Ldfld, typeof(WasmMemory).GetField(nameof(WasmMemory.Bytes), Members)!);
             _il.Emit(OpCodes.Stloc, _memory);
         }
     }
@@ -750,16 +763,42 @@ internal sealed class IlCompiler
             WriteSlot(i, types[i], Operand(source + i, types[i]));
         }
 
-        if (_delegateType is not null)
-        {
-            LoadStore();
-            LoadStackBytes();
-            CallStore("LeaveDirect");
-        }
-
         if (typed)
         {
             Load(source, types[0]);
+        }
+
+        if (_delegateType is null)
+        {
+            _il.Emit(OpCodes.Ret);
+            return;
+        }
+
+        // A direct method leaves in one place, however many ways lead there.
+        if (typed)
+        {
+            _returned ??= Declare(_result);
+            _il.Emit(OpCodes.Stloc, _returned);
+        }
+
+        _exit ??= _il.DefineLabel();
+        _il.Emit(OpCodes.Br, _exit.Value);
+    }
+
+    private void EmitExit()
+    {
+        if (_exit is not { } exit)
+        {
+            return;
+        }
+
+        _il.MarkLabel(exit);
+        LoadStore();
+        LoadStackBytes();
+        CallStore("LeaveDirect");
+        if (_returned is not null)
+        {
+            _il.Emit(OpCodes.Ldloc, _returned);
         }
 
         _il.Emit(OpCodes.Ret);

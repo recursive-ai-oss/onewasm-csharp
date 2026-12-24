@@ -17,6 +17,9 @@ public sealed partial class WasmStore
     private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
 
     private readonly Account _account;
+
+    // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
+    private readonly Account _reservations;
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
 
@@ -414,14 +417,16 @@ public sealed partial class WasmStore
         }
     }
 
-    private int GrowMemory(WasmInstance instance, uint delta)
+    private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
+
+    private int Grow(WasmMemory memory, uint delta)
     {
-        WasmMemory memory = instance.Memory!;
         long pages = memory.PageCount;
         if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
         {
-            // The new array is zeroed and the old bytes copied: charged before either happens.
-            Count(Work.ForBytes((pages + delta) * WasmMemory.PageSize));
+            // The new array is zeroed and the old bytes copied: charged before either happens. A shared memory
+            // stays where it is, and only what is added is zeroed.
+            Count(Work.ForBytes((memory.Shared is null ? pages + delta : delta) * WasmMemory.PageSize));
         }
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is

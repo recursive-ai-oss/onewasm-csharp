@@ -9,12 +9,14 @@ namespace RecursiveAI.OneWasm;
 /// <content>The interpreter's vector instructions, away from the dispatch loop.</content>
 public sealed partial class WasmStore
 {
-    // A is the slot of the first operand and of the result; B is the table's code with the lane above it; C is
+    // A is the slot of the first operand and of the result; B is the table's code with the lane above it and the
+    // memory above that; C is
     // the memory offset, or for a shuffle where its 16 indexes are in the module.
     private void Vector(WasmInstance instance, in Instruction instruction, int fp)
     {
         VectorInstruction vector = VectorTable.Get(instruction.B & 0xFFFF);
-        int lane = instruction.B >> 16;
+        int lane = (instruction.B >> 16) & 0xFF;
+        int memory = instruction.B >>> 24;
         Span<ulong> slots = _stack.AsSpan(fp + instruction.A);
         switch (vector.Shape)
         {
@@ -54,7 +56,7 @@ public sealed partial class WasmStore
 
             case VectorShape.Load:
                 {
-                    Span<byte> access = Access(instance, (uint)slots[0], instruction.C, 1 << vector.Align);
+                    Span<byte> access = Access(instance, memory, (uint)slots[0], instruction.C, 1 << vector.Align);
                     Span<byte> bytes = stackalloc byte[16];
                     bytes.Clear();
                     access.CopyTo(bytes);
@@ -63,12 +65,12 @@ public sealed partial class WasmStore
                 }
 
             case VectorShape.Store:
-                Load(slots, 1).CopyTo(Access(instance, (uint)slots[0], instruction.C, 16));
+                Load(slots, 1).CopyTo(Access(instance, memory, (uint)slots[0], instruction.C, 16));
                 break;
             case VectorShape.LoadLane:
                 {
                     int size = 1 << vector.Align;
-                    Span<byte> access = Access(instance, (uint)slots[0], instruction.C, size);
+                    Span<byte> access = Access(instance, memory, (uint)slots[0], instruction.C, size);
                     Span<byte> bytes = stackalloc byte[16];
                     Load(slots, 1).CopyTo(bytes);
                     access.CopyTo(bytes[(lane * size)..]);
@@ -79,7 +81,7 @@ public sealed partial class WasmStore
             case VectorShape.StoreLane:
                 {
                     int size = 1 << vector.Align;
-                    Span<byte> access = Access(instance, (uint)slots[0], instruction.C, size);
+                    Span<byte> access = Access(instance, memory, (uint)slots[0], instruction.C, size);
                     Span<byte> bytes = stackalloc byte[16];
                     Load(slots, 1).CopyTo(bytes);
                     bytes.Slice(lane * size, size).CopyTo(access);
@@ -101,15 +103,15 @@ public sealed partial class WasmStore
     }
 
     // The bytes an access touches, or the trap. The sum of two 32-bit numbers cannot overflow 64 bits.
-    private static Span<byte> Access(WasmInstance instance, uint address, int offset, int size)
+    private static Span<byte> Access(WasmInstance instance, int index, uint address, int offset, int size)
     {
-        byte[] memory = instance.MemoryBytes;
+        Span<byte> memory = index == 0 ? instance.MemoryBytes : instance.Memories[index].Span;
         ulong start = (ulong)address + (uint)offset;
         if (start + (uint)size > (ulong)memory.Length)
         {
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
         }
 
-        return memory.AsSpan((int)start, size);
+        return memory.Slice((int)start, size);
     }
 }

@@ -111,7 +111,7 @@ public sealed partial class WasmStore
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
     private bool TryRunCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        if (!Compiling)
+        if (!Compiling || instance.Module.Data.SharesMemory)
         {
             return false;
         }
@@ -281,7 +281,7 @@ public sealed partial class WasmStore
             Refill();
         }
 
-        if (!compiling || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
+        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
         {
             return false;
         }
