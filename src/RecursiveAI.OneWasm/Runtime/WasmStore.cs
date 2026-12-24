@@ -92,6 +92,7 @@ public sealed partial class WasmStore
 
     /// <summary>Makes a tag, to give to modules that import one or to throw from host functions.</summary>
     /// <param name="type">What its exceptions carry.</param>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmTag CreateTag(WasmTagType type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -215,6 +216,7 @@ public sealed partial class WasmStore
 
     /// <summary>Makes a global.</summary>
     /// <exception cref="ArgumentException">The value does not match the type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmGlobal CreateGlobal(WasmGlobalType type, WasmValue value)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -231,6 +233,7 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function that works on raw values; this is the fastest form.</summary>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction(WasmFunctionType type, WasmHostCallback callback)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -242,6 +245,7 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction(Action function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -251,6 +255,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<TResult>(Func<TResult> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -260,6 +266,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1>(Action<T1> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -269,6 +277,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, TResult>(Func<T1, TResult> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -278,6 +288,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2>(Action<T1, T2> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -287,6 +299,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2, TResult>(Func<T1, T2, TResult> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -296,6 +310,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2, T3>(Action<T1, T2, T3> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -305,6 +321,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2, T3, TResult>(Func<T1, T2, T3, TResult> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -314,6 +332,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2, T3, T4>(Action<T1, T2, T3, T4> function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -323,6 +343,8 @@ public sealed partial class WasmStore
     }
 
     /// <summary>Makes a host function from a delegate; see the remarks on <see cref="WasmStore"/>.</summary>
+    /// <exception cref="ArgumentException">A type argument is not a WebAssembly type.</exception>
+    /// <exception cref="WasmLimitException">A limit was reached.</exception>
     public WasmFunction CreateFunction<T1, T2, T3, T4, TResult>(Func<T1, T2, T3, T4, TResult> function)
     {
         ArgumentNullException.ThrowIfNull(function);

@@ -16,6 +16,13 @@ internal partial struct Translator : IBodySink
     private const int MaxPending = 16;
 
     private ModuleData _module;
+    // The array instructions are built in is kept from one function to the next: growing a new one each time
+    // copies a large function several times over. One that has grown past this many is let go.
+    private const int MaxKeptInstructions = 32 << 10;
+
+    [ThreadStatic]
+    private static Instruction[]? s_spare;
+
     private Instruction[] _code;
     private int _count;
 
@@ -45,12 +52,14 @@ internal partial struct Translator : IBodySink
         var translator = new Translator
         {
             _module = module,
-            _code = new Instruction[32],
+            _code = s_spare ?? new Instruction[32],
             _pending = new Pending[MaxPending],
             _labels = new Label[8],
         };
+        s_spare = null;
         BodyDecoder.Decode(module, functionIndex, ref translator);
         Instruction[] instructions = translator._code.AsSpan(0, translator._count).ToArray();
+        s_spare = translator._code.Length <= MaxKeptInstructions ? translator._code : null;
         HandlerTable? handlers = translator._handlers?.ToTable();
         if (handlers is not null)
         {

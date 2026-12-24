@@ -12,7 +12,7 @@ internal static class Seeds
     private const byte FuncRef = 0x70;
     private const byte ExternRef = 0x6F;
 
-    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Objects()];
+    public static byte[][] All() => [Everything(), Numbers(), Vectors(), Exceptions(), Objects(), Many()];
 
     // Structures, arrays, casts, typed references and tail calls.
     private static byte[] Objects() => WasmText.ToBinary(
@@ -61,6 +61,11 @@ internal static class Seeds
             (drop (call_ref $step (i32.const 3) (table.get $t (i32.const 0))))
             (i32.add (array.len (local.get $b)) (array.get_u $bytes (local.get $b) (i32.and (local.get 0) (i32.const 7))))))
         """);
+
+    // Many small functions, for the threads that validate them to share.
+    private static byte[] Many() => WasmText.ToBinary(
+        "(module (memory 1) " + string.Concat(Enumerable.Range(0, 200).Select(i =>
+            $"(func (param i32) (result i32) (local i64) (block (br_if 0 (local.get 0))) (i32.add (local.get 0) (i32.load offset={i} (i32.const 0))))")) + ")");
 
     // Vector instructions of every shape.
     private static byte[] Vectors() => WasmText.ToBinary(

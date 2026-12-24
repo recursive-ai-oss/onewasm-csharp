@@ -48,7 +48,10 @@ public sealed class WasmModule
 
     internal ModuleData Data { get; }
 
-    /// <summary>Decodes and validates a binary module. The bytes are copied.</summary>
+    /// <summary>
+    /// Decodes and validates a binary module. The bytes are copied. The functions of a large module are validated
+    /// on up to four threads, this one among them; the result and the error are those of one thread.
+    /// </summary>
     /// <param name="bytes">The module in the binary format.</param>
     /// <param name="limits">Bounds on the module; <see cref="WasmLimits.Default"/> when null.</param>
     /// <exception cref="WasmCompileException">The module is malformed or invalid.</exception>
@@ -97,6 +100,10 @@ public sealed class WasmModule
         }
     }
 
+    /// <summary><see cref="Compile"/> for bytes nothing else holds: the module keeps the array itself.</summary>
+    internal static WasmModule CompileOwned(byte[] bytes, WasmLimits limits) =>
+        bytes.Length > limits.MaxModuleSize ? Compile(bytes, limits) : Build(bytes, limits, default);
+
     private static byte[] Copy(ReadOnlySpan<byte> bytes, WasmLimits limits)
     {
         if (bytes.Length > limits.MaxModuleSize)
@@ -121,14 +128,7 @@ public sealed class WasmModule
         try
         {
             ModuleData data = ModuleParser.Parse(bytes, limits, cancellationToken);
-            var walker = new CodeWalker(data);
-            var sink = default(EmptySink);
-            for (int i = data.ImportedFunctionCount; i < data.FunctionTypes.Length; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                walker.Body(i, ref sink, cancellationToken);
-            }
-
+            ModuleValidator.Validate(data, cancellationToken);
             return new WasmModule(data);
         }
         catch (OutOfMemoryException)

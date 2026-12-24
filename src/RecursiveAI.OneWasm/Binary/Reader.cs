@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 using RecursiveAI.OneWasm.Types;
@@ -11,6 +12,11 @@ namespace RecursiveAI.OneWasm.Binary;
 /// </summary>
 internal struct Reader(byte[] bytes, int position, int end)
 {
+    // Compiled fully at the first call. Loading is often all a process does with this code, and under tiered
+    // compilation its first, instrumented form is several times slower; threads validating at once make it slower
+    // still, by writing the same counters.
+    private const MethodImplOptions Optimized = MethodImplOptions.AggressiveOptimization;
+
     private const string Truncated = "unexpected end of section or function";
 
     public readonly byte[] Bytes = bytes;
@@ -30,6 +36,7 @@ internal struct Reader(byte[] bytes, int position, int end)
     public byte Byte() => Position < End ? Bytes[Position++] : throw Error(Truncated);
 
     /// <summary>Takes the next <paramref name="length"/> bytes.</summary>
+    [MethodImpl(Optimized)]
     public ByteRange Range(uint length)
     {
         if (length > (uint)Remaining)
@@ -42,6 +49,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         return range;
     }
 
+    [MethodImpl(Optimized)]
     public uint U32()
     {
         // The usual case is one byte.
@@ -53,6 +61,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         return (uint)Unsigned(32);
     }
 
+    [MethodImpl(Optimized)]
     public int S32()
     {
         if (Position < End && Bytes[Position] < 0x80)
@@ -63,16 +72,20 @@ internal struct Reader(byte[] bytes, int position, int end)
         return (int)Signed(32);
     }
 
+    [MethodImpl(Optimized)]
     public long S33() => Signed(33);
 
+    [MethodImpl(Optimized)]
     public long S64() => Signed(64);
 
+    [MethodImpl(Optimized)]
     public uint Fixed32()
     {
         ByteRange range = Range(4);
         return BinaryPrimitives.ReadUInt32LittleEndian(Bytes.AsSpan(range.Offset));
     }
 
+    [MethodImpl(Optimized)]
     public ulong Fixed64()
     {
         ByteRange range = Range(8);
@@ -83,6 +96,7 @@ internal struct Reader(byte[] bytes, int position, int end)
     /// A vector's length. Each element takes at least <paramref name="minimumSize"/> bytes, so a count the rest
     /// of the input cannot hold is refused before anything is allocated for it.
     /// </summary>
+    [MethodImpl(Optimized)]
     public int Count(int minimumSize = 1)
     {
         uint count = U32();
@@ -94,6 +108,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         return (int)count;
     }
 
+    [MethodImpl(Optimized)]
     public string Name()
     {
         ByteRange range = Range(U32());
@@ -102,12 +117,14 @@ internal struct Reader(byte[] bytes, int position, int end)
     }
 
     /// <summary>A value type, whose defined heap types are indexes into <paramref name="types"/>.</summary>
+    [MethodImpl(Optimized)]
     public WasmValueType ValueType(ReadOnlySpan<TypeDefinition> types)
     {
         RawValue raw = RawValueType(types.Length);
         return raw.Index < 0 ? raw.Type : new WasmValueType(types[raw.Index], !raw.Type.IsNullable);
     }
 
+    [MethodImpl(Optimized)]
     public WasmValueType ReferenceType(ReadOnlySpan<TypeDefinition> types)
     {
         int at = Position;
@@ -156,6 +173,7 @@ internal struct Reader(byte[] bytes, int position, int end)
 
     // LEB128 may use padding bytes, but no more than the width needs, and the bits past the width must be
     // zero (unsigned) or copies of the sign bit (signed).
+    [MethodImpl(Optimized)]
     private ulong Unsigned(int bits)
     {
         ulong result = 0;
@@ -183,6 +201,7 @@ internal struct Reader(byte[] bytes, int position, int end)
         }
     }
 
+    [MethodImpl(Optimized)]
     private long Signed(int bits)
     {
         long result = 0;
