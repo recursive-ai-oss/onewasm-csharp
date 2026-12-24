@@ -40,6 +40,13 @@ public sealed partial class WasmStore
     private const int HostStackStep = 16 * 1024;
     private const int HostStackWindow = 80 * 1024;
 
+    // The look for room to spare costs microseconds, because it clears the 64 KB it asks for. So compiled frames
+    // may take this much of the estimate without it (a host call made from there still finds what
+    // TryEnsureSufficientExecutionStack ensures), and above that it is made only when the estimate climbs past
+    // where it has already found room, since the host last called in.
+    private const int HostStackUnchecked = 128 * 1024;
+    private int _spareFound;
+
     // The most entries at loop headers that one function gets.
     internal const int MaxLoopEntries = 4;
 
@@ -441,9 +448,19 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool MoreHostStack(int stack)
     {
-        if (stack > DirectStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack() || !HasRoomToSpare())
+        if (stack > DirectStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             return false;
+        }
+
+        if (stack > Math.Max(HostStackUnchecked, _spareFound))
+        {
+            if (!HasRoomToSpare())
+            {
+                return false;
+            }
+
+            _spareFound = stack;
         }
 
         _hostLimit = Math.Min(DirectStackBudget, stack + HostStackStep);
