@@ -26,6 +26,12 @@ public sealed partial class WasmStore
 
     private int _hostStack;
 
+    // The host stack direct methods may reach before they look again at how much the thread has left.
+    private int _hostLimit;
+
+    // How much of the estimate they use between those looks; a look ensures far more than this.
+    private const int HostStackStep = 16 * 1024;
+
     // The most entries at loop headers that one function gets.
     internal const int MaxLoopEntries = 4;
 
@@ -80,12 +86,18 @@ public sealed partial class WasmStore
         FunctionCode code = Enter(callee, instance, fp);
         if (!TryRunCompiled(callee, instance, code, fp))
         {
-            int stack = _hostStack;
-            EnsureHostStack();
-            _hostStack = stack + InterpreterStackBytes;
-            Run(instance, code, fp);
-            _hostStack = stack;
+            Interpret(instance, code, fp);
         }
+    }
+
+    // Runs a function just entered in the interpreter, on behalf of compiled code.
+    private void Interpret(WasmInstance instance, FunctionCode code, int fp)
+    {
+        int stack = _hostStack;
+        EnsureHostStack();
+        _hostStack = stack + InterpreterStackBytes;
+        Run(instance, code, fp);
+        _hostStack = stack;
     }
 
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
@@ -145,7 +157,14 @@ public sealed partial class WasmStore
             return false;
         }
 
-        _hostStack = stack + body.StackBytes;
+        // What is below may include interpreter frames, so direct calls look again from here. A method with a
+        // direct one counts its own stack there.
+        _hostLimit = Math.Min(_hostLimit, stack + HostStackStep);
+        if (body.Direct is null)
+        {
+            _hostStack = stack + body.StackBytes;
+        }
+
         body.Method(this, instance, fp);
         _hostStack = stack;
         return true;
@@ -164,6 +183,11 @@ public sealed partial class WasmStore
 
         CompiledBody? body = Obtain(instance, code, unit, -1);
         function.Compiled = body;
+        if (body is not null)
+        {
+            instance.Direct[function.Index - instance.Module.Data.ImportedFunctionCount] = body.Direct;
+        }
+
         function.NotCompilable = unit.Failed;
         return body;
     }
@@ -364,6 +388,89 @@ public sealed partial class WasmStore
     }
 
     // What follows is called by compiled code.
+
+    // What Enter does, but for clearing locals, which a direct method has as its own. False when the function is
+    // to be interpreted, for want of host stack; nothing has been counted then.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool EnterDirect(int frameEnd, long units, int stackBytes)
+    {
+        int stack = _hostStack + stackBytes;
+        if (stack > _hostLimit && !MoreHostStack(stack))
+        {
+            return false;
+        }
+
+        Count(units);
+        if (_depth >= _maxCallDepth)
+        {
+            Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
+        }
+
+        Reserve(frameEnd);
+        _depth++;
+        _hostStack = stack;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool MoreHostStack(int stack)
+    {
+        if (stack > HostStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack() || !HasRoomToSpare())
+        {
+            return false;
+        }
+
+        _hostLimit = Math.Min(HostStackBudget, stack + HostStackStep);
+        return true;
+    }
+
+    // Whether there is room for more than the interpreter and the host need: direct calls stop while there
+    // still is, so that what they hand over to can run as it would without them. The caller has made sure of the
+    // room this takes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasRoomToSpare()
+    {
+        Span<byte> spare = stackalloc byte[64 * 1024];
+        spare[^1] = 1;
+        return spare[^1] == 1 && RuntimeHelpers.TryEnsureSufficientExecutionStack();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void LeaveDirect(int stackBytes)
+    {
+        _depth--;
+        int stack = _hostStack -= stackBytes;
+
+        // What a look found holds near where it was made. Far below, the next climb may be through larger frames
+        // than the estimate was right about, so it looks again.
+        if (_hostLimit - stack > 2 * HostStackStep)
+        {
+            _hostLimit = stack + HostStackStep;
+        }
+    }
+
+    private void InterpretDirect(WasmInstance instance, int function, int fp)
+    {
+        WasmFunction callee = instance.Functions[function];
+        Interpret(instance, Enter(callee, instance, fp), fp);
+    }
+
+    // Takes back what Enter counted and added to the depth, for a direct method to do again.
+    private void UndoEnter(long units)
+    {
+        _fuel += units;
+        _depth--;
+    }
+
+    private void RedoEnter() => _depth++;
+
+    // The direct method for a call through a table, if the callee is this instance's and has one. Traps as the
+    // call would.
+    private static Delegate? FindDirect(WasmInstance instance, int table, int element, int type)
+    {
+        WasmFunction callee = IndirectCallee(instance, table, (uint)element, type);
+        return callee.Instance == instance ? instance.Direct[callee.Index - instance.Module.Data.ImportedFunctionCount] : null;
+    }
 
     private void CallDirect(WasmInstance instance, int function, int fp) => Dispatch(instance.Functions[function], instance, fp);
 

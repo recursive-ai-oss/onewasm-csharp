@@ -106,6 +106,10 @@ public sealed partial class WasmStore
         int frames = _frameCount;
         int top = _stackTop;
         int hostStack = _hostStack;
+
+        // The host may call in from another thread, with less stack left, so direct calls look again soon.
+        int hostLimit = _hostLimit;
+        _hostLimit = hostStack + HostStackStep;
         if (_entries++ == 0)
         {
             StartClock();
@@ -154,6 +158,7 @@ public sealed partial class WasmStore
             _frameCount = frames;
             _stackTop = top;
             _hostStack = hostStack;
+            _hostLimit = hostLimit;
             if (--_entries == 0)
             {
                 // Nothing left over may keep objects alive.

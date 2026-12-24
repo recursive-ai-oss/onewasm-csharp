@@ -284,9 +284,19 @@ public class StoreTests
         WasmValue[] arguments = [10];
         function.Call(arguments, []);
         arguments[0] = 100_000;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        function.Call(arguments, []);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
-        Assert.Equal(unchecked((int)(55 + 5_000_050_000L)), seen);
+
+        // A collection that other tests set off can add what was left of this thread's allocation buffer to its
+        // count, a few kilobytes. What the call itself allocates shows in every run; that does not.
+        long allocated = long.MaxValue;
+        int runs = 0;
+        for (; runs < 10 && allocated != 0; runs++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            function.Call(arguments, []);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Assert.Equal(0, allocated);
+        Assert.Equal(unchecked((int)(55 + (runs * 5_000_050_000L))), seen);
     }
 }

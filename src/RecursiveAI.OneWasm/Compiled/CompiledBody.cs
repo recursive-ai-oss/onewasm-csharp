@@ -9,9 +9,14 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 
 /// <summary>A compiled method and what it costs.</summary>
 /// <param name="Method">The code.</param>
+/// <param name="Direct">
+/// For a function's start, the method compiled code calls: it takes the store, the instance, the frame's position
+/// and the parameters as they are, returns the one result if there is one, and does what entering and leaving a
+/// function does. Null for a loop's header, and for a function with too many parameters.
+/// </param>
 /// <param name="Bytes">What a store is charged for using it: an estimate of the machine code and metadata.</param>
 /// <param name="StackBytes">An estimate of the host stack one activation takes, with the call that made it.</param>
-internal sealed record CompiledBody(CompiledMethod Method, int Bytes, int StackBytes)
+internal sealed record CompiledBody(CompiledMethod Method, Delegate? Direct, int Bytes, int StackBytes)
 {
     private const int MaxIlBytes = 256 * 1024;
 
