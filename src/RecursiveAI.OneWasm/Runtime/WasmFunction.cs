@@ -52,6 +52,12 @@ public sealed class WasmFunction : WasmExtern
     /// <summary>Its translation, made at the first call.</summary>
     internal Runtime.Interpreter.FunctionCode? Code { get; set; }
 
+    /// <summary>Its compiled code, once its instance has been charged for it.</summary>
+    internal Runtime.Compiled.CompiledBody? Compiled { get; set; }
+
+    /// <summary>Set when the store's limit refused the compiled code, so that it is not asked again.</summary>
+    internal bool NotCompilable { get; set; }
+
     /// <summary>The parameter and result types.</summary>
     public WasmFunctionType FunctionType { get; }
 

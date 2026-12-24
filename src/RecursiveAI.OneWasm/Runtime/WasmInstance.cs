@@ -48,6 +48,9 @@ public sealed class WasmInstance
     /// <summary>What the translations of its functions are charged to.</summary>
     internal Charge CodeCharge { get; }
 
+    /// <summary>The compiled code it has been charged for.</summary>
+    internal HashSet<Runtime.Compiled.CompiledBody> CompiledBodies { get; } = [];
+
     internal void SetExports(WasmExport[] exports)
     {
         Exports = Array.AsReadOnly(exports);

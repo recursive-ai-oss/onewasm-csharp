@@ -31,6 +31,7 @@ public sealed partial class WasmStore
     {
         int baseFrames = _frameCount;
         Instruction[] code = function.Instructions;
+        FunctionCode next;
         int pc = 0;
         int target;
         int calleeBase;
@@ -317,6 +318,10 @@ public sealed partial class WasmStore
             if (target < pc)
             {
                 Count();
+                if (--function.LoopCountdown < 0 && TryEnterLoop(instance, function, target, fp))
+                {
+                    goto Return;
+                }
             }
 
             pc = target;
@@ -325,8 +330,15 @@ public sealed partial class WasmStore
         Call:
             if (callee.Instance is { } calleeInstance)
             {
-                PushFrame(instance, code, pc, fp);
-                code = Enter(callee, calleeInstance, calleeBase).Instructions;
+                next = Enter(callee, calleeInstance, calleeBase);
+                if (TryRunCompiled(callee, calleeInstance, next, calleeBase))
+                {
+                    goto Reload;
+                }
+
+                PushFrame(instance, function, pc, fp);
+                function = next;
+                code = next.Instructions;
                 instance = calleeInstance;
                 fp = calleeBase;
                 pc = 0;
@@ -347,7 +359,8 @@ public sealed partial class WasmStore
 
             ref Frame frame = ref _frames[--_frameCount];
             instance = frame.Instance;
-            code = frame.Code;
+            function = frame.Code;
+            code = function.Instructions;
             pc = frame.Pc;
             fp = frame.Base;
             goto Reload;

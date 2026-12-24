@@ -90,6 +90,7 @@ public sealed partial class WasmStore
         int depth = _depth;
         int frames = _frameCount;
         int top = _stackTop;
+        int hostStack = _hostStack;
         if (_entries++ == 0 && Limits.MaxExecutionTime is { } time)
         {
             double ticks = time.TotalSeconds * Stopwatch.Frequency;
@@ -114,7 +115,11 @@ public sealed partial class WasmStore
 
             if (function.Instance is { } instance)
             {
-                Run(instance, Enter(function, instance, top), top);
+                FunctionCode code = Enter(function, instance, top);
+                if (!TryRunCompiled(function, instance, code, top))
+                {
+                    Run(instance, code, top);
+                }
             }
             else
             {
@@ -133,6 +138,7 @@ public sealed partial class WasmStore
             _depth = depth;
             _frameCount = frames;
             _stackTop = top;
+            _hostStack = hostStack;
             if (--_entries == 0)
             {
                 // Nothing left over may keep objects alive.
@@ -263,7 +269,7 @@ public sealed partial class WasmStore
         return code;
     }
 
-    private void PushFrame(WasmInstance instance, Instruction[] code, int pc, int fp)
+    private void PushFrame(WasmInstance instance, FunctionCode code, int pc, int fp)
     {
         if (_frameCount == _frames.Length)
         {
@@ -404,5 +410,5 @@ public sealed partial class WasmStore
         _fuel = slice - 1;
     }
 
-    private readonly record struct Frame(WasmInstance Instance, Instruction[] Code, int Pc, int Base);
+    private readonly record struct Frame(WasmInstance Instance, FunctionCode Code, int Pc, int Base);
 }

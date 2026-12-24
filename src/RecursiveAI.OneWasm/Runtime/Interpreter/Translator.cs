@@ -25,6 +25,7 @@ internal struct Translator : IBodySink
 
     private Label[] _labels;
     private List<Stub>? _stubs;
+    private List<int>? _loopStarts;
     private int _tableTargets;
 
     private int _parameterSlots;
@@ -49,6 +50,8 @@ internal struct Translator : IBodySink
             ParameterSlots = translator._parameterSlots,
             LocalsEnd = translator._operandBase,
             HasReferenceLocals = translator._hasReferenceLocals,
+            FunctionIndex = functionIndex,
+            LoopStarts = translator._loopStarts?.ToArray() ?? [],
         };
     }
 
@@ -77,6 +80,7 @@ internal struct Translator : IBodySink
     {
         Flush();
         PushLabel(block.Depth, new Label { LoopStart = _count });
+        (_loopStarts ??= []).Add(_count);
         _barrier = _count;
     }
 
