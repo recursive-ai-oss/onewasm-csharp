@@ -11,7 +11,7 @@ internal sealed partial class RealmBinding
 {
     private static readonly JsBrand SuspendingBrand = new("Suspending");
 
-    private JsInterface _suspending = null!;
+    private JsInterface? _suspending;
     private JsObject _suspendError = null!;
     private JsValue _resolve;
     private JsValue _capability;
@@ -27,7 +27,7 @@ internal sealed partial class RealmBinding
                 throw TypeError($"{member}: the argument is not a function.");
             }
 
-            return JsValue.FromObject(_suspending.NewObject(new SuspendingBox(args[0]), newTarget));
+            return JsValue.FromObject(_suspending!.NewObject(new SuspendingBox(args[0]), newTarget));
         });
         ns.Operation("promising", 1, (_, args) => Promising(args));
         return suspending;

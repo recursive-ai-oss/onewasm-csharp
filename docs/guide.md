@@ -273,6 +273,9 @@ made with `runAgainInReplay`, and hands over the same bytes.
 
 ### Promise integration
 
+Off by default; set `WasmJavaScriptOptions.PromiseIntegration`. Scripts that find the feature use it, and a large
+program, such as a language interpreter, can then run markedly slower than without it (see the first point below).
+
 `new WebAssembly.Suspending(f)` marks a function given to an import: when WebAssembly calls it, the call pauses
 until what `f` returned has settled. `WebAssembly.promising(export)` gives a function that may pause in this way
 and returns a promise of the export's results. A rejection is thrown in the WebAssembly that called the import.

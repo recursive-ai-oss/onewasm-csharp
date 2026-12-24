@@ -108,7 +108,8 @@ public class PromiseTests
     private static void Configure(ScriptEngine engine, WasmExecutionMode mode, WasmLimits? limits)
     {
         WasmJavaScript.Install(
-            engine.MainRealm, new WasmJavaScriptOptions { ExecutionMode = mode, Limits = limits ?? WasmLimits.Default });
+            engine.MainRealm,
+            new WasmJavaScriptOptions { ExecutionMode = mode, Limits = limits ?? WasmLimits.Default, PromiseIntegration = true });
     }
 
     private static ScriptEngine Engine(WasmExecutionMode mode = WasmExecutionMode.Auto, WasmLimits? limits = null)
@@ -243,6 +244,16 @@ public class PromiseTests
 
         Assert.Throws<OperationCanceledException>(() => Run(
             engine, "plain = null; run('loop', 1000000); (async () => { for (;;) { settle(0); await 0; await 0; await 0; } })()"));
+    }
+
+    [Fact]
+    public void TheFeatureIsOffUntilTheHostAsks()
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = e => WasmJavaScript.Install(e.MainRealm) });
+
+        Assert.Equal(
+            "undefined,undefined,undefined",
+            Run(engine, "[typeof WebAssembly.Suspending, typeof WebAssembly.promising, typeof WebAssembly.SuspendError].join()"));
     }
 
     [Fact]
