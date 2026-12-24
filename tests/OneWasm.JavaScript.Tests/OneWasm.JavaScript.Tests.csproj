@@ -9,6 +9,8 @@
     <Using Include="Xunit" />
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/$(PackagePrefix).OneWasm.JavaScript/$(PackagePrefix).OneWasm.JavaScript.csproj" />
+    <!-- ONEWASM_COMPILATION runs these tests in one tier, as the engine's own. -->
+    <Compile Include="../OneWasm.Tests/CompilationFromEnvironment.cs" />
     <None Include="wpt-results.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- The documents whose examples DocExampleTests checks, and its own source to compare them with. -->
     <None Include="../../README.md;../../docs/guide.md;DocExampleTests.cs" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/%(Filename)%(Extension)" />

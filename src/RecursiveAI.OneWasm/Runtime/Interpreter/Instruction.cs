@@ -27,9 +27,17 @@ internal sealed class FunctionCode
 
     public required bool HasReferenceLocals { get; init; }
 
+    /// <summary>Its index in the module's function index space.</summary>
+    public required int FunctionIndex { get; init; }
+
+    /// <summary>The first instruction of each loop, in the order the decoder reports the loops.</summary>
+    public required int[] LoopStarts { get; init; }
+
+    public Compiled.Tiering Tiering { get; } = new();
+
     public long HandlerBytes { get; init; }
 
-    public long Bytes => 64 + (Instructions.LongLength * 16) + HandlerBytes;
+    public long Bytes => 64 + (Instructions.LongLength * 16) + (LoopStarts.Length * 4L) + HandlerBytes;
 }
 
 /// <summary>

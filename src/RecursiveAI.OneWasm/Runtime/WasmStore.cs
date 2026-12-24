@@ -56,7 +56,7 @@ public sealed partial class WasmStore
     }
 
     /// <summary>
-    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>. The charge for something no
+    /// Bytes currently charged against <see cref="WasmLimits.MaxStoreBytes"/>, compiled code not among them. The charge for something no
     /// longer reachable is given back some time after it is garbage collected.
     /// </summary>
     public long AllocatedBytes => _account.Bytes;
@@ -88,7 +88,12 @@ public sealed partial class WasmStore
     /// Stops running code at its next call or loop turn with a <see cref="WasmLimitException"/>, and refuses
     /// later calls. May be called from any thread; it cannot be undone.
     /// </summary>
-    public void Terminate() => _terminated = true;
+    public void Terminate()
+    {
+        _terminated = true;
+        _attention = true;
+        _requests.Stopped = true;
+    }
 
     /// <summary>Makes a tag, to give to modules that import one or to throw from host functions.</summary>
     /// <param name="type">What its exceptions carry.</param>

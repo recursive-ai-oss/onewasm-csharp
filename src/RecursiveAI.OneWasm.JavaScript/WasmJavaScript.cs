@@ -20,7 +20,7 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// </remarks>
 public static class WasmJavaScript
 {
-    private static readonly ConditionalWeakTable<ScriptEngine, WasmLimits> ConfiguredLimits = [];
+    private static readonly ConditionalWeakTable<ScriptEngine, WasmJavaScriptOptions> FirstOptions = [];
     private static readonly ConditionalWeakTable<ScriptEngine, EngineState> Engines = [];
     private static readonly ConditionalWeakTable<JsRealm, object> Installed = [];
     private static readonly ConditionalWeakTable<JsRealm, RealmBinding> Bindings = [];
@@ -33,8 +33,8 @@ public static class WasmJavaScript
     /// </summary>
     /// <param name="realm">The realm.</param>
     /// <param name="options">
-    /// Defaults when null. The limits are those of the first call for the realm's engine; later calls cannot change
-    /// them.
+    /// Defaults when null. The limits and execution mode are those of the first call for the realm's engine; later
+    /// calls cannot change them.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="realm"/> is null.</exception>
     public static void Install(JsRealm realm, WasmJavaScriptOptions? options = null)
@@ -46,7 +46,7 @@ public static class WasmJavaScript
         }
 
         options ??= new WasmJavaScriptOptions();
-        ConfiguredLimits.TryAdd(realm.Engine, options.Limits);
+        FirstOptions.TryAdd(realm.Engine, options);
         JsValue[] intrinsics = RealmBinding.Intrinsics(realm);
         if (options.DeferUntilUsed)
         {
@@ -65,7 +65,12 @@ public static class WasmJavaScript
     private static RealmBinding Build(JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics)
     {
         EngineState engine = Engines.GetValue(
-            realm.Engine, static e => new EngineState(e, ConfiguredLimits.TryGetValue(e, out WasmLimits? l) ? l : WasmLimits.Default));
+            realm.Engine,
+            static e =>
+            {
+                WasmJavaScriptOptions first = FirstOptions.TryGetValue(e, out WasmJavaScriptOptions? o) ? o : new WasmJavaScriptOptions();
+                return new EngineState(e, first.Limits, first.ExecutionMode);
+            });
         RealmBinding binding = Bindings.GetValue(realm, r => new RealmBinding(r, engine, options, intrinsics));
         binding.Build();
         return binding;

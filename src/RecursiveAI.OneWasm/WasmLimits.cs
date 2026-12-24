@@ -44,8 +44,10 @@ public sealed record WasmLimits
     public int MaxStackSlots { get; init; } = 4 << 20;
 
     /// <summary>
-    /// Most bytes a store may hold in memories, tables, stacks, instances, functions, globals, function types
-    /// and compiled code together, charged before each allocation. Default 2 GiB.
+    /// Most bytes a store may hold in memories, tables, stacks, instances, functions, globals, function types,
+    /// collected objects and translated code together, charged before each allocation. Default 2 GiB. Compiled
+    /// code has an allowance of its own on top, an eighth of this, so that a module has the same room whether or
+    /// not it is compiled; a function for which the allowance has no room stays interpreted.
     /// </summary>
     public long MaxStoreBytes { get; init; } = 2L << 30;
 

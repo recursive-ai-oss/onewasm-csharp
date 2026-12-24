@@ -26,11 +26,11 @@ public class ApiTests
         const thrown = f => { try { f(); return 'nothing'; } catch (e) { return e.constructor.name; } };
         """;
 
-    private static ScriptEngine Engine(EngineLimits? limits = null)
+    private static ScriptEngine Engine(EngineLimits? limits = null, WasmExecutionMode mode = WasmExecutionMode.Auto)
     {
         var engine = new ScriptEngine(new ScriptEngineOptions
         {
-            Configure = e => WasmJavaScript.Install(e.MainRealm),
+            Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { ExecutionMode = mode }),
             Limits = limits ?? new EngineLimits(),
         });
         engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
@@ -158,10 +158,12 @@ public class ApiTests
             out.join()
             """));
 
-    [Fact]
-    public void EndlessLoopIsStoppedByTheWatchdogAndTheRealmStaysUsable()
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void EndlessLoopIsStoppedByTheWatchdogAndTheRealmStaysUsable(WasmExecutionMode mode)
     {
-        ScriptEngine engine = Engine();
+        ScriptEngine engine = Engine(mode: mode);
         engine.Evaluate("const x = instance(Spin).exports, t = instance(Trap).exports", cancellationToken: TestContext.Current.CancellationToken);
         using var watchdog = new Timer(_ => engine.Interrupt(), null, 200, Timeout.Infinite);
 
@@ -170,10 +172,12 @@ public class ApiTests
         Assert.Equal("undefined,RuntimeError", Run(engine, "[typeof caught, thrown(t.run)].join()"));
     }
 
-    [Fact]
-    public void EndlessLoopIsStoppedByTheWallClock()
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode)
     {
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
+        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 }, mode);
 
         Assert.Throws<JsLimitException>(() => Run(engine, "instance(Spin).exports.spin()"));
     }
