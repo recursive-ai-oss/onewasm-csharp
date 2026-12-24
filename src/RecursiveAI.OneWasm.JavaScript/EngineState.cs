@@ -1,0 +1,112 @@
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneEcma;
+
+namespace RecursiveAI.OneWasm.JavaScript;
+
+/// <summary>
+/// What one engine shares between its realms: the store and the object caches of the JavaScript API, section
+/// "WebAssembly JS Object Caches". The caches are weak in the WebAssembly object, so an instance nothing reaches
+/// is collected together with its JavaScript objects.
+/// </summary>
+internal sealed class EngineState
+{
+    // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
+    private const int WorkPerStopCheck = 500_000;
+
+    public EngineState(ScriptEngine engine, WasmLimits limits)
+    {
+        Limits = limits;
+        Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck };
+
+        // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
+        // chunk of 4,096 steps, so running that many steps makes it look now. The call is made every time, not
+        // only when a stop is pending: a replay must make the same calls as the recording. The function lives in
+        // the main realm, which is never released, so the store does not keep another realm alive.
+        JsRealm realm = engine.MainRealm;
+        JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
+        Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
+    }
+
+    public WasmLimits Limits { get; }
+
+    public WasmStore Store { get; }
+
+    /// <summary>The one function object of each WebAssembly function.</summary>
+    public ConditionalWeakTable<WasmFunction, JsObject> Functions { get; } = [];
+
+    /// <summary>The reverse of <see cref="Functions"/>: which function objects are exported functions.</summary>
+    public ConditionalWeakTable<JsObject, WasmFunction> ExportedFunctions { get; } = [];
+
+    /// <summary>The names of host functions made for imports: the index of the import among the functions.</summary>
+    public ConditionalWeakTable<WasmFunction, string> HostFunctionNames { get; } = [];
+
+    public ConditionalWeakTable<WasmMemory, MemoryBox> Memories { get; } = [];
+
+    public ConditionalWeakTable<WasmTable, JsObject> Tables { get; } = [];
+
+    public ConditionalWeakTable<WasmGlobal, JsObject> Globals { get; } = [];
+}
+
+// The .NET objects behind the platform objects of the API.
+internal sealed record ModuleBox(WasmModule Module);
+
+internal sealed record InstanceBox(JsObject Exports);
+
+internal sealed record TableBox(WasmTable Table);
+
+internal sealed record GlobalBox(WasmGlobal Global);
+
+/// <summary>A memory, its <c>Memory</c> object and the <c>ArrayBuffer</c> over its current bytes.</summary>
+internal sealed class MemoryBox
+{
+    // The detach key of the JavaScript API, "create a fixed length memory buffer".
+    private static readonly JsValue DetachKey = JsValue.FromString("WebAssembly.Memory");
+
+    private readonly JsRealm _realm;
+    private JsObject? _buffer;
+
+    public MemoryBox(JsRealm realm, WasmMemory memory)
+    {
+        _realm = realm;
+        Memory = memory;
+        memory.Grown += _ => Detach();
+    }
+
+    public WasmMemory Memory { get; }
+
+    public JsObject? Object { get; set; }
+
+    /// <summary>The buffer over the memory's bytes, without a copy; a new one after the memory grew.</summary>
+    public JsObject Buffer
+    {
+        get
+        {
+            // Script may have detached it: ArrayBuffer.prototype.transfer must refuse a keyed buffer, but an
+            // engine that does not check the key leaves the memory itself untouched.
+            if (_buffer is null || JsRealm.IsDetached(_buffer))
+            {
+                // The bytes are the memory's, which the store charges against WasmLimits.MaxStoreBytes. The engine
+                // would charge them again for every new buffer and never give that back, so the adoption is billed to
+                // a budget of its own. Nothing but that call may run inside: script there would get fresh limits.
+                // One buffer must still fit in MaxAllocatedBytes, else the run ends as for new ArrayBuffer(n).
+                byte[] bytes = Memory.Buffer;
+                JsObject? made = null;
+                _realm.Engine.RunWithBudget(() => made = _realm.NewArrayBuffer(bytes), freshAllocation: true);
+                _buffer = made!;
+                JsRealm.SetDetachKey(_buffer, DetachKey);
+            }
+
+            return _buffer;
+        }
+    }
+
+    // "Refresh the memory buffer", after grow(), the memory.grow instruction, or a growth by the host.
+    private void Detach()
+    {
+        if (_buffer is not null)
+        {
+            _realm.Detach(_buffer, DetachKey);
+            _buffer = null;
+        }
+    }
+}
