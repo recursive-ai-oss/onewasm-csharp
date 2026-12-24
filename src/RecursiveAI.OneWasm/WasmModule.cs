@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm;
 
@@ -24,16 +26,25 @@ public sealed record WasmCustomSection(string Name, ReadOnlyMemory<byte> Data);
 /// </summary>
 public sealed class WasmModule
 {
+    private ReadOnlyCollection<WasmImportDescriptor>? _imports;
+    private ReadOnlyCollection<WasmExportDescriptor>? _exports;
+    private ReadOnlyCollection<WasmCustomSection>? _customSections;
+
     private WasmModule(ModuleData data) => Data = data;
 
     /// <summary>The imports, in module order.</summary>
-    public IReadOnlyList<WasmImportDescriptor> Imports => throw new NotImplementedException();
+    public IReadOnlyList<WasmImportDescriptor> Imports => _imports ??=
+        Array.AsReadOnly(Array.ConvertAll(Data.Imports, i => new WasmImportDescriptor(i.Module, i.Name, i.Type)));
 
     /// <summary>The exports, in module order.</summary>
-    public IReadOnlyList<WasmExportDescriptor> Exports => throw new NotImplementedException();
+    public IReadOnlyList<WasmExportDescriptor> Exports => _exports ??=
+        Array.AsReadOnly(Array.ConvertAll(Data.Exports, e => new WasmExportDescriptor(e.Name, TypeOf(e))));
 
     /// <summary>The custom sections, in module order.</summary>
-    public IReadOnlyList<WasmCustomSection> CustomSections => throw new NotImplementedException();
+    public IReadOnlyList<WasmCustomSection> CustomSections => _customSections ??=
+        Array.AsReadOnly(Array.ConvertAll(
+            Data.CustomSections,
+            c => new WasmCustomSection(c.Name, Data.Bytes.AsMemory(c.Payload.Offset, c.Payload.Length))));
 
     internal ModuleData Data { get; }
 
@@ -42,8 +53,11 @@ public sealed class WasmModule
     /// <param name="limits">Bounds on the module; <see cref="WasmLimits.Default"/> when null.</param>
     /// <exception cref="WasmCompileException">The module is malformed or invalid.</exception>
     /// <exception cref="WasmLimitException">The module exceeds a limit.</exception>
-    public static WasmModule Compile(ReadOnlySpan<byte> bytes, WasmLimits? limits = null) =>
-        throw new NotImplementedException();
+    public static WasmModule Compile(ReadOnlySpan<byte> bytes, WasmLimits? limits = null)
+    {
+        limits ??= WasmLimits.Default;
+        return Build(Copy(bytes, limits), limits, default);
+    }
 
     /// <summary>
     /// <see cref="Compile"/> on the thread pool. The bytes are copied before this returns, so the caller may
@@ -53,10 +67,81 @@ public sealed class WasmModule
     /// <exception cref="WasmLimitException">The module exceeds a limit.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public static Task<WasmModule> CompileAsync(
-        ReadOnlyMemory<byte> bytes, WasmLimits? limits = null, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
+        ReadOnlyMemory<byte> bytes, WasmLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        WasmLimits bounds = limits ?? WasmLimits.Default;
+        byte[] copy;
+        try
+        {
+            copy = Copy(bytes.Span, bounds);
+        }
+        catch (WasmLimitException error)
+        {
+            return Task.FromException<WasmModule>(error);
+        }
+
+        return Task.Run(() => Build(copy, bounds, cancellationToken), cancellationToken);
+    }
 
     /// <summary>Whether <see cref="Compile"/> would succeed.</summary>
-    public static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits = null) =>
-        throw new NotImplementedException();
+    public static bool Validate(ReadOnlySpan<byte> bytes, WasmLimits? limits = null)
+    {
+        try
+        {
+            Compile(bytes, limits);
+            return true;
+        }
+        catch (WasmException error) when (error is WasmCompileException or WasmLimitException)
+        {
+            return false;
+        }
+    }
+
+    private static byte[] Copy(ReadOnlySpan<byte> bytes, WasmLimits limits)
+    {
+        if (bytes.Length > limits.MaxModuleSize)
+        {
+            throw new WasmLimitException(WasmLimitKind.ModuleSize, $"The module is larger than {limits.MaxModuleSize} bytes.");
+        }
+
+        try
+        {
+            return bytes.ToArray();
+        }
+        catch (OutOfMemoryException)
+        {
+            throw OutOfMemory();
+        }
+    }
+
+    private static WasmLimitException OutOfMemory() => new(WasmLimitKind.Memory, "Not enough memory to compile the module.");
+
+    private static WasmModule Build(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken)
+    {
+        try
+        {
+            ModuleData data = ModuleParser.Parse(bytes, limits, cancellationToken);
+            var walker = new CodeWalker(data);
+            var sink = default(EmptySink);
+            for (int i = data.ImportedFunctionCount; i < data.FunctionTypes.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                walker.Body(i, ref sink, cancellationToken);
+            }
+
+            return new WasmModule(data);
+        }
+        catch (OutOfMemoryException)
+        {
+            throw OutOfMemory();
+        }
+    }
+
+    private WasmExternType TypeOf(ExportEntry export) => export.Kind switch
+    {
+        WasmExternalKind.Function => Data.Types[Data.FunctionTypes[export.Index]],
+        WasmExternalKind.Table => Data.Tables[export.Index],
+        WasmExternalKind.Memory => Data.Memories[export.Index],
+        _ => Data.Globals[export.Index].Type,
+    };
 }

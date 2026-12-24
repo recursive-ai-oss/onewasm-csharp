@@ -8,4 +8,7 @@
     <Project Path="tests/OneWasm.JavaScript.Tests/OneWasm.JavaScript.Tests.csproj" />
     <Project Path="tests/OneWasm.SpecTests/OneWasm.SpecTests.csproj" />
   </Folder>
+  <Folder Name="/fuzz/">
+    <Project Path="fuzz/OneWasm.Fuzz/OneWasm.Fuzz.csproj" />
+  </Folder>
 </Solution>
