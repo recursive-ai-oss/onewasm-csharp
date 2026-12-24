@@ -246,6 +246,65 @@ public class PromiseTests
             engine, "plain = null; run('loop', 1000000); (async () => { for (;;) { settle(0); await 0; await 0; await 0; } })()"));
     }
 
+    // A thousand frames without a value slot, the second time each holding a caught exception as well.
+    [Theory]
+    [InlineData("frames", 1)]
+    [InlineData("kept", 2)]
+    public void APauseCostsWorkForEachFrameAndKeptException(string export, int perFrame)
+    {
+        const int Depth = 1000;
+        var store = new WasmStore();
+        WasmFunction host = store.CreateFunction(new WasmFunctionType([], []), (caller, _, _) => caller.Store.Suspend(store));
+        host.Suspends = true;
+        var imports = new WasmImports();
+        imports.Add("m", "f", host);
+        WasmFunction run = store.Instantiate(
+            WasmModule.Compile(WasmText.ToBinary("""
+                (module
+                  (import "m" "f" (func $f))
+                  (tag $t)
+                  (global $n (mut i32) (i32.const 1000))
+                  (func $frames (export "frames")
+                    (if (global.get $n)
+                      (then (global.set $n (i32.sub (global.get $n) (i32.const 1))) (call $frames))
+                      (else (call $f) (call $f))))
+                  (func $kept (export "kept")
+                    try
+                      throw $t
+                    catch $t
+                      (if (global.get $n)
+                        (then (global.set $n (i32.sub (global.get $n) (i32.const 1))) (call $kept))
+                        (else (call $f) (call $f)))
+                      rethrow 0
+                    end))
+                """)),
+            imports).GetFunction(export);
+
+        WasmStore.PausedCall first = store.Invoke(run, [], [], suspendable: true)!;
+        long before = store.RemainingWork;
+        Assert.NotNull(store.Resume(first, [], null, []));
+
+        // Put back and taken off again, with next to nothing run between.
+        Assert.InRange(before - store.RemainingWork, 2L * perFrame * Depth, (2L * perFrame * Depth) + 100);
+    }
+
+    [Fact]
+    public void ASuspendingObjectDoesNothingInARealmWithoutTheFeature()
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = e => WasmJavaScript.Install(e.MainRealm) });
+        JsRealm other = engine.CreateRealm();
+        WasmJavaScript.Install(other, new WasmJavaScriptOptions { PromiseIntegration = true });
+        engine.MainRealm.DefineData(
+            engine.MainRealm.Global, "marked", other.Evaluate("new WebAssembly.Suspending(() => 1)", cancellationToken: TestContext.Current.CancellationToken));
+        byte[] guest = WasmText.ToBinary("""(module (import "m" "f" (func)))""");
+
+        Assert.Equal("LinkError", Run(engine, $$"""
+            try {
+              new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([{{string.Join(',', guest)}}])), { m: { f: marked } });
+            } catch (e) { e.name }
+            """));
+    }
+
     [Fact]
     public void TheFeatureIsOffUntilTheHostAsks()
     {

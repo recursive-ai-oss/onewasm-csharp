@@ -68,7 +68,7 @@ public sealed partial class WasmStore
         {
             int top = entry.Top;
             int baseFrames = entry.Frames;
-            Count(1 + Work.ForSlots(stack.Length));
+            Count(MoveCost(stack.Length, paused.Frames!.Length, paused.Caught!.Length));
             if (paused.Depth > _maxCallDepth - _depth)
             {
                 Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
@@ -162,6 +162,10 @@ public sealed partial class WasmStore
         return instance.Pauses?[function] ?? true;
     }
 
+    // The work of taking a paused call off the store or putting it back. A frame or a kept exception is moved one
+    // by one, and need not have any value slot.
+    private static long MoveCost(int slots, int frames, int caught) => 1 + Work.ForSlots(slots) + frames + caught;
+
     // Takes the running calls off the store: the frames above baseFrames, the current one included, and the value
     // slots below the arguments of the host function, at `slot`, whose results go there later.
     private void Pause(
@@ -185,7 +189,7 @@ public sealed partial class WasmStore
 
         // Charged before it is made. The charge is given back when the call is resumed or, if it never is, when
         // nothing reaches it any more.
-        Count(1 + Work.ForSlots(slots));
+        Count(MoveCost(slots, frameCount, caught));
         var charge = new Charge(_account);
         charge.Grow(PausedCallBytes + (16L * slots) + (32L * frameCount) + (32L * caught));
 

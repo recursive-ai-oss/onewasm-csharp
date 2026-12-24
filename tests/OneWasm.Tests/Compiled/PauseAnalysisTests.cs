@@ -45,4 +45,35 @@ public class PauseAnalysisTests
 
         Assert.Null(PauseAnalysis.Of(one.Data, [false, false, true]));
     }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void TooMuchCodeIsNotAnalyzed(int over, bool analyzed)
+    {
+        // One function of nothing but nops: a count of no locals, the nops and the end.
+        int size = PauseAnalysis.MaxCodeBytes + over;
+        var code = new byte[size];
+        code.AsSpan(1).Fill(0x01);
+        code[^1] = 0x0B;
+        byte[] module =
+        [
+            0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
+            10, .. Unsigned(size + 1 + Unsigned(size).Length), 1, .. Unsigned(size), .. code,
+        ];
+
+        Assert.Equal(analyzed, PauseAnalysis.Of(WasmModule.Compile(module).Data, []) is not null);
+    }
+
+    private static byte[] Unsigned(int value)
+    {
+        var bytes = new List<byte>();
+        for (; value >= 0x80; value >>= 7)
+        {
+            bytes.Add((byte)(value | 0x80));
+        }
+
+        bytes.Add((byte)value);
+        return [.. bytes];
+    }
 }

@@ -11,8 +11,10 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// </summary>
 internal static class PauseAnalysis
 {
-    // Above this much code nothing is analyzed: the answer would cost memory and time in proportion.
-    private const long MaxCodeBytes = 64 << 20;
+    // Above this much code nothing is analyzed. The analysis costs time and passing memory in proportion, neither
+    // of them counted or stoppable: at the worst one entry of 8 bytes for every 2 bytes of code, about 100 MB with
+    // the list's growth.
+    internal const int MaxCodeBytes = 16 << 20;
 
     // Answers kept for a module, one for each way its imports were bound. An instance bound in yet another way
     // is not analyzed, so that a module is never walked more than this often.

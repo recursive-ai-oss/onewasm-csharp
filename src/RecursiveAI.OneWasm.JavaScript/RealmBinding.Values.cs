@@ -241,7 +241,8 @@ internal sealed partial class RealmBinding
     // A function given to an import: itself if it is exported by WebAssembly, else "create a host function".
     private WasmFunction? ImportFunction(JsValue value, WasmFunctionType type, int index)
     {
-        if (Platform<SuspendingBox>(value) is { } suspending)
+        // Without the option a Suspending object of another realm is not a function, like any other object.
+        if (_promiseIntegration && Platform<SuspendingBox>(value) is { } suspending)
         {
             return SuspendingFunction(suspending.Function, type, index);
         }
