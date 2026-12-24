@@ -64,10 +64,9 @@ public sealed partial class WasmStore
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
 
-    // Calls that can pause are interpreted: a compiled frame cannot be taken off the host's stack.
     private bool Compiling =>
         RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
-        && ExecutionMode != WasmExecutionMode.InterpreterOnly && !_suspendable;
+        && ExecutionMode != WasmExecutionMode.InterpreterOnly;
 
     // A call whose arguments are at fp, from compiled code.
     private void Dispatch(WasmFunction callee, WasmInstance caller, int fp)
@@ -92,7 +91,7 @@ public sealed partial class WasmStore
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
     private bool TryRunCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        if (!Compiling || instance.Module.Data.SharesMemory)
+        if (!Compiling || instance.Module.Data.SharesMemory || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }
@@ -248,7 +247,8 @@ public sealed partial class WasmStore
             Refill();
         }
 
-        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
+        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code)
+            || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }

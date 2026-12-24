@@ -1,12 +1,14 @@
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
 
 namespace RecursiveAI.OneWasm;
 
 /// <content>
 /// Calls that can pause in a host function and go on later (the JavaScript Promise Integration proposal). Only
-/// interpreted frames can be taken off the store and put back, so everything a pausable call runs is interpreted;
-/// a call the host makes meanwhile is an ordinary one.
+/// interpreted frames can be taken off the store and put back, so under a pausable call a function runs compiled
+/// only if nothing it calls can pause (see <see cref="PauseAnalysis"/>). A call the host makes meanwhile is an
+/// ordinary one.
 /// </content>
 public sealed partial class WasmStore
 {
@@ -27,7 +29,7 @@ public sealed partial class WasmStore
 
     /// <summary>
     /// Pauses the calls that led to the running host function once it returns; only when <see cref="CanSuspend"/>,
-    /// and as the last thing it does. Its results are given to <see cref="Resume"/>.
+    /// from a function with <see cref="WasmFunction.Suspends"/>, and as the last thing it does. Its results are given to <see cref="Resume"/>.
     /// </summary>
     internal void Suspend(object awaited) => _awaited = awaited;
 
@@ -133,6 +135,25 @@ public sealed partial class WasmStore
         {
             EndHostEntry(in entry);
         }
+    }
+
+    // Whether the function must be interpreted under a pausable call.
+    private static bool MayPause(WasmInstance instance, int function)
+    {
+        if (!instance.PausesKnown)
+        {
+            var imports = new bool[instance.Module.Data.ImportedFunctionCount];
+            for (int i = 0; i < imports.Length; i++)
+            {
+                WasmFunction import = instance.Functions[i];
+                imports[i] = import.Instance is not null || import.Suspends;
+            }
+
+            instance.Pauses = PauseAnalysis.Of(instance.Module.Data, imports);
+            instance.PausesKnown = true;
+        }
+
+        return instance.Pauses?[function] ?? true;
     }
 
     // Takes the running calls off the store: the frames above baseFrames, the current one included, and the value

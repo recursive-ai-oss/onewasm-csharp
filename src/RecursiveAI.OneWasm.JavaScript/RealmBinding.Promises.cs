@@ -157,6 +157,7 @@ internal sealed partial class RealmBinding
             JsValue returned = CallImport(function, type, arguments);
             _engine.Store.Suspend(_realm.Call(_resolve, JsValue.Undefined, returned));
         }));
+        host.Suspends = true;
         _engine.HostFunctionNames.Add(host, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return host;
     }

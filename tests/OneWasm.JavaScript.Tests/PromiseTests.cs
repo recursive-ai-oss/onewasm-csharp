@@ -246,11 +246,27 @@ public class PromiseTests
     }
 
     [Fact]
+    public void TimeSpentPausedIsNotCounted()
+    {
+        ScriptEngine engine = Engine(limits: new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(300) });
+        Run(engine, "run('loop', 2)");
+
+        // Longer than the limit, so the alarm set for the first part fires while the call is paused.
+        Thread.Sleep(500);
+        Run(engine, "settle(0)");
+        Thread.Sleep(500);
+        Run(engine, "settle(0)");
+
+        Assert.Equal("loop:3", Run(engine, "all()"));
+    }
+
+    [Fact]
     public void ATerminatedStoreDoesNotGoOnAndACallIsResumedOnce()
     {
         var store = new WasmStore();
         object awaited = new();
         WasmFunction host = store.CreateFunction(new WasmFunctionType([], []), (caller, _, _) => caller.Store.Suspend(awaited));
+        host.Suspends = true;
         var values = new WasmImports();
         values.Add("m", "f", host);
         WasmFunction run = store.Instantiate(

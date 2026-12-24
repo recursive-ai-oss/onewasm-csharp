@@ -1,0 +1,195 @@
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneWasm.Binary;
+using RecursiveAI.OneWasm.Validation;
+
+namespace RecursiveAI.OneWasm.Runtime.Compiled;
+
+/// <summary>
+/// Which functions of an instance can be among the callers when a call pauses. The others may run compiled under
+/// a pausable call. A function may pause if it calls through a table or a reference, calls an import that may, or
+/// calls a function that may. An import may if it is a suspending host function or comes from WebAssembly.
+/// </summary>
+internal static class PauseAnalysis
+{
+    // Above this much code nothing is analyzed: the answer would cost memory and time in proportion.
+    private const long MaxCodeBytes = 64 << 20;
+
+    // Answers kept for a module, one for each way its imports were bound. An instance bound in yet another way
+    // is not analyzed, so that a module is never walked more than this often.
+    private const int MaxBindings = 4;
+
+    private static readonly ConditionalWeakTable<ModuleData, List<(bool[] Imports, bool[] Result)>> Known = [];
+
+    /// <summary>
+    /// For each function of the module's index space whether it may pause, or null when all of them may.
+    /// </summary>
+    /// <param name="module">The module.</param>
+    /// <param name="imports">For each imported function whether it may pause.</param>
+    public static bool[]? Of(ModuleData module, bool[] imports)
+    {
+        List<(bool[] Imports, bool[] Result)> known = Known.GetValue(module, static _ => []);
+        lock (known)
+        {
+            foreach ((bool[] bound, bool[] answer) in known)
+            {
+                if (bound.AsSpan().SequenceEqual(imports))
+                {
+                    return answer;
+                }
+            }
+
+            long size = 0;
+            foreach (ByteRange body in module.Bodies)
+            {
+                size += body.Length;
+            }
+
+            if (known.Count == MaxBindings || size > MaxCodeBytes)
+            {
+                return null;
+            }
+
+            bool[] result = Analyze(module, imports);
+            known.Add((imports, result));
+            return result;
+        }
+    }
+
+    private static bool[] Analyze(ModuleData module, bool[] imports)
+    {
+        int imported = imports.Length;
+        var mayPause = new bool[imported + module.Bodies.Length];
+        imports.CopyTo(mayPause, 0);
+
+        // The calls, reversed: for each callee a chain of its callers. A caller is entered once for a callee.
+        var last = new int[mayPause.Length];
+        last.AsSpan().Fill(-1);
+        var calls = new List<(int Caller, int Next)>();
+        var found = new Stack<int>();
+        var sink = new CallSink { Callees = [] };
+        for (int function = imported; function < mayPause.Length; function++)
+        {
+            sink.Callees.Clear();
+            sink.Anywhere = false;
+            BodyDecoder.Decode(module, function, ref sink);
+            mayPause[function] = sink.Anywhere;
+            foreach (int callee in sink.Callees)
+            {
+                if (last[callee] < 0 || calls[last[callee]].Caller != function)
+                {
+                    calls.Add((function, last[callee]));
+                    last[callee] = calls.Count - 1;
+                }
+            }
+        }
+
+        for (int function = 0; function < mayPause.Length; function++)
+        {
+            if (mayPause[function])
+            {
+                found.Push(function);
+            }
+        }
+
+        while (found.TryPop(out int callee))
+        {
+            for (int call = last[callee]; call >= 0; call = calls[call].Next)
+            {
+                int caller = calls[call].Caller;
+                if (!mayPause[caller])
+                {
+                    mayPause[caller] = true;
+                    found.Push(caller);
+                }
+            }
+        }
+
+        return mayPause;
+    }
+
+    // Notes what a body calls.
+    private struct CallSink : IBodySink
+    {
+        public List<int> Callees;
+
+        // It calls through a table or a reference, which can lead anywhere.
+        public bool Anywhere;
+
+        public void Instruction(in InstructionInfo instruction)
+        {
+            switch (instruction.Opcode)
+            {
+                case Opcode.Call or Opcode.ReturnCall:
+                    Callees.Add(instruction.Index);
+                    break;
+                case Opcode.CallIndirect or Opcode.ReturnCallIndirect or Opcode.CallRef or Opcode.ReturnCallRef:
+                    Anywhere = true;
+                    break;
+            }
+        }
+
+        public readonly void BeginBody(in BodyInfo body)
+        {
+        }
+
+        public readonly void Block(in BlockInfo block)
+        {
+        }
+
+        public readonly void Loop(in BlockInfo block)
+        {
+        }
+
+        public readonly void If(in BlockInfo block)
+        {
+        }
+
+        public readonly void Else(in BlockInfo block)
+        {
+        }
+
+        public readonly void End(in BlockInfo block)
+        {
+        }
+
+        public readonly void Branch(in BranchInfo branch)
+        {
+        }
+
+        public readonly void BranchIf(int conditionSlot, in BranchInfo branch)
+        {
+        }
+
+        public readonly void BranchTable(int selectorSlot, int targetCount)
+        {
+        }
+
+        public readonly void BranchTableTarget(int index, in BranchInfo branch)
+        {
+        }
+
+        public readonly void EndBody(int frameSlots)
+        {
+        }
+
+        public readonly void Try(in BlockInfo block)
+        {
+        }
+
+        public readonly void CatchClause(in CatchInfo clause)
+        {
+        }
+
+        public readonly void TryTable(in BlockInfo block)
+        {
+        }
+
+        public readonly void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+        {
+        }
+
+        public readonly void Delegate(in BlockInfo block, int targetDepth)
+        {
+        }
+    }
+}
