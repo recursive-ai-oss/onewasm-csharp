@@ -40,8 +40,10 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 - WebAssembly 1.0 and the additions of 2.0, including 128-bit vectors and relaxed vectors.
 - Exception handling, including the older form that many existing modules use, and tail calls.
+- Garbage-collected objects and typed function references.
 - The binary format and the text format.
-- In OneEcma, the `WebAssembly` object, with exceptions that cross between script and WebAssembly.
+- In OneEcma, the `WebAssembly` object, with exceptions and collected objects that cross between script and
+  WebAssembly, and the JS string builtins.
 - The same results on every machine, down to the bits of a NaN.
 
 ## Not there yet
@@ -49,13 +51,12 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 - **No compiled tier:** all code is interpreted, so compute-heavy modules run far slower than in an engine
   that compiles to machine code.
 - **Threads:** no shared memory and no atomic instructions.
-- **Garbage-collected objects** and typed function references.
 - **64-bit memories** and more than one memory in a module.
 - **A memory holds less than 2 GiB.**
 - **JavaScript API:** no `compileStreaming` or `instantiateStreaming`, and no `import` of a `.wasm` file.
 - WASI and the component model are not supported.
 
-A module that uses threads, garbage-collected objects or those memory features is refused when it is compiled.
+A module that uses threads or those memory features is refused when it is compiled.
 
 ## Building
 
