@@ -9,4 +9,4 @@ First release.
 ### Added
 
 - **`RecursiveAI.OneWasm`**, a WebAssembly engine in pure C# with no dependencies: WebAssembly 1.0 and 2.0 (vectors and relaxed vectors included), exception handling in both forms and tail calls, in an interpreter; the binary and text formats; a C# API for imports, exports, host functions and memory; limits on module size, call depth, memory, work and time.
-- **`RecursiveAI.OneWasm.JavaScript`**, the `WebAssembly` JavaScript API for OneEcma.
+- **`RecursiveAI.OneWasm.JavaScript`**, the `WebAssembly` JavaScript API for OneEcma, including `Tag`, `Exception` and `JSTag`. `WasmJavaScriptOptions` sets the limits and how compile promises are delivered; `RefuseCompile` lets the host forbid compiling and `DeferUntilUsed` builds the namespace at first use.

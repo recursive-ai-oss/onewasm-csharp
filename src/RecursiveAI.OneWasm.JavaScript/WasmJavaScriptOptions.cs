@@ -32,4 +32,19 @@ public sealed record WasmJavaScriptOptions
     /// <see cref="ScriptEngine.RunHostCompletions"/> or <see cref="ScriptEngine.RunUntilIdle"/>.
     /// </summary>
     public WasmTaskBridge? TaskBridge { get; init; }
+
+    /// <summary>
+    /// Asked on the engine's thread before script has a module's bytes compiled (<c>compile</c>, <c>instantiate</c>
+    /// with bytes and <c>new Module</c>; not <c>validate</c>, and not <c>instantiate</c> with a <c>Module</c>).
+    /// Returning a message refuses: nothing is compiled and script gets a <c>CompileError</c> carrying it; null
+    /// allows. A replayable host gives the same answers in a replay. Default null: everything is allowed.
+    /// </summary>
+    public Func<string?>? RefuseCompile { get; init; }
+
+    /// <summary>
+    /// Put off building the namespace until script first reads <c>WebAssembly</c>, so that a realm which never does
+    /// pays for little more than one property. Until then that property is a configurable accessor, which
+    /// <c>Object.getOwnPropertyDescriptor</c> can tell from the data property it becomes. Default false.
+    /// </summary>
+    public bool DeferUntilUsed { get; init; }
 }

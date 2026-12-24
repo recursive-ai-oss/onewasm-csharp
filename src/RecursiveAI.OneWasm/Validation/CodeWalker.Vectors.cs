@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Vectors;
 
@@ -6,6 +7,7 @@ namespace RecursiveAI.OneWasm.Validation;
 // Vector instructions: the table says what each takes, gives and has after its opcode.
 internal sealed partial class CodeWalker
 {
+    [MethodImpl(Optimized)]
     private void Vector<TSink>(ref TSink sink, int code, int offset, bool live, int top)
         where TSink : struct, IBodySink
     {
@@ -61,6 +63,7 @@ internal sealed partial class CodeWalker
         }
     }
 
+    [MethodImpl(Optimized)]
     private int LaneIndex(int lanes)
     {
         int lane = _reader.Byte();

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using RecursiveAI.OneWasm;
+using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Fuzz;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
@@ -51,6 +52,14 @@ while (clock.Elapsed < duration)
     runs++;
     try
     {
+        // Validating on several threads must end as validating on one does, down to the message.
+        string one = Outcome(input, limits, 1);
+        string several = Outcome(input, limits, 4);
+        if (one != several)
+        {
+            throw new InvalidOperationException($"one thread: {one}\nfour threads: {several}");
+        }
+
         WasmModule module = WasmModule.Compile(input, limits);
         accepted++;
 
@@ -124,6 +133,20 @@ static long Run(WasmModule module)
     }
 
     return calls;
+}
+
+static string Outcome(byte[] bytes, WasmLimits limits, int threads)
+{
+    try
+    {
+        ModuleData data = ModuleParser.Parse(bytes, limits, default);
+        ModuleValidator.Validate(data, threads, chunkBytes: 16, default);
+        return "valid";
+    }
+    catch (WasmException error)
+    {
+        return error.GetType().Name + ": " + error.Message;
+    }
 }
 
 static byte[] Mutate(byte[] original, byte[] other, Random random)

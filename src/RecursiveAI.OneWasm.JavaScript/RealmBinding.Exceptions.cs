@@ -7,20 +7,20 @@ namespace RecursiveAI.OneWasm.JavaScript;
 // sections "Tags" and "Exceptions").
 internal sealed partial class RealmBinding
 {
-    // What Web IDL's sequence conversion and a stack trace need of script, captured before page script runs.
+    // What Web IDL's sequence conversion and a stack trace need of script. Like the namespace's script it names no
+    // global: it may run after page script has replaced them.
     private const string ExceptionScript = """
-        (() => {
+        (function (from, apply, iterator, ErrorConstructor, TypeErrorConstructor) {
           'use strict';
-          const from = Array.from, apply = Reflect.apply, iterator = Symbol.iterator, E = Error;
           return {
             list(v) {
               const method = v === null || (typeof v !== 'object' && typeof v !== 'function') ? undefined : v[iterator];
-              if (typeof method !== 'function') throw new TypeError('a sequence is required');
+              if (typeof method !== 'function') throw new TypeErrorConstructor('a sequence is required');
               return from({ [iterator]: () => apply(method, v, []) });
             },
-            trace: () => new E().stack,
+            trace: () => new ErrorConstructor().stack,
           };
-        })()
+        })
         """;
 
     private static readonly JsBrand TagBrand = new("Tag");
@@ -31,9 +31,15 @@ internal sealed partial class RealmBinding
     private JsValue _list;
     private JsValue _trace;
 
-    private JsInterface[] DefineExceptions(JsNamespace ns)
+    private JsInterface[] DefineExceptions(JsNamespace ns, JsValue[] intrinsics)
     {
-        JsObject helpers = _realm.Evaluate(ExceptionScript, "webassembly").AsObject!;
+        JsObject helpers = _realm.Call(
+            _realm.Evaluate(ExceptionScript, "webassembly"),
+            JsValue.Undefined,
+            [
+                Intrinsic(intrinsics, "Array", "from"), Intrinsic(intrinsics, "Reflect", "apply"),
+                Intrinsic(intrinsics, "Symbol", "iterator"), Intrinsic(intrinsics, "Error"), Intrinsic(intrinsics, "TypeError"),
+            ]).AsObject!;
         _list = _realm.Get(helpers, "list");
         _trace = _realm.Get(helpers, "trace");
         _tag = DefineTag();

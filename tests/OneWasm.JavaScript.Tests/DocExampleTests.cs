@@ -145,6 +145,95 @@ public partial class DocExampleTests
     }
 
     [Fact]
+    public void JavaScriptExceptions()
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm),
+        });
+
+        // The module imports the tag env.tag (param i32) and exports fail(), which throws it with 42.
+        JsValue result = engine.Evaluate("""
+            const bytes = new Uint8Array([
+              0,97,115,109, 1,0,0,0, 1,8,2,96,1,127,0,96,0,0, 2,12,1,3,101,110,118,3,116,97,103,4,0,0,
+              3,2,1,1, 7,8,1,4,102,97,105,108,0,0, 10,8,1,6,0,65,42,8,0,11]);
+            const tag = new WebAssembly.Tag({ parameters: ['i32'] });
+            const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { tag } });
+            let caught;
+            try { exports.fail(); } catch (e) { caught = e.is(tag) && e.getArg(tag, 0); }
+            caught;
+            """);
+        Console.WriteLine(engine.ToDisplayString(result)); // 42
+
+        Assert.Equal("42", engine.ToDisplayString(result));
+    }
+
+    [Fact]
+    public void RefusingToCompile()
+    {
+        var options = new WasmJavaScriptOptions { RefuseCompile = () => "this page may not compile WebAssembly" };
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+        });
+
+        // The bytes are an empty module.
+        JsValue result = engine.Evaluate("""
+            let outcome = 'compiled';
+            try { new WebAssembly.Module(new Uint8Array([0,97,115,109, 1,0,0,0])); }
+            catch (e) { outcome = `${e.name}: ${e.message}`; }
+            outcome;
+            """);
+        Console.WriteLine(engine.ToDisplayString(result)); // CompileError: WebAssembly.Module: this page may not compile WebAssembly
+
+        Assert.Equal("CompileError: WebAssembly.Module: this page may not compile WebAssembly", engine.ToDisplayString(result));
+    }
+
+    [Fact]
+    public void DeferredNamespace()
+    {
+        var options = new WasmJavaScriptOptions { DeferUntilUsed = true };
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+        });
+
+        JsValue result = engine.Evaluate("""
+            const property = () => Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly');
+            const before = typeof property().get;   // an accessor stands in for the namespace
+            WebAssembly;                            // the first read builds it
+            `${before}, then ${typeof property().value}`;
+            """);
+        Console.WriteLine(engine.ToDisplayString(result)); // function, then object
+
+        Assert.Equal("function, then object", engine.ToDisplayString(result));
+    }
+
+    [Fact]
+    public void DeferredAndRefusing()
+    {
+        var options = new WasmJavaScriptOptions
+        {
+            DeferUntilUsed = true,                        // build WebAssembly when script first reads it
+            RefuseCompile = () => "compiling is off",     // or null to allow
+        };
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+        });
+
+        JsValue result = engine.Evaluate("""
+            let outcome = 'compiled';
+            try { new WebAssembly.Module(new Uint8Array([0,97,115,109, 1,0,0,0])); }
+            catch (e) { outcome = e.message; }
+            outcome;
+            """);
+        Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compiling is off
+
+        Assert.Equal("WebAssembly.Module: compiling is off", engine.ToDisplayString(result));
+    }
+
+    [Fact]
     public void EveryExampleInTheDocumentsIsOneOfThese()
     {
         string source = Unindented(Read("DocExampleTests.cs"));
