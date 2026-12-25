@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Text;
@@ -64,5 +65,55 @@ public class HugeFunctionTests
 
         Assert.Equal(compiled, body is { Unoptimised: true });
         Assert.Equal(compiled, body is not null);
+    }
+
+    // With no room for its code a function is asked about at every call, which must not cost by its size.
+    [Fact]
+    public void AHugeFunctionWithNoRoomForItsCodeStopsOnTime()
+    {
+        // Branch table targets make the most instructions of a body for its bytes. An eighth of the limit on the
+        // store's memory, the allowance for code, is less than the function might come to.
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module
+              (func $big (param i32)
+                (if (local.get 0) (then {Repeat($"(block (br_table {Repeat("0", 60_000)} (local.get 0)))", 11)})))
+              (func (export "f") (loop (call $big (i32.const 0)) (br 0))))
+            """));
+        // Stopped as a script engine stops it: a look at the clock at a checkpoint, every 100,000 units.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var store = new WasmStore(new WasmLimits { MaxStoreBytes = 12 << 20 })
+        {
+            ExecutionMode = WasmExecutionMode.Eager,
+            CheckpointInterval = 100_000,
+            Checkpoint = () =>
+            {
+                if (watch.ElapsedMilliseconds > 100)
+                {
+                    throw new TimeoutException();
+                }
+            },
+        };
+        WasmInstance instance = store.Instantiate(module, new WasmImports());
+
+        Assert.Throws<TimeoutException>(() => instance.GetFunction("f").Invoke());
+
+        Assert.True(watch.ElapsedMilliseconds < 3000, $"stopped after {watch.ElapsedMilliseconds} ms");
+    }
+
+    // A function compiled on the calling thread and refused is not asked about again.
+    [Fact]
+    public void TheStoreGetsBackWhatItPaidForCodeThatWasRefused()
+    {
+        Assert.SkipUnless(RuntimeFeature.IsDynamicCodeCompiled, "Nothing is compiled.");
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module (memory 1) (func (export "f") {Repeat("(drop (i32.load (i32.const 0)))", 7000)}))
+            """));
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.Eager };
+        WasmInstance instance = store.Instantiate(module, new WasmImports());
+
+        instance.GetFunction("f").Invoke();
+
+        Assert.True(instance.Functions[0].NotCompilable);
+        Assert.Empty(instance.CompiledCharges);
     }
 }

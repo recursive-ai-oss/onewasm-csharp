@@ -263,7 +263,18 @@ internal sealed partial class IlCompiler
     private static bool MayBeUnoptimised(FunctionCode code) => Emitter.KnowsUnoptimisedFrames
         && (EmitAllAsUnoptimised || UnoptimisedWithoutCalls || CallsOften(code));
 
+    // Asked at every call of a function that has no room for its code, outside the work budget, so kept.
     private static bool CallsOften(FunctionCode code)
+    {
+        if (code.CallsOften == 0)
+        {
+            code.CallsOften = CountCalls(code) ? (sbyte)1 : (sbyte)-1;
+        }
+
+        return code.CallsOften > 0;
+    }
+
+    private static bool CountCalls(FunctionCode code)
     {
         int calls = 0;
         foreach (Instruction instruction in code.Instructions)

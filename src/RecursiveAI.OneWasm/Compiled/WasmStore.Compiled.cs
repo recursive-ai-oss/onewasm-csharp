@@ -278,6 +278,12 @@ public sealed partial class WasmStore
 
             if (body is null)
             {
+                // Compiled here and refused: nothing may ask again, so the charge goes back now.
+                if (unit.Failed && paid.Remove(unit))
+                {
+                    charge.TryGrow(-charged);
+                }
+
                 return null;
             }
         }
