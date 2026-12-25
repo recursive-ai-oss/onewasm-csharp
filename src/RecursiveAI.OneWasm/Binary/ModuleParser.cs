@@ -114,6 +114,7 @@ internal static class ModuleParser
             var section = new Reader(module.Bytes, range.Offset, range.Offset + range.Length) { Features = module.Features };
             if (id == 0)
             {
+                Bounded(_custom.Count + 1L, WasmLimits.MaxCustomSections, "custom sections");
                 string name = section.Name();
                 _custom.Add(new CustomEntry(name, new ByteRange(section.Position, section.Remaining)));
                 return;

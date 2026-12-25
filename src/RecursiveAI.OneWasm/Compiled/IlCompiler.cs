@@ -104,8 +104,32 @@ internal sealed partial class IlCompiler
     private Label[] _table = [];
     private Label _tableDefault;
 
-    private IlCompiler(ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
+    /// <summary>
+    /// For tests: emit every function as for unoptimised code, so that whatever runs them covers that form.
+    /// </summary>
+    internal static bool EmitAllAsUnoptimised { get; set; }
+
+    /// <summary>
+    /// For tests of the frames of unoptimised code: compile for it whatever the function mostly does.
+    /// </summary>
+    internal static bool UnoptimisedWithoutCalls { get; set; }
+
+    // Unoptimised code calls a method for every load and store, where optimised code inlines it, so a function that
+    // mostly works on memory runs slower compiled so than interpreted. What it gains by is its calls, so it is
+    // compiled where at least one instruction in this many is one.
+    private const int InstructionsPerCall = 64;
+
+    // Whether a frame past the bound for optimised code is not the end of the function.
+    private readonly bool _mayBeUnoptimised;
+
+    // Emitting for the .NET compiler's unoptimised mode, with a bound of its own on the frame.
+    private readonly bool _unoptimised;
+
+    private IlCompiler(
+        ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes, bool unoptimised)
     {
+        _unoptimised = unoptimised;
+        _mayBeUnoptimised = MayBeUnoptimised(code);
         _stackBytes = stackBytes;
         _module = module;
         _functionIndex = functionIndex;
@@ -134,7 +158,7 @@ internal sealed partial class IlCompiler
 
         _result = result;
         _method = new DynamicMethod("wasm", result, parameters, typeof(WasmStore), skipVisibility: false);
-        _il = new Emitter(_method);
+        _il = new Emitter(_method, unoptimised ? parameters : null);
 
         // A call without a store does nothing: it makes the .NET compiler finish before anything waits on it.
         Label run = _il.DefineLabel();
@@ -203,22 +227,71 @@ internal sealed partial class IlCompiler
         }
 
         int maxIl = CompiledBody.MaxIl(length, code.FrameSlots);
-        IlCompiler? compiler = Emit(module, functionIndex, code, loop, maxIl, 0);
+        IlCompiler? compiler = Emit(module, functionIndex, code, loop, maxIl, 0, unoptimised: false);
+
+        // A function refused for its frame whose IL alone puts it past what the .NET compiler will optimise is
+        // emitted for that mode, where the frame can be bounded closely.
+        bool unoptimised = compiler is { _mayBeUnoptimised: true }
+            && (EmitAllAsUnoptimised
+                || (compiler._il.FrameBound > MaxFrameBytes && compiler._il.CertainlyUnoptimised));
+        if (unoptimised)
+        {
+            maxIl = CompiledBody.MaxUnoptimisedIl(maxIl);
+            compiler = Emit(module, functionIndex, code, loop, maxIl, 0, unoptimised);
+        }
 
         // A direct method carries what its frame may come to as a constant, so as to keep no register for it. That
         // is known once it has been emitted, so it is emitted again with it: the same IL but for the constant.
         if (compiler?._delegateType is not null && compiler._il.FrameBound <= MaxFrameBytes)
         {
-            compiler = Emit(module, functionIndex, code, loop, maxIl, compiler.StackBytes);
+            compiler = Emit(module, functionIndex, code, loop, maxIl, compiler.StackBytes, unoptimised);
         }
 
         return compiler?.Finish();
     }
 
-    private static IlCompiler? Emit(
-        ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
+    /// <summary>The most IL the function may become, however it is compiled: what a store pays for ahead.</summary>
+    public static int MostIl(FunctionCode code, int bodyLength)
     {
-        var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes);
+        int maxIl = CompiledBody.MaxIl(bodyLength, code.FrameSlots);
+
+        // Less IL than this cannot be past what the .NET compiler optimises.
+        bool large = EmitAllAsUnoptimised || maxIl > Emitter.LocalReferencesPast;
+        return large && MayBeUnoptimised(code) ? CompiledBody.MaxUnoptimisedIl(maxIl) : maxIl;
+    }
+
+    private static bool MayBeUnoptimised(FunctionCode code) => Emitter.KnowsUnoptimisedFrames
+        && (EmitAllAsUnoptimised || UnoptimisedWithoutCalls || CallsOften(code));
+
+    // Asked at every call of a function that has no room for its code, outside the work budget, so kept.
+    private static bool CallsOften(FunctionCode code)
+    {
+        if (code.CallsOften == 0)
+        {
+            code.CallsOften = CountCalls(code) ? (sbyte)1 : (sbyte)-1;
+        }
+
+        return code.CallsOften > 0;
+    }
+
+    private static bool CountCalls(FunctionCode code)
+    {
+        int calls = 0;
+        foreach (Instruction instruction in code.Instructions)
+        {
+            if (instruction.Op is Op.Call or Op.CallIndirect or Op.CallIndirectTable)
+            {
+                calls++;
+            }
+        }
+
+        return (long)calls * InstructionsPerCall >= code.Instructions.Length;
+    }
+
+    private static IlCompiler? Emit(
+        ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes, bool unoptimised)
+    {
+        var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes, unoptimised);
         var sink = new ChargePoints<Sink>(new Sink(compiler));
         try
         {
@@ -240,7 +313,14 @@ internal sealed partial class IlCompiler
 
     private CompiledBody? Finish()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
+        // The bound for unoptimised code holds only for what was followed throughout, in a method that is so.
+        if (_unoptimised && !_il.Followed && EmitAllAsUnoptimised)
+        {
+            throw new InvalidOperationException($"The IL stack of function {_functionIndex} was not followed.");
+        }
+
+        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes
+            || (_unoptimised && !(_il.Followed && (_il.CertainlyUnoptimised || EmitAllAsUnoptimised))))
         {
             return null;
         }
@@ -260,7 +340,7 @@ internal sealed partial class IlCompiler
         {
             var alone = _method.CreateDelegate<CompiledMethod>();
             alone(null!, null!, 0);
-            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes, figure, bound);
+            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes, figure, bound) { Unoptimised = _unoptimised };
         }
 
         // The interpreter and the host enter through a method that takes the arguments from the frame.
@@ -275,7 +355,7 @@ internal sealed partial class IlCompiler
         direct.DynamicInvoke(nothing);
         var method = entry.CreateDelegate<CompiledMethod>(Closure);
         method(null!, null!, 0);
-        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes, figure, bound);
+        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes, figure, bound) { Unoptimised = _unoptimised };
     }
 
     private void EmitCall(MethodInfo method) => _il.Emit(OpCodes.Call, method);
@@ -303,7 +383,8 @@ internal sealed partial class IlCompiler
 
     private void CheckSize()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
+        // A method past the bound on its frame may yet be one for unoptimised code, and is then judged at the end.
+        if (_il.ILOffset > _maxIl || (!_mayBeUnoptimised && _il.FrameBound > MaxFrameBytes))
         {
             throw new LeftInterpretedException();
         }
@@ -578,7 +659,8 @@ internal sealed partial class IlCompiler
             int values = _locals.Length + loop.Operands.Length
                 + _localTypes.Count(t => t == WasmValueType.V128) + loop.Operands.Count(o => o.Type == WasmValueType.V128);
             int after = _turning.Count - index - 1;
-            bool move = values <= MaxMovedPerLoop && values <= left
+            // Unoptimised code keeps no value in a register, so there is nothing to move it for.
+            bool move = !_unoptimised && values <= MaxMovedPerLoop && values <= left
                 && _il.ILOffset + (values * MovedBytes) + ((after + 1) * DueBytes) + EntryBytes <= _maxIl
                 && _il.FrameBound + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
             left -= move ? values : 0;
