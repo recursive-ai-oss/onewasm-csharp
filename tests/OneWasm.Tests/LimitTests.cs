@@ -79,11 +79,11 @@ public class LimitTests
     [Fact]
     public void ReplacedMemoryArraysAreCollectedDuringGrowth()
     {
-        // A quarter of the limit is 64 MiB, and the memory starts at 32 MiB.
+        // Half the limit is 128 MiB, and the memory starts at 32 MiB.
         var store = new WasmStore(WasmLimits.Default with { MaxStoreBytes = 256 << 20 });
         WasmMemory memory = store.CreateMemory(new WasmMemoryType(512, null));
         WeakReference first = Watch(memory);
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 6; i++)
         {
             Assert.NotEqual(-1, memory.Grow(1));
         }

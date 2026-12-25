@@ -5,6 +5,8 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// <summary>The bytes charged to a store. It is apart from the store so that a finalizer does not keep that alive.</summary>
 internal sealed class Account(long limit, bool collects = true)
 {
+    private const long LargeArray = 128 << 20;
+
     private long _bytes;
 
     // Since the last full collection: the bytes added, and when it was.
@@ -17,23 +19,32 @@ internal sealed class Account(long limit, bool collects = true)
     public long Bytes => Interlocked.Read(ref _bytes);
 
     // A memory that grows gets a new array, and the old one is garbage that the charge no longer covers. The
-    // collector takes its time with arrays this large, so growth in a loop piles them up far past the limit: once a
-    // quarter of the limit (64 MiB at least) has been replaced, they are collected before the next is allocated.
-    public void Replacing(long bytes)
+    // collector takes its time with arrays this large, so growth in a loop piles them up far past the limit: they are
+    // collected before the next is allocated once half the limit (64 MiB at least) has been replaced, and each time
+    // among large ones, where copying costs as much as a collection. A large array that grows by a sixteenth or more
+    // can only do so a few times, and then the memory is also given back to the system, without which the old arrays
+    // still count against the process; that is too slow to do for every page of growth in small steps.
+    public void Replacing(long bytes, long grownBytes)
     {
-        if (_replaced > Math.Max(limit / 4, 64 << 20))
+        if (_replaced > Math.Max(limit / 2, 64 << 20) || (bytes >= LargeArray && _replaced >= LargeArray))
         {
-            GC.Collect();
+            if (bytes >= LargeArray && grownBytes - bytes >= bytes / 16)
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            }
+            else
+            {
+                GC.Collect();
+            }
+
             _replaced = 0;
         }
 
         _replaced += bytes;
     }
 
-    /// <summary>Gives back what collected objects held; run after a collection and before refusing.</summary>
     public Action? Census { get; set; }
 
-    /// <summary>Adds bytes if the limit allows it, collecting garbage before refusing.</summary>
     public bool TryAdd(long bytes)
     {
         if (bytes > limit)
@@ -111,8 +122,8 @@ internal sealed class Charge(Account account)
     /// <summary>Adds to the charge, or with a negative number gives some back; false past the limit.</summary>
     public bool TryGrow(long bytes) => TryResize(_bytes + bytes);
 
-    // Says that an array of this size is about to be replaced by a larger one.
-    public void Replacing(long bytes) => account.Replacing(bytes);
+    // Says that an array is about to be replaced by a larger one, with both sizes.
+    public void Replacing(long bytes, long grownBytes) => account.Replacing(bytes, grownBytes);
 
     public void Grow(long bytes)
     {
