@@ -47,17 +47,18 @@ public sealed partial class WasmStore
     //   for a trap or a limit to be thrown, and for a host function. One without a direct method is looked at just
     //   before its frame is made instead, in TryInvoke.
     // - Small frames are never larger than their estimates, and may go without a look while the estimates stay
-    //   below _hostLimit. It is set by a look that finds a further 64 KB free (HasRoomToSpare), so that the fallback
+    //   below _hostLimit. It is set by a look that finds further room free (HasRoomToSpare), so that the fallback
     //   still finds what it asks for, and lowered by every function that is not small.
 
     // The estimate direct methods may reach before the next such look.
     private int _hostLimit;
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
-    // stay. A look finds 192 KB: the window, a frame not yet looked at and as much or more for what that calls.
+    // stay. A look finds 192 KB, 80 KB in a 32-bit process, where both are half: room for the window, a frame not
+    // yet looked at and what that calls.
     // After a function that is not small, the limit is at most two steps above it.
-    private const int HostStackStep = 16 * 1024;
-    private const int HostStackWindow = 80 * 1024;
+    private static readonly int HostStackStep = Environment.Is64BitProcess ? 16 * 1024 : 8 * 1024;
+    private static readonly int HostStackWindow = Environment.Is64BitProcess ? 80 * 1024 : 40 * 1024;
 
     // The most entries at loop headers that one function gets.
     internal const int MaxLoopEntries = 4;
@@ -490,11 +491,11 @@ public sealed partial class WasmStore
 
     // Whether there is room for more than the interpreter and the host need: direct calls stop while there
     // still is, so that what they hand over to can run as it would without them. With the look the caller has
-    // made, which also covers the room this takes, it ensures 192 KB.
+    // made, which also covers the room this takes, it ensures 192 KB, 80 KB in a 32-bit process.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasRoomToSpare()
     {
-        // Half of what the look before it found, which is half as much in a 32-bit process.
+        // Half of what the look before it found; in a 32-bit process, a quarter.
         Span<byte> spare = stackalloc byte[Environment.Is64BitProcess ? 64 * 1024 : 16 * 1024];
         spare[^1] = 1;
         return spare[^1] == 1 && RuntimeHelpers.TryEnsureSufficientExecutionStack();

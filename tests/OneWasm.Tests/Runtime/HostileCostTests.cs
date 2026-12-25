@@ -79,20 +79,21 @@ public class HostileCostTests
         return seen;
     }
 
-    // 200,000 labels of 1,000 values each: 200 million comparisons, if each label is looked at again.
+    // A million labels of 1,000 values each: a billion comparisons, if each label is looked at again, which takes
+    // seconds. The bounds leave a busy machine several times what it needs otherwise.
     [Fact]
     public void ABranchTableOverLongLabelsIsQuickToCheck()
     {
         const int Values = 1000;
         string results = string.Concat(Enumerable.Repeat(" i32", Values));
         string constants = string.Concat(Enumerable.Repeat("i32.const 7 ", Values));
-        string labels = string.Concat(Enumerable.Repeat("0 ", 200_000));
+        string labels = string.Concat(Enumerable.Repeat("0 ", 1_000_000));
         byte[] module = WasmText.ToBinary($"(module (func (export \"f\") (result{results}) {constants} i32.const 0 br_table {labels}))");
         WasmModule.Compile(WasmText.ToBinary("(module)"));
 
         long start = Stopwatch.GetTimestamp();
         WasmModule compiled = WasmModule.Compile(module);
-        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromMilliseconds(250));
+        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(1));
 
         // The translation at the first call walks the same labels.
         var store = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
@@ -100,7 +101,7 @@ public class HostileCostTests
 
         start = Stopwatch.GetTimestamp();
         WasmValue[] returned = function.Invoke();
-        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromMilliseconds(500));
+        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(2));
         Assert.All(returned, value => Assert.Equal(7, value.AsInt32()));
     }
 }
