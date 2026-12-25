@@ -43,7 +43,7 @@ public sealed partial class WptTests
     {
         var engine = new ScriptEngine(new ScriptEngineOptions
         {
-            Configure = e => WasmJavaScript.Install(e.MainRealm),
+            Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { PromiseIntegration = true }),
             ThrowOnUnhandledRejection = false,
         });
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));

@@ -64,13 +64,15 @@ public sealed partial class WasmStore
     /// Runs the function whose frame has just been entered at <paramref name="fp"/> until it returns, with
     /// every call it makes from WebAssembly to WebAssembly.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Run(WasmInstance instance, FunctionCode function, int fp) =>
+        Run(instance, function.Instructions, 0, fp, _frameCount);
+
+    // The same from the instruction at pc, with the frames above baseFrames as callers to return to.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void Run(WasmInstance instance, FunctionCode function, int fp)
+    private void Run(WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames)
     {
-        int baseFrames = _frameCount;
-        Instruction[] code = function.Instructions;
         FunctionCode next;
-        int pc = 0;
         int target;
         int calleeBase;
         WasmFunction callee;
@@ -523,6 +525,11 @@ public sealed partial class WasmStore
                 resume = Raise(instance, code, pc, fp, baseFrames, true);
                 goto Resume;
             }
+            else if (_awaited is not null)
+            {
+                Pause(callee, instance, code, pc, fp, calleeBase, baseFrames, tail: false);
+                return;
+            }
 
             goto Reload;
 
@@ -542,6 +549,12 @@ public sealed partial class WasmStore
                 // This frame's handlers are gone with it: no instruction is at -1.
                 resume = Raise(instance, code, 0, fp, baseFrames, true);
                 goto Resume;
+            }
+
+            if (_awaited is not null)
+            {
+                Pause(callee, instance, code, 0, fp, fp, baseFrames, tail: true);
+                return;
             }
 
             goto Return;

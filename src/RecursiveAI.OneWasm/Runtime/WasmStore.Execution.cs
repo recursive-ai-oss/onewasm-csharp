@@ -87,8 +87,12 @@ public sealed partial class WasmStore
             : $"The value is not of the type {type}.";
     }
 
-    /// <summary>A call from the host.</summary>
-    internal void Invoke(WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results)
+    /// <summary>
+    /// A call from the host. A pausable one may give back the paused call instead of filling
+    /// <paramref name="results"/>; see <see cref="Resume"/>. Other calls always give null.
+    /// </summary>
+    internal PausedCall? Invoke(
+        WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results, bool suspendable = false)
     {
         WasmFunctionType type = function.FunctionType;
         if (arguments.Length != type.Parameters.Length)
@@ -109,25 +113,10 @@ public sealed partial class WasmStore
         ThrowIfTerminated();
         EnsureHostStack();
 
-        int depth = _depth;
-        int frames = _frameCount;
-        int top = _stackTop;
-        int hostStack = _hostStack;
-
-        // The host may call in from another thread, with less stack left, so direct calls look again soon.
-        int hostLimit = _hostLimit;
-        _hostLimit = hostStack + HostStackStep;
-        // A checkpoint may call in while something is raised below.
-        (WasmTag? Tag, WasmThrownException? Exception, int Source, long Steps) raised =
-            (_raisedTag, _raised, _raisedSource, _raisedSteps);
-        ClearRaised();
-        if (_entries++ == 0)
-        {
-            StartClock();
-        }
-
+        HostEntry entry = BeginHostEntry(suspendable);
         try
         {
+            int top = entry.Top;
             int end = top + Math.Max(
                 FrameLayout.Width(type.Parameters.AsSpan()), FrameLayout.Width(type.Results.AsSpan()));
             Reserve(end);
@@ -154,35 +143,61 @@ public sealed partial class WasmStore
             else
             {
                 CallHost(function, top, null);
+                if (_awaited is not null)
+                {
+                    Pause(function, null, null, 0, 0, top, _frameCount, tail: false);
+                }
             }
 
-            slot = top;
-            for (int i = 0; i < results.Length; i++)
-            {
-                results[i] = ReadValue(slot, type.Results[i]);
-                slot += FrameLayout.Width(type.Results[i]);
-            }
+            return TakeResults(function, top, results);
         }
         finally
         {
-            _depth = depth;
-            _frameCount = frames;
-            _stackTop = top;
-            _hostStack = hostStack;
-            _hostLimit = hostLimit;
-            (_raisedTag, _raised, _raisedSource, _raisedSteps) = raised;
-            if (--_entries == 0)
-            {
-                // Nothing left over may keep objects alive.
-                Array.Clear(_references, 0, _highWater);
-                Array.Clear(_frames, 0, _highFrames);
-                Array.Clear(_caught, 0, _caughtCount);
-                _caughtCount = 0;
-                _highWater = 0;
-                _highFrames = 0;
-            }
+            EndHostEntry(in entry);
         }
     }
+
+    // What a call from the host changes and puts back, whether it returns, throws or pauses.
+    private HostEntry BeginHostEntry(bool suspendable)
+    {
+        var entry = new HostEntry(
+            _depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps));
+
+        // A checkpoint may call in while something is raised below.
+        ClearRaised();
+
+        // The host may call in from another thread, with less stack left, so direct calls look again soon.
+        _hostLimit = _hostStack + HostStackStep;
+        if (_entries++ == 0)
+        {
+            StartClock();
+        }
+
+        _suspendable = suspendable;
+        _suspendDepth = _depth;
+        return entry;
+    }
+
+    private void EndHostEntry(in HostEntry entry)
+    {
+        (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps)) = entry;
+        if (--_entries == 0)
+        {
+            // Nothing left over may keep objects alive.
+            Array.Clear(_references, 0, _highWater);
+            Array.Clear(_frames, 0, _highFrames);
+            Array.Clear(_caught, 0, _caughtCount);
+            _caughtCount = 0;
+            _highWater = 0;
+            _highFrames = 0;
+        }
+    }
+
+    private readonly record struct HostEntry(
+        int Depth, int Frames, int Top, int HostStack, int HostLimit, bool Suspendable, int SuspendDepth,
+        (WasmTag? Tag, WasmThrownException? Exception, int Source, long Steps) Raised);
 
     private WasmValue ReadValue(int slot, WasmValueType type) => WasmValue.FromRaw(
         type, _stack[slot], type == WasmValueType.V128 ? _stack[slot + 1] : 0, type.IsReference ? _references[slot] : null);
@@ -455,6 +470,11 @@ public sealed partial class WasmStore
         try
         {
             function.Host!(new WasmCaller(this, caller), arguments, results);
+            if (_awaited is not null)
+            {
+                return;
+            }
+
             slot = fp;
             for (int i = 0; i < resultCount; i++)
             {
@@ -590,7 +610,7 @@ public sealed partial class WasmStore
     }
 
     // Fields, so that using them in the interpreter's loop needs no inlining.
-    private struct Frame
+    internal struct Frame
     {
         public WasmInstance Instance;
         public Instruction[] Code;

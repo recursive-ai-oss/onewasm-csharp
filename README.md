@@ -44,7 +44,8 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 - Garbage-collected objects and typed function references.
 - The binary format and the text format.
 - In OneEcma, the `WebAssembly` object, with exceptions and collected objects that cross between script and
-  WebAssembly, and the JS string builtins.
+  WebAssembly, the JS string builtins and, if the host switches it on, JavaScript Promise Integration
+  (`WebAssembly.promising` and `WebAssembly.Suspending`).
 - The same results on every machine, down to the bits of a NaN.
 
 ## Not there yet

@@ -139,7 +139,7 @@ public sealed partial class WasmStore
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
     private bool TryRunCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        if (!Compiling || instance.Module.Data.SharesMemory)
+        if (!Compiling || instance.Module.Data.SharesMemory || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }
@@ -310,7 +310,8 @@ public sealed partial class WasmStore
             Refill();
         }
 
-        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
+        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code)
+            || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }
@@ -487,7 +488,8 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasRoomToSpare()
     {
-        Span<byte> spare = stackalloc byte[64 * 1024];
+        // Half of what the look before it found, which is half as much in a 32-bit process.
+        Span<byte> spare = stackalloc byte[Environment.Is64BitProcess ? 64 * 1024 : 16 * 1024];
         spare[^1] = 1;
         return spare[^1] == 1 && RuntimeHelpers.TryEnsureSufficientExecutionStack();
     }
