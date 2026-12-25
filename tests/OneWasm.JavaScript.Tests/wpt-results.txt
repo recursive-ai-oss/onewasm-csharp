@@ -105,48 +105,26 @@ wasm/jsapi/interface.any.js: 72/72
 wasm/jsapi/js-string/basic.any.js: 5/5
 wasm/jsapi/js-string/constants.any.js: 40/40
 wasm/jsapi/js-string/imports.any.js: 1/1
-wasm/jsapi/jspi/js-promise-integration.any.js: 1/13
-  Promising function always entered | WebAssembly.promising is not a function
-  Always get a Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
-  Suspend once | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Suspend/resume in a loop | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Suspending with mismatched args and via Proxy | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Make sure we actually suspend | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Do suspend even if the import's return value is not a Promise by wrapping it with Promise.resolve | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Catch rejected promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Test sandwich with suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Test sandwich with no suspension | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Promising with no return | WebAssembly.promising is not a function
-  Suspend two modules | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-wasm/jsapi/jspi/notraps.any.js: 0/3
-  catch SuspendError | WebAssembly.Suspending is not a constructor
-  throw on reentrance | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  unwrapped export | WebAssembly.Suspending is not a constructor
-wasm/jsapi/jspi/rejects.any.js: 0/5
-  Throw after the first suspension | WebAssembly.Suspending is not a constructor
-  Throw before suspending | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
-  Throw and propagate via Promise | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
-  Stack overflow | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.promising is not a function"
-  Try to suspend JS | promise_test: Unhandled rejection with value: object "TypeError: WebAssembly.Suspending is not a constructor"
+wasm/jsapi/jspi/js-promise-integration.any.js: 13/13
+wasm/jsapi/jspi/notraps.any.js: 3/3
+wasm/jsapi/jspi/rejects.any.js: 5/5
 wasm/jsapi/memory/buffer.any.js: 4/4
-wasm/jsapi/memory/constructor-shared.tentative.any.js: 1/3
-  Order of evaluation for descriptor (with shared) | WebAssembly.Memory: shared memory is not supported.
-  Shared memory | WebAssembly.Memory: shared memory is not supported.
+wasm/jsapi/memory/constructor-shared.tentative.any.js: 3/3
 wasm/jsapi/memory/constructor-types.tentative.any.js: 0/3
   Initializing with both initial and minimum | assert_throws_js: function "() => new WebAssembly.Memory(argument)" did not throw
   Zero minimum | WebAssembly.Memory: the descriptor needs "initial".
   Non-zero minimum | WebAssembly.Memory: the descriptor needs "initial".
 wasm/jsapi/memory/constructor.any.js: 24/24
 wasm/jsapi/memory/grow.any.js: 18/19
-  Growing shared memory does not detach old buffer | WebAssembly.Memory: shared memory is not supported.
+  Growing shared memory does not detach old buffer | WebAssembly.Memory.grow: the memory cannot grow by 1 pages.
 wasm/jsapi/memory/to-fixed-length-buffer-shared.any.js: 0/1
-  toFixedLengthBuffer caching behavior | WebAssembly.Memory: shared memory is not supported.
+  toFixedLengthBuffer caching behavior | memory.toResizableBuffer is not a function
 wasm/jsapi/memory/to-fixed-length-buffer.any.js: 1/2
   toFixedLengthBuffer caching behavior | memory.toResizableBuffer is not a function
 wasm/jsapi/memory/to-resizable-buffer-shared.any.js: 0/3
-  toResizableBuffer caching behavior | WebAssembly.Memory: shared memory is not supported.
-  toResizableBuffer max size | WebAssembly.Memory: shared memory is not supported.
-  Resizing a Memory's resizable buffer | WebAssembly.Memory: shared memory is not supported.
+  toResizableBuffer caching behavior | memory.toResizableBuffer is not a function
+  toResizableBuffer max size | memory.toResizableBuffer is not a function
+  Resizing a Memory's resizable buffer | memory.toResizableBuffer is not a function
 wasm/jsapi/memory/to-resizable-buffer.any.js: 0/5
   API surface | assert_equals: expected "object" but got "undefined"
   toResizableBuffer caching behavior | memory.toResizableBuffer is not a function

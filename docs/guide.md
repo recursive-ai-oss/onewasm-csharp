@@ -271,6 +271,26 @@ when compiling is refused, when the module is larger than `WasmLimits.MaxModuleS
 the page's work during a `Write`. A host whose runs are replayed calls the sink from a host member or a function
 made with `runAgainInReplay`, and hands over the same bytes.
 
+### Promise integration
+
+Off by default; set `WasmJavaScriptOptions.PromiseIntegration`. Scripts that find the feature use it, and a large
+program, such as a language interpreter, can then run markedly slower than without it (see the first point below).
+
+`new WebAssembly.Suspending(f)` marks a function given to an import: when WebAssembly calls it, the call pauses
+until what `f` returned has settled. `WebAssembly.promising(export)` gives a function that may pause in this way
+and returns a promise of the export's results. A rejection is thrown in the WebAssembly that called the import.
+A suspending function that is reached without a promising one, or with script between them, throws
+`WebAssembly.SuspendError`. The host runs the promise reactions as it does for any script.
+
+- Only interpreted code can pause. Under a promising function, a function that calls through a table or a
+  reference, calls an export of WebAssembly it imports or a suspending import, or calls a function that does, is
+  therefore interpreted and runs several times slower. The others are compiled as usual. Calls the host makes
+  meanwhile are not affected.
+- A paused call is charged to `WasmLimits.MaxStoreBytes` until it goes on, or until nothing can reach it because
+  its promise can no longer settle.
+- `MaxCallDepth` and `MaxWork` count a call's depth and work across its pauses. `MaxExecutionTime` starts again
+  each time a call goes on, and time spent paused does not count.
+
 ### Sending a module to another engine
 
 A host's `postMessage(module)` needs no second compile. `WasmJavaScript.GetModule` takes what there is to send of

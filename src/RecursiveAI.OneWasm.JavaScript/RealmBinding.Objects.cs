@@ -131,16 +131,22 @@ internal sealed partial class RealmBinding
             bool wide = IsWide(descriptor, member);
             (ulong initial, ulong? maximum) = Limits(descriptor, wide, member);
 
-            // Refused rather than ignored: a page asks for a shared memory to learn whether there is one.
-            if (JsRealm.ToBoolean(_realm.Get(descriptor, "shared")))
-            {
-                throw TypeError($"{member}: shared memory is not supported.");
-            }
-
+            bool shared = JsRealm.ToBoolean(_realm.Get(descriptor, "shared"));
             ulong most = wide ? 1UL << 48 : MaxPages;
             if (initial > most || maximum > most || maximum < initial)
             {
                 throw RangeError($"{member}: the limits are not valid for a memory.");
+            }
+
+            if (shared)
+            {
+                if (maximum is null)
+                {
+                    throw TypeError($"{member}: a shared memory needs a \"maximum\".");
+                }
+
+                var own = new ScriptSharedMemory(SharedBuffer(initial, member), initial, wide);
+                return JsValue.FromObject(_memory!.NewObject(own, newTarget));
             }
 
             WasmMemory created = Create(() => _engine.Store.CreateMemory(new WasmMemoryType(initial, maximum) { Is64 = wide }));
@@ -154,6 +160,16 @@ internal sealed partial class RealmBinding
         {
             const string member = "WebAssembly.Memory.grow";
             Require(args, 1, member);
+            if (self.Target is ScriptSharedMemory own)
+            {
+                // The longer buffer of a grown memory has the bytes of the shorter one, which cannot be made
+                // here, so growing fails, as it may.
+                ulong more = AddressValue(args[0], own.Is64, member);
+                return more == 0
+                    ? ToAddressValue((long)own.Pages, own.Is64)
+                    : throw RangeError($"{member}: the memory cannot grow by {more} pages.");
+            }
+
             WasmMemory grown = ((MemoryBox)self.Target).Memory;
             bool wide = ((WasmMemoryType)grown.Type).Is64;
             ulong delta = AddressValue(args[0], wide, member);
@@ -162,9 +178,26 @@ internal sealed partial class RealmBinding
                 ? throw RangeError($"{member}: the memory cannot grow by {delta} pages.")
                 : ToAddressValue(before, wide);
         });
-        memory.Operation("toFixedLengthBuffer", 0, (self, _) => JsValue.FromObject(((MemoryBox)self.Target).Buffer));
-        memory.Attribute("buffer", self => JsValue.FromObject(((MemoryBox)self.Target).Buffer));
+        memory.Operation("toFixedLengthBuffer", 0, (self, _) => JsValue.FromObject(BufferOf(self.Target)));
+        memory.Attribute("buffer", self => JsValue.FromObject(BufferOf(self.Target)));
         return memory;
+    }
+
+    private static JsObject BufferOf(object memory) =>
+        memory is ScriptSharedMemory own ? own.Buffer : ((MemoryBox)memory).Buffer;
+
+    // The frozen SharedArrayBuffer of a shared memory (threads proposal, JavaScript API, "create a fixed length
+    // memory buffer").
+    private JsObject SharedBuffer(ulong pages, string member)
+    {
+        if (pages > (ulong)(int.MaxValue / WasmMemory.PageSize))
+        {
+            throw RangeError($"{member}: a memory could not be allocated.");
+        }
+
+        JsObject buffer = _realm.NewSharedArrayBuffer((int)pages * WasmMemory.PageSize);
+        _realm.Call(_freeze, JsValue.Undefined, JsValue.FromObject(buffer));
+        return buffer;
     }
 
     // ---- Table -----------------------------------------------------------------------------------------

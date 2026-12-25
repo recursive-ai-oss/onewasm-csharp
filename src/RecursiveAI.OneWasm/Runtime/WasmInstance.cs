@@ -62,6 +62,11 @@ public sealed class WasmInstance
     /// <summary>What the instance, its functions and globals and their translations are charged to.</summary>
     internal Charge CodeCharge { get; }
 
+    /// <summary>For each function whether it may pause, null when all may; once <see cref="PausesKnown"/>.</summary>
+    internal bool[]? Pauses { get; set; }
+
+    internal bool PausesKnown { get; set; }
+
     /// <summary>What it has paid for each way into compiled code that it uses or has asked for.</summary>
     internal Dictionary<Runtime.Compiled.CompiledUnit, long> CompiledCharges { get; } = [];
 
