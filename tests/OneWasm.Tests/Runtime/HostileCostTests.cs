@@ -120,6 +120,59 @@ public class HostileCostTests
         Assert.InRange(polls, 2, 5);
     }
 
+    // A module can have tens of millions of sections and a million types, none of which has a body to check.
+    [Theory]
+    [InlineData("custom sections")]
+    [InlineData("types")]
+    [InlineData("one group of types")]
+    public void LoadingPollsAcrossASectionsItems(string items)
+    {
+        const int Count = 200_000;
+        byte[] leb = [0xC0, 0x9A, 0x0C]; // 200,000
+        byte[] functions = [.. Enumerable.Repeat(new byte[] { 0x60, 0, 0 }, Count).SelectMany(t => t)];
+        byte[] body = items switch
+        {
+            "custom sections" => [.. Enumerable.Repeat(new byte[] { 0, 1, 0 }, Count).SelectMany(s => s)],
+            "types" => Section(1, [.. leb, .. functions]),
+            _ => Section(1, [1, 0x4E, .. leb, .. functions]),
+        };
+        byte[] module = [0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0, .. body];
+        int polls = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true);
+        Assert.InRange(polls, 5, 20);
+        Assert.Throws<TimeoutException>(() => WasmModule.CompileOwned(
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new TimeoutException(), onThisThread: true));
+
+        static byte[] Section(byte id, byte[] content)
+        {
+            var length = new List<byte>();
+            for (uint left = (uint)content.Length; ; left >>= 7)
+            {
+                length.Add((byte)(left < 0x80 ? left : left | 0x80));
+                if (left < 0x80)
+                {
+                    return [id, .. length, .. content];
+                }
+            }
+        }
+    }
+
+    // Instantiating reads a segment's entries again before any of them is work.
+    [Theory]
+    [InlineData("(elem func", " $f", 1_500_000)]
+    [InlineData("(elem funcref", " (ref.func $f)", 200_000)]
+    public void ReadingASegmentAgainCanBeStopped(string open, string entry, int entries)
+    {
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"(module (func $f) {open}{Times(entry, entries)}))"));
+
+        // No work reaches a checkpoint, so only reading calls it.
+        var store = new WasmStore { CheckpointInterval = int.MaxValue };
+        store.Checkpoint = () => throw new TimeoutException();
+        Assert.Throws<TimeoutException>(() => store.Instantiate(module));
+        store.Checkpoint = null;
+        store.Instantiate(module);
+    }
+
     // The calls of the poll are counted in steps, values included, so they are the same every time.
     [Fact]
     public void ValidationPollsAlikeEveryTimeAndCanBeStopped()

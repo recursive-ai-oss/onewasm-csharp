@@ -1,6 +1,7 @@
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Types;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm;
 
@@ -87,10 +88,11 @@ public sealed partial class WasmStore
             };
         }
 
+        CodeWalker walker = ConstantEvaluator.Walker(instance);
         for (; globals < instance.Globals.Length; globals++)
         {
             GlobalEntry entry = data.Globals[globals];
-            WasmValue value = ConstantEvaluator.Evaluate(instance, entry.Initializer, entry.Type.ValueType);
+            WasmValue value = ConstantEvaluator.Evaluate(instance, entry.Initializer, entry.Type.ValueType, walker);
             // Its charge is part of the instance's, which lasts as long as any of these globals.
             instance.Globals[globals] = new WasmGlobal(this, entry.Type)
             {
@@ -115,7 +117,7 @@ public sealed partial class WasmStore
             ByteRange initializer = data.TableInitializers[tables];
             WasmValue initial = initializer.Length == 0
                 ? WasmValue.Default(type.ElementType)
-                : ConstantEvaluator.Evaluate(instance, initializer, type.ElementType);
+                : ConstantEvaluator.Evaluate(instance, initializer, type.ElementType, walker);
             instance.Tables[tables] = CreateTable(type, initial);
         }
 
@@ -128,8 +130,8 @@ public sealed partial class WasmStore
             _ => (WasmExtern)instance.Globals[export.Index],
         })));
 
-        InitializeTables(instance);
-        InitializeMemory(instance);
+        InitializeTables(instance, walker);
+        InitializeMemory(instance, walker);
         if (data.StartFunction >= 0)
         {
             Invoke(instance.Functions[data.StartFunction], [], []);
@@ -174,12 +176,17 @@ public sealed partial class WasmStore
         minimum >= wantedMinimum && (wantedMaximum is null || (maximum is not null && maximum <= wantedMaximum));
 
     // Segments are applied in order, and what an earlier one wrote stays if a later one traps.
-    private static void InitializeTables(WasmInstance instance)
+    private static void InitializeTables(WasmInstance instance, CodeWalker walker)
     {
         ElementSegments segments = instance.Module.Data.Elements;
+
+        // What the second pass needs, so that it does not read every entry again.
+        var targets = new (SegmentMode Mode, int Table, ByteRange Offset)[segments.Length];
         for (int i = 0; i < segments.Length; i++)
         {
-            ElementSegment segment = segments[i];
+            // Reading a segment's entries takes as long as the module made them, so it can be stopped.
+            ElementSegment segment = segments.Read(i, walker);
+            targets[i] = (segment.Mode, segment.Table, segment.Offset);
             object?[] references;
             instance.Store.Count(1 + Work.ForElements(segment.Functions?.Length ?? 0));
             if (segment.Functions is { } functions)
@@ -196,19 +203,19 @@ public sealed partial class WasmStore
                 references = new object?[expressions.Length];
                 for (int k = 0; k < expressions.Length; k++)
                 {
-                    references[k] = ConstantEvaluator.Evaluate(instance, expressions[k], segment.Type).Reference;
+                    references[k] = ConstantEvaluator.Evaluate(instance, expressions[k], segment.Type, walker).Reference;
                 }
             }
 
             instance.ElementSegments[i] = references;
         }
 
-        for (int i = 0; i < segments.Length; i++)
+        for (int i = 0; i < targets.Length; i++)
         {
-            ElementSegment segment = segments[i];
+            (SegmentMode Mode, int Table, ByteRange Offset) segment = targets[i];
             if (segment.Mode == SegmentMode.Active)
             {
-                uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
+                uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32, walker).AsInt32();
                 Span<object?> table = instance.Tables[segment.Table].Elements;
                 object?[] references = instance.ElementSegments[i];
                 if (offset + (ulong)references.Length > (ulong)table.Length)
@@ -226,7 +233,7 @@ public sealed partial class WasmStore
         }
     }
 
-    private static void InitializeMemory(WasmInstance instance)
+    private static void InitializeMemory(WasmInstance instance, CodeWalker walker)
     {
         ModuleData data = instance.Module.Data;
         for (int i = 0; i < data.Data.Length; i++)
@@ -237,7 +244,7 @@ public sealed partial class WasmStore
                 continue;
             }
 
-            uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
+            uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32, walker).AsInt32();
             byte[] memory = instance.MemoryBytes;
             if (offset + (ulong)segment.Bytes.Length > (ulong)memory.Length)
             {

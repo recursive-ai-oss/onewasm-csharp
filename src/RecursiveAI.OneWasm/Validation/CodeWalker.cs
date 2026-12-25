@@ -23,8 +23,11 @@ internal sealed partial class CodeWalker(ModuleData module)
     // moves or checks, since an instruction of two bytes can have a thousand of them. A few milliseconds.
     private const long PollSteps = 1 << 20;
 
-    // What a constant expression counts for beside its instructions: setting one up takes far longer than a step.
-    private const long ExpressionSteps = 32;
+    /// <summary>
+    /// What one item of a section, a constant expression or a body counts for beside what is in it: setting one up
+    /// takes far longer than a step.
+    /// </summary>
+    public const long ItemSteps = 32;
 
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
 
@@ -86,8 +89,8 @@ internal sealed partial class CodeWalker(ModuleData module)
         _cancellation = cancellationToken;
     }
 
-    /// <summary>Counts one more constant expression.</summary>
-    public void CountExpression() => Spend(ExpressionSteps);
+    /// <summary>Counts work done outside the instructions, for the loops over a module's items.</summary>
+    public void Count(long steps) => Spend(steps);
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
     [MethodImpl(Optimized)]
@@ -128,6 +131,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         _cancellation = cancellationToken;
         _poll = poll;
         cancellationToken.ThrowIfCancellationRequested();
+        Spend(ItemSteps);
         while (_frameCount != 0)
         {
             Spend(1);
