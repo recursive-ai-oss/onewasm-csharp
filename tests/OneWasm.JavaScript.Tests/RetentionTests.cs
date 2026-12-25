@@ -79,11 +79,11 @@ public class RetentionTests
         // never does, so there is nothing to wait for.
         if (script == Unfinished)
         {
-            engine.RunHostCompletions(TestContext.Current.CancellationToken);
+            engine.Completions();
         }
         else
         {
-            engine.RunUntilIdle(TestContext.Current.CancellationToken);
+            engine.Idle();
         }
         for (int i = 0; i < 20 && (document.IsAlive || cancellation.IsAlive); i++)
         {

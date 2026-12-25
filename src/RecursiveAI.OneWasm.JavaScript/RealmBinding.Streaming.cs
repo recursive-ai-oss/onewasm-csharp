@@ -97,17 +97,17 @@ internal sealed partial class RealmBinding
         var compiler = new WasmStreamingCompiler(
             _engine.Limits, ScriptFeatures, abandoned: Abandoned(
                 new WeakReference<ScriptEngine>(_realm.Engine),
-                new WeakReference<TaskCompletionSource<object>>(pending.Outcome)),
+                new WeakReference<TaskCompletionSource<object>>(pending.Outcome), pending.Charge),
             cancellationToken: _compileCancellation, owner: _engine.Compiles.Owner, admit: pending.Charge.TryAdd);
-        var sink = new WasmStreamingSink(_realm, body, compiler, pending.Outcome);
+        var sink = new WasmStreamingSink(_realm, body, compiler, pending);
         try
         {
             // The module resolves the caller's promise from here and the bridge's gets nothing, so that script sees
             // one resolution with it, as from compile: resolving reads the module's "then".
-            JsValue compiled = _bridge(_realm, Outcome(sink), outcome =>
+            Func<object, JsValue> complete = outcome =>
             {
                 pending.Release();
-                if (_compileCancellation.IsCancellationRequested)
+                if (_compileCancellation.IsCancellationRequested || _realm.IsReleased)
                 {
                     return JsValue.Undefined;
                 }
@@ -122,7 +122,9 @@ internal sealed partial class RealmBinding
                     default:
                         throw new JsException(((WasmStreamingSink.Failure)outcome).Reason);
                 }
-            });
+            };
+            pending.Charge.Watch(complete);
+            JsValue compiled = _bridge(_realm, Outcome(sink), complete);
             React(compiled, static _ => { }, error =>
             {
                 pending.Release();

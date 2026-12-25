@@ -52,17 +52,19 @@ public sealed class WasmStreamingSink
 
     // The WasmModule, the WasmException that says why there is none, or the source's Failure.
     private readonly TaskCompletionSource<object> _outcome;
+    private readonly PendingCompile _pending;
     private bool _ended;
 
     internal WasmStreamingSink(
-        JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler, TaskCompletionSource<object> outcome)
+        JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler, PendingCompile pending)
     {
-        _outcome = outcome;
+        _pending = pending;
+        _outcome = pending.Outcome;
         _realm = realm;
         _body = body;
         _compiler = compiler;
 
-        Forward(compiler.Completion, new WeakReference<TaskCompletionSource<object>>(outcome));
+        Forward(compiler.Completion, new WeakReference<TaskCompletionSource<object>>(_outcome));
     }
 
     // Static, and holding the outcome weakly: the compile is run from a root, which must not hold the realm. The
@@ -150,6 +152,7 @@ public sealed class WasmStreamingSink
         if (!_ended)
         {
             _ended = true;
+            _pending.Expect();
             _compiler.FinishAsync();
         }
     }

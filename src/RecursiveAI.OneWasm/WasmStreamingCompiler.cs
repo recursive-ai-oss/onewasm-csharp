@@ -11,8 +11,9 @@ namespace RecursiveAI.OneWasm;
 /// module and the errors are those of <see cref="WasmModule.Compile"/> on all the bytes; errors are reported at the
 /// end, except a module larger than <see cref="WasmLimits.MaxModuleSize"/>. No thread waits for bytes.
 /// All background compiles of the process, this one, <see cref="WasmModule.CompileAsync(ReadOnlyMemory{byte}, WasmLimits?, CancellationToken)"/>
-/// and those of scripts, share at most four threads, one fewer than the processors where that is less, and at
-/// least one; so a module may wait for others.
+/// and those of scripts, share a few threads. One script engine, or all C# callers together, gets at most four,
+/// one fewer than the processors where that is less, and at least one; one thread more serves only an engine, or
+/// the C# callers, that has none. So a module may wait for others.
 /// </summary>
 /// <remarks>
 /// One caller at a time may give it bytes; <see cref="Cancel"/> may be called from any thread. Until the result is

@@ -16,5 +16,7 @@
     <None Include="../../README.md;../../docs/guide.md;DocExampleTests.cs" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/%(Filename)%(Extension)" />
     <None Include="../../src/RecursiveAI.OneWasm/PACKAGE.md" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/PACKAGE.OneWasm.md" />
     <None Include="../../src/RecursiveAI.OneWasm.JavaScript/PACKAGE.md" CopyToOutputDirectory="PreserveNewest" Link="docs-under-test/PACKAGE.OneWasm.JavaScript.md" />
+    <!-- Names a test that does not come back. -->
+    <None Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

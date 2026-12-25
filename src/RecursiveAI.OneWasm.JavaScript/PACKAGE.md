@@ -69,8 +69,8 @@ To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOpti
 collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer`
 larger than the limit ends the run.
 
-All background compiles of the process use at most four threads of the thread pool (one fewer than the processors
-where that is less), with engines taking turns, and the bytes an engine has waiting to be compiled are limited to
+The background compiles of one engine use at most four threads of the thread pool (one fewer than the processors
+where that is less), and those of the whole process one more than that, with engines taking turns, and the bytes an engine has waiting to be compiled are limited to
 twice `MaxModuleSize`, or `MaxStoreBytes` where that is less. OneEcma's wall clock and `Interrupt` don't end these
 compiles; `Terminate` and `CompileCancellation` do, and so does dropping the engine, once .NET has collected it. A
 host can also refuse compiles with `RefuseCompile` or lower `MaxModuleSize`.

@@ -54,16 +54,16 @@ public sealed class CompileLimitTests
         ScriptEngine busy = Engine(Slow(20_000));
         Run(busy, "compile(32)");
         EngineCompiles queued = WasmJavaScript.CompilesOf(busy)!;
-        Assert.InRange(CompileScheduler.Workers, 1, CompileScheduler.Limit);
+        Assert.InRange(CompileScheduler.Workers, 1, CompileScheduler.Limit + 1);
 
         ScriptEngine other = Engine([0, 97, 115, 109, 1, 0, 0, 0]);
         Run(other, "compile(1)");
-        other.RunUntilIdle(Test);
+        other.Idle();
         Assert.Equal("1", Read(other, "done"));
 
         // The first engine's are still nearly all to do.
         Assert.True(CompileScheduler.Waiting(queued.Owner) > 16);
-        Assert.InRange(CompileScheduler.Workers, 1, CompileScheduler.Limit);
+        Assert.InRange(CompileScheduler.Workers, 1, CompileScheduler.Limit + 1);
         busy.Terminate();
         Until(() => CompileScheduler.Waiting(queued.Owner) == 0);
     }
@@ -127,12 +127,12 @@ public sealed class CompileLimitTests
         Run(engine, $"var out = []; const bytes = new Uint8Array([{string.Join(',', module)}]);" +
             $"const go = i => WebAssembly.{call}.then(() => out[i] = 'ok', e => out[i] = e.name)");
         Run(engine, "go(0); go(1); go(2)");
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal("ok,ok,CompileError", Read(engine, "out.join()"));
 
         // What is done holds nothing.
         Run(engine, "go(3)");
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal("ok", Read(engine, "out[3]"));
         EngineCompiles queued = WasmJavaScript.CompilesOf(engine)!;
         Assert.Equal(0, queued.Bytes.Held);
@@ -173,7 +173,7 @@ public sealed class CompileLimitTests
         // The released frame's streams never end, so there is no idling to wait for.
         Until(() =>
         {
-            engine.RunHostCompletions(Test);
+            engine.Completions();
             return Read(engine, "String(out)") != "undefined";
         });
         Assert.Equal("ok", Read(engine, "out"));
@@ -187,6 +187,117 @@ public sealed class CompileLimitTests
         public void Cancel()
         {
         }
+    }
+
+    // A host's bridge that stops a page's script drops the job that would end a compile, and with it the delegate.
+    [Fact]
+    public void ADroppedCompletionGivesItsBytesBack()
+    {
+        byte[] module = Slow(2_000);
+        bool drop = true;
+        var engine = new ScriptEngine();
+        WasmJavaScript.Install(engine.MainRealm, new WasmJavaScriptOptions
+        {
+            Limits = WasmLimits.Default with { MaxModuleSize = module.Length + 5_000 },
+            TaskBridge = (realm, start, complete) =>
+            {
+                if (!drop)
+                {
+                    return JsMarshal.FromTask(realm, "compile", start, (_, result) => complete(result));
+                }
+
+                _ = start();
+                return realm.NewPromise().Value;
+            },
+        });
+        Run(engine, $"var done = 0, failed = ''; const bytes = new Uint8Array([{string.Join(',', module)}]);" +
+            "const go = () => WebAssembly.compile(bytes).then(() => done++, e => failed += e.name)");
+        Run(engine, "go(); go()");
+        EngineCompiles queued = WasmJavaScript.CompilesOf(engine)!;
+        Assert.True(queued.Bytes.Held > 0);
+
+        drop = false;
+        Until(() =>
+        {
+            // Refused while the dropped ones are still being compiled.
+            Run(engine, "failed = ''; go()");
+            engine.Idle();
+            return Read(engine, "String(done)") != "0";
+        });
+
+        // Room is made as it is needed, and two at once need all of it.
+        Run(engine, "done = 0, failed = ''; go(); go()");
+        engine.Idle();
+        Assert.Equal("2,", Read(engine, "[done, failed].join()"));
+    }
+
+    // OneEcma takes a completion off its queue before it looks for a stop, so an interrupt loses it.
+    [Fact]
+    public void AnInterruptDoesNotLeaveBytesCounted()
+    {
+        byte[] module = Slow(2_000);
+        var engine = new ScriptEngine();
+        WasmJavaScript.Install(engine.MainRealm, new WasmJavaScriptOptions
+        {
+            Limits = WasmLimits.Default with { MaxModuleSize = module.Length + 5_000 },
+        });
+        Run(engine, $"var done = 0, failed = ''; const bytes = new Uint8Array([{string.Join(',', module)}]);" +
+            "const go = () => WebAssembly.compile(bytes).then(() => done++, e => failed += e.name)");
+        Run(engine, "go(); go()");
+
+        // Both are compiled and waiting for the engine by then.
+        Thread.Sleep(2_000);
+        engine.Interrupt();
+        Assert.ThrowsAny<JsLimitException>(() => engine.Completions());
+        engine.ClearInterrupt();
+
+        Run(engine, "go()");
+        Until(() =>
+        {
+            engine.Completions();
+            return Read(engine, "String(done)") == "2";
+        });
+        Assert.Equal("", Read(engine, "failed"));
+        Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
+    }
+
+    [Fact]
+    public void ABridgeThatThrowsLeavesNoBytesCounted()
+    {
+        var engine = new ScriptEngine();
+        WasmJavaScript.Install(engine.MainRealm, new WasmJavaScriptOptions
+        {
+            TaskBridge = (_, _, _) => throw new InvalidOperationException("no bridge"),
+        });
+        Record.Exception(() => Run(engine, "WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])).catch(() => {})"));
+        Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
+    }
+
+    // The realm is collected while its compile still waits for a turn. The engine counts on hearing of it.
+    [Fact]
+    public void AReleasedRealmsWaitingCompileStillEnds()
+    {
+        ScriptEngine engine = Engine(Slow(20_000));
+        Run(engine, "compile(8)");
+        CompileInReleasedRealm(engine);
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        engine.Idle();
+        Assert.Equal("8", Read(engine, "done"));
+        Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CompileInReleasedRealm(ScriptEngine engine)
+    {
+        JsRealm frame = engine.CreateRealm();
+        WasmJavaScript.Install(frame);
+        frame.Evaluate("WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])); 0", cancellationToken: Test);
+        engine.ReleaseRealm(frame);
     }
 
     // Turns stop inside a body and go on there; the error is still that of the first function that has one.

@@ -186,8 +186,9 @@ What they do not bound:
   `CancellationToken` to `CompileAsync` to give up on a module.
 - **Compiling in the background.** All background compiles of the process (`WebAssembly.compile`, `instantiate` with
   bytes, the streaming functions, `CompileAsync` and `WasmStreamingCompiler`) together use at most four threads of
-  the thread pool, one fewer than the processors where that is less, and at least one. Engines take turns, so one with
-  a long queue delays another's compile by little; all C# callers together count as one more. Compiles of one engine,
+  the thread pool for one engine's, one fewer than the processors where that is less, and at least one; one thread more
+  serves only an engine that has none. Engines take turns, so one with a long queue, or with a module that is slow to
+  check, delays another's compile by little; all C# callers together count as one more engine. Compiles of one engine,
   and those of C#, are started in the order they were asked for, so a small module can wait behind a large one. How
   long a queue gets is not bounded in time: script can keep those threads busy for long.
 - **Bytes waiting to be compiled.** Those of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or

@@ -9,5 +9,7 @@
     <Using Include="Xunit" />
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="../../src/$(PackagePrefix).OneWasm/$(PackagePrefix).OneWasm.csproj" />
+    <!-- Names a test that does not come back. -->
+    <None Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
