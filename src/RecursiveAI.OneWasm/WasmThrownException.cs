@@ -14,6 +14,7 @@ public sealed class WasmThrownException : WasmException
 {
     private readonly WasmValue[] _values;
     private Charge? _charge;
+    private bool _metered;
 
     /// <summary>Makes an exception to throw from a host function.</summary>
     /// <param name="tag">What it is.</param>
@@ -21,7 +22,7 @@ public sealed class WasmThrownException : WasmException
     /// <exception cref="ArgumentException">The values do not match the tag or belong to another store.</exception>
     /// <exception cref="WasmLimitException">The tag's store has no memory left to charge it to.</exception>
     public WasmThrownException(WasmTag tag, params ReadOnlySpan<WasmValue> values)
-        : this(Checked(tag, values), values.ToArray()) => Retain(tag.Store);
+        : this(Checked(tag, values), values.ToArray()) => Keep(tag.Store);
 
     internal WasmThrownException(WasmTag tag, WasmValue[] values)
         : base("A WebAssembly exception was not caught.")
@@ -38,19 +39,34 @@ public sealed class WasmThrownException : WasmException
 
     internal ReadOnlySpan<WasmValue> ValueSpan => _values;
 
-    // Charged once, when it is made for a host or by a handler that keeps it, and given back when it is collected.
+    // Charged to the store once, when it is first made an object, and given back when it is collected. Where that
+    // happens depends on how the code runs (compiled code makes one to get out of its frames), so a meter is not
+    // told here but by Keep.
     internal void Retain(WasmStore store)
     {
         if (_charge is null)
         {
             var charge = new Charge(store.Account);
-
-            // A thrown object also carries a .NET stack trace, which gets longer with each call from the host
-            // that it may have to cross.
-            charge.Grow(192 + (_values.Length * 40L) + (2048L * store.HostNesting));
+            charge.Grow(Size(store), metered: false);
             _charge = charge;
         }
     }
+
+    // For an exception the program or the host holds on to: made by the host, kept by a handler or leaving to the
+    // host. A meter hears of it once, at the same point however the code runs.
+    internal void Keep(WasmStore store)
+    {
+        Retain(store);
+        if (!_metered)
+        {
+            store.Account.Meter?.Invoke(Size(store));
+            _metered = true;
+        }
+    }
+
+    // A thrown object also carries a .NET stack trace, which gets longer with each call from the host that it may
+    // have to cross.
+    private long Size(WasmStore store) => 192 + (_values.Length * 40L) + (2048L * store.HostNesting);
 
     private static WasmTag Checked(WasmTag tag, ReadOnlySpan<WasmValue> values)
     {

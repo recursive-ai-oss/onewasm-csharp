@@ -182,6 +182,7 @@ public class BudgetTests
 
     [Theory]
     [InlineData("out = x.grow(2); x.spin(70000); out += x.memory.buffer.byteLength")]
+    [InlineData("const m = new WebAssembly.Memory({ initial: 100 }); for (let i = 0; i < 5; i++) m.grow(1); out = m.buffer.byteLength")]
     [InlineData("x.objects(10000); WebAssembly.promising(x.pause)(10).then(() => WebAssembly.promising(x.spin)(100000)).then(() => out = 'resumed')")]
     [InlineData("WebAssembly.instantiate(guest, { m: { host: a => a, wait: () => 0 } }).then(r => { r.instance.exports.spin(100000); out = 'compiled' })")]
     public void AChargedRunReplays(string script)
@@ -199,6 +200,44 @@ public class BudgetTests
         Assert.Null(replay.Exception);
         Assert.Null(replay.Limit);
         Assert.Equal(recorded, replay.Value.AsString);
+    }
+
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager)]
+    [InlineData(WasmExecutionMode.Eager, WasmExecutionMode.InterpreterOnly)]
+    public void ARunWithExceptionsReplaysInTheOtherTier(WasmExecutionMode recorded, WasmExecutionMode replayed)
+    {
+        byte[] thrower = WasmText.ToBinary("""
+            (module (tag $e (param i32))
+              (func $g (throw $e (i32.const 7)))
+              (func $f (call $g))
+              (func (export "caught") (block $h (result i32) (try_table (catch $e $h) (call $f)) (i32.const 0)) (drop))
+              (func (export "kept") (block $h (result exnref) (try_table (catch_all_ref $h) (call $f)) (unreachable)) (drop))
+              (func (export "leaves") (call $f)))
+            """);
+        ScriptEngine engine = Engine(new EngineLimits(), recorded);
+        string value = Run(engine, $"""
+            const t = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([{string.Join(',', thrower)}]))).exports;
+            let left = 0;
+            for (let i = 0; i < 3; i++) {"{"} t.caught(); t.kept(); try {"{"} t.leaves() {"}"} catch (e) {"{"} left++ {"}"} {"}"}
+            String(left)
+            """);
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog, new ReplayOptions { Configure = e => Configure(e, replayed) }, TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(value, replay.Value.AsString);
+    }
+
+    [Fact]
+    public void GrowingAMemoryFromScriptCostsWork()
+    {
+        ScriptEngine engine = Engine(new EngineLimits { Fuel = 200_000 });
+
+        // Each growth copies 16 MiB and more.
+        Assert.Equal(LimitKind.Fuel, Ends(engine, "const m = new WebAssembly.Memory({ initial: 256 }); for (let i = 0; i < 400; i++) m.grow(1)"));
     }
 
     [Theory]

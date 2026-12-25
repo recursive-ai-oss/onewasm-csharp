@@ -366,6 +366,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   cleared or copied) is a step of `Fuel`, and memories, tables, collected objects and code are charged to
   `MaxAllocatedBytes`. Past either, the run ends as it does for script, and script cannot catch it.
   `WasmJavaScriptOptions.Limits` bounds it as well.
+- With OneEcma's default limits, what WebAssembly allocates and does therefore counts towards the engine's lifetime
+  limits too: a host with long-running pages should set `MaxAllocatedBytes` and `Fuel` itself.
 - As for script's own objects, what `MaxAllocatedBytes` counts is what was asked for: memory the garbage collector
   takes back is not subtracted. `MaxStoreBytes` bounds what is held at once.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.

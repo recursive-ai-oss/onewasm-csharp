@@ -136,6 +136,11 @@ public sealed partial class WasmStore
 
             return TakeResults(paused.Function, top, results);
         }
+        catch (WasmThrownException error) when (error.Tag.Store == this)
+        {
+            error.Keep(this);
+            throw;
+        }
         finally
         {
             EndHostEntry(in entry);

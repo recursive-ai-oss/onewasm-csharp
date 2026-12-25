@@ -151,6 +151,11 @@ public sealed partial class WasmStore
 
             return TakeResults(function, top, results);
         }
+        catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
+        {
+            thrown.Keep(this);
+            throw;
+        }
         finally
         {
             EndHostEntry(in entry);
@@ -503,15 +508,27 @@ public sealed partial class WasmStore
 
     private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
 
-    private int Grow(WasmMemory memory, uint delta)
+    // The work of growing a memory, counted before it is done: the new array is zeroed and the old bytes copied.
+    // A shared memory stays where it is, and only what is added is zeroed.
+    private void CountGrowth(WasmMemory memory, ulong delta)
     {
         long pages = memory.PageCount;
-        if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
+        if (delta != 0 && delta <= (ulong)(WasmMemory.MaxPages - pages))
         {
-            // The new array is zeroed and the old bytes copied: charged before either happens. A shared memory
-            // stays where it is, and only what is added is zeroed.
-            Count(Work.ForBytes((memory.Shared is null ? pages + delta : delta) * WasmMemory.PageSize));
+            Count(Work.ForBytes((memory.Shared is null ? pages + (long)delta : (long)delta) * WasmMemory.PageSize));
         }
+    }
+
+    // For a growth the host is about to make for a program. A meter is told at once.
+    internal void ChargeHostGrowth(WasmMemory memory, ulong delta)
+    {
+        CountGrowth(memory, delta);
+        ReportWork();
+    }
+
+    private int Grow(WasmMemory memory, uint delta)
+    {
+        CountGrowth(memory, delta);
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
         // released afterwards, or each growth would start higher than the one before.
