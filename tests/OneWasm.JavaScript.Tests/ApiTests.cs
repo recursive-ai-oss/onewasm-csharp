@@ -175,12 +175,15 @@ public class ApiTests
     [Theory]
     [InlineData(WasmExecutionMode.InterpreterOnly)]
     [InlineData(WasmExecutionMode.Eager)]
-    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode)
-    {
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 }, mode);
-
-        Assert.Throws<JsLimitException>(() => Run(engine, "instance(Spin).exports.spin()"));
-    }
+    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode) =>
+        WallClock.AssertStops(
+            engine =>
+            {
+                engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
+                engine.Evaluate("const x = instance(Spin).exports", cancellationToken: TestContext.Current.CancellationToken);
+            },
+            "x.spin()",
+            mode);
 
     // Sixteen billion values to check, far more than the half second allows.
     [Theory]
@@ -191,10 +194,10 @@ public class ApiTests
         string values = string.Concat(Enumerable.Repeat(" i32", 1000));
         byte[] module = WasmText.ToBinary(
             $"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {string.Concat(Enumerable.Repeat("call $make call $take ", 1_000_000))}))");
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
-        engine.DefineGlobalFunction("read", 0, (_, _) => JsValue.FromObject(engine.MainRealm.NewArrayBuffer(module)));
-
-        Assert.Throws<JsLimitException>(() => Run(engine, $"const bytes = read(); {compile}"));
+        WallClock.AssertStops(
+            engine => engine.MainRealm.DefineData(
+                engine.MainRealm.Global, "bytes", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(module))),
+            compile);
     }
 
     [Fact]

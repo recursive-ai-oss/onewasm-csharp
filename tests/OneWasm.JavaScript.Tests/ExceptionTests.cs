@@ -33,9 +33,16 @@ public class ExceptionTests
     // As script, so that a replay needs no host function for it.
     private static string Bytes(string module) => $"new Uint8Array([{string.Join(',', WasmText.ToBinary(module))}])";
 
-    private static ScriptEngine Engine(EngineLimits? limits = null)
+    private static ScriptEngine Engine()
     {
-        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure, Limits = limits ?? new EngineLimits() });
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure });
+        Load(engine);
+        return engine;
+    }
+
+    // The module's instance as x, calling the script function f.
+    private static void Load(ScriptEngine engine)
+    {
         Run(engine, $"var guest = {Bytes(Guest)};");
         Run(engine, """
             var f = () => {};
@@ -43,7 +50,6 @@ public class ExceptionTests
               { env: { js: WebAssembly.JSTag, f: () => f() } }).exports;
             var caught = g => { try { g(); } catch (e) { return e; } return 'nothing'; };
             """);
-        return engine;
     }
 
     private static string Run(ScriptEngine engine, string script) =>
@@ -152,11 +158,11 @@ public class ExceptionTests
     }
 
     [Fact]
-    public void ALoopThatCatchesEverythingIsStoppedByTheWallClock()
-    {
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
-        Run(engine, "f = () => { throw 1; };");
-
-        Assert.Throws<JsLimitException>(() => Run(engine, "x.forever()"));
-    }
+    public void ALoopThatCatchesEverythingIsStoppedByTheWallClock() => WallClock.AssertStops(
+        engine =>
+        {
+            Load(engine);
+            Run(engine, "f = () => { throw 1; };");
+        },
+        "x.forever()");
 }

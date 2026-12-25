@@ -60,12 +60,12 @@ OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and comp
 loop of 4,096 steps runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long
 code uses up faster than its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate`
 compile, so a tight `Fuel` can end either. To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in
-`WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`. `MaxExecutionTime` does not limit compiling. Script
-cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an
-`OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`). OneEcma's memory limit
-(`MaxAllocatedBytes`) doesn't count a module's memories, tables or collected objects; bound those with
-`MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer` larger than the limit ends the
-run.
+`WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`, which counts from the engine's creation (for one call,
+use `MaxExecutionTime` or a budget). `MaxExecutionTime` does not limit compiling. Script cannot catch the end of a
+run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a
+`WasmLimitException` (that is its `InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a
+module's memories, tables or collected objects; bound those with `MaxStoreBytes`. It does count the bytes script
+compiles, and a `memory.buffer` larger than the limit ends the run.
 
 Each `WebAssembly.compile` (or `instantiate` with bytes) of a large module uses up to four threads of the thread
 pool, and the engine does not limit how many run at once. Script that starts many can keep every core busy for a

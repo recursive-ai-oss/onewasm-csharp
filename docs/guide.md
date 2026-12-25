@@ -185,13 +185,14 @@ What they do not bound:
 For modules from strangers:
 
 - set `MaxExecutionTime`, and call `Terminate` from a timer as a second bound;
-- lower `MaxModuleSize` to what your modules need (a few tens of MiB), and `MaxStoreBytes` (512 MiB, say);
+- lower both `MaxModuleSize` and `MaxStoreBytes` to what your modules need: 16 MiB and 64 MiB, say;
 - run under a memory limit for the process: a container's, or .NET's `DOTNET_GCHeapHardLimit`;
 - under a .NET heap limit, keep `MaxStoreBytes` well below it. A module can still end in a plain
   `OutOfMemoryException` instead of a `WasmLimitException`, so catch that one too;
 - in OneEcma, refuse or count compiles with `RefuseCompile`, and call `Terminate` when you are done with an engine;
-- in OneEcma, set the engine's wall clock as well: it has none by default, and it stops `new WebAssembly.Module`
-  and `validate`, which `MaxExecutionTime` does not.
+- in OneEcma, set the engine's wall clock as well: it has none by default, and it stops `new WebAssembly.Module` and
+  `validate`, which `MaxExecutionTime` does not. It counts from the creation of the engine: to bound one call, use
+  `MaxExecutionTime`, or give the call its own wall clock with `ScriptEngine.RunWithBudget`.
 
 ## The WebAssembly object in OneEcma
 
@@ -328,7 +329,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   loop of 4,096 steps runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long
   code uses up faster than its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate`
   compile, so a tight `Fuel` can end either. To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in
-  `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`. `MaxExecutionTime` does not limit compiling.
+  `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`, which counts from the creation of the engine (for one
+  call, use `MaxExecutionTime` or `ScriptEngine.RunWithBudget`). `MaxExecutionTime` does not limit compiling.
 - Script cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an
   `OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`).
 - OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or collected objects;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Tests.Runtime;
@@ -183,7 +184,8 @@ public class TierTests
     {
         var store = new WasmStore { ExecutionMode = WasmExecutionMode.Auto, CallThreshold = 2 };
         WasmInstance instance = Wat.Load(Loops, store: store);
-        for (int i = 0; i < 1000 && instance.GetFunction("down").Compiled is null; i++)
+        var waited = Stopwatch.StartNew();
+        while (instance.GetFunction("down").Compiled is null && waited.Elapsed < TimeSpan.FromSeconds(60))
         {
             Assert.Equal(3, instance.Call("down", 3).AsInt32());
             Thread.Sleep(1);
