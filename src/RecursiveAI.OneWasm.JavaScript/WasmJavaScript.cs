@@ -13,7 +13,9 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// exceptions as they end script, within a bounded amount of work, and so they do <c>new WebAssembly.Module</c>
 /// and <c>validate</c> while script waits for them. Of these only <see cref="ScriptEngine.Terminate"/> ends
 /// background compiles, whose promises are then never settled; after the others they settle when the engine runs
-/// again.
+/// again. A streamed compile whose bytes have stopped coming does not notice <c>Terminate</c>: it ends at its next
+/// <see cref="WasmStreamingSink.Write"/>, by <see cref="WasmJavaScriptOptions.CompileCancellation"/>, or when the
+/// engine is collected.
 /// </para>
 /// <para>
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their

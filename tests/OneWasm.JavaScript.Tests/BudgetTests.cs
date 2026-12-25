@@ -110,17 +110,25 @@ public class BudgetTests
     [InlineData("x.spin(70000); for (let i = 0; i < 70000; i++) {}")]
     [InlineData("host = () => { for (;;) {} }; x.out(0)")]
     [InlineData("host = () => x.forever(); x.out(0)")]
-    [InlineData("host = () => x.out(0); x.out(0)")]
     public void TheStepBudgetEndsTheRunWhereverItIsUsed(string script)
     {
         foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
         {
             ScriptEngine engine = Engine(new EngineLimits { Fuel = 100_000 }, mode);
 
-            // Deep recursion between the two sides has a limit of its own.
-            LimitKind kind = Ends(engine, script);
+            Assert.Equal(LimitKind.Fuel, Ends(engine, script));
+        }
+    }
 
-            Assert.True(kind == LimitKind.Fuel || (kind == LimitKind.NativeDepth && script.EndsWith("x.out(0); x.out(0)", StringComparison.Ordinal)), kind.ToString());
+    // Recursion between the two sides goes as deep as the thread allows.
+    [Fact]
+    public void RecursionBetweenTheTwoSidesEndsInARangeErrorScriptCanCatch()
+    {
+        foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
+        {
+            ScriptEngine engine = Engine(new EngineLimits(), mode);
+
+            Assert.Equal("RangeError", Run(engine, "host = () => x.out(0); try { x.out(0) } catch (e) { e.name }"));
         }
     }
 

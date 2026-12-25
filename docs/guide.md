@@ -439,7 +439,9 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   The single steps named under [Running modules you don't trust](#running-modules-you-dont-trust) can take longer.
 - `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool, within the bounds
   under [Running modules you don't trust](#running-modules-you-dont-trust). `Terminate` ends them, also while the
-  engine is idle, and their promises are never settled; a streamed body is cancelled then or at its next `Write`.
+  engine is idle, and their promises are never settled. A streamed compile whose bytes have stopped coming does not
+  notice it: it ends at its next `Write`, which cancels the body, when the host cancels `CompileCancellation`, or
+  when the engine is collected.
   A stop that ends only the current run leaves them alone: an `Interrupt`, a cancelled `RunUntilIdle` or evaluation,
   the wall clock, or a spent budget. Their promises settle when the engine runs again.
 - When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`: its

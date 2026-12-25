@@ -2,6 +2,7 @@ using System.Diagnostics;
 using RecursiveAI.OneEcma;
 using RecursiveAI.OneEcma.Diagnostics;
 using RecursiveAI.OneWasm.Text;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
@@ -168,6 +169,51 @@ public sealed class StopTests
         Report($"Terminate while {(async ? "awaiting" : "waiting")}", since.Elapsed);
         Ends(page, since);
         AssertEndedByStop(page);
+    }
+
+    // Nothing runs for a stream whose bytes have stopped coming, so it does not hear of Terminate by itself.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStalledStreamOfATerminatedEngineEndsAtItsNextWriteOrByCompileCancellation(bool cancelled)
+    {
+        using var gone = new CancellationTokenSource();
+        var body = new Never();
+        var compiles = new List<Task<object>>();
+        var engine = new ScriptEngine();
+        WasmJavaScript.Install(engine.MainRealm, new WasmJavaScriptOptions
+        {
+            CompileCancellation = gone.Token,
+            StreamingSource = (_, _) => body,
+            TaskBridge = (realm, start, complete) =>
+            {
+                Task<object> task = start();
+                compiles.Add(task);
+                return JsMarshal.FromTask(realm, "compile", () => task, (_, result) => complete(result));
+            },
+        });
+        engine.Evaluate("WebAssembly.compileStreaming('never'); 0", cancellationToken: Test);
+        EngineCompiles queued = WasmJavaScript.CompilesOf(engine)!;
+
+        // Its turn for the first bytes is over.
+        Assert.True(SpinWait.SpinUntil(
+            () => CompileScheduler.Waiting(queued.Owner) == 0 && CompileScheduler.Running(queued.Owner) == 0, Promptly));
+        engine.Terminate();
+        Assert.False(compiles[0].IsCompleted);
+        Assert.True(queued.Bytes.Held > 0);
+
+        if (cancelled)
+        {
+            gone.Cancel();
+        }
+        else
+        {
+            body.Sink!.Write([0]);
+            Assert.Equal(1, body.Cancels);
+        }
+
+        await compiles[0].WaitAsync(Promptly, Test);
+        Assert.Equal(0, queued.Bytes.Held);
     }
 
     // The compile is held back until the stop is over, so that it is pending when the stop comes; a stream is, too,

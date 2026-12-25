@@ -64,60 +64,7 @@ public sealed class WasmStreamingSink
         _body = body;
         _compiler = compiler;
 
-        var outcome = new WeakReference<TaskCompletionSource<object>>(_outcome);
-        Forward(compiler.Completion, outcome);
-        //XX EndOnTerminate(compiler, outcome, realm.Engine);
-    }
-
-    // A stream whose bytes stop coming has no work that would notice that the engine was terminated. Its stop token
-    // says so, and says the same of a stop that ends only the current run, which leaves the stream alone. A token
-    // that has fired for such a stop says nothing later: the stream then ends with its next bytes, or with its
-    // engine.
-    private static void EndOnTerminate(
-        WasmStreamingCompiler compiler, WeakReference<TaskCompletionSource<object>> outcome, ScriptEngine engine) =>
-        // The token is read on the pool, away from the call from script: a token read there makes OneEcma drop what
-        // the call promised once any stop fires it.
-        ThreadPool.UnsafeQueueUserWorkItem(
-            static state => Watch(state.compiler, state.outcome, state.engine),
-            (compiler: new WeakReference<WasmStreamingCompiler>(compiler), outcome,
-                engine: new WeakReference<ScriptEngine>(engine)),
-            preferLocal: false);
-
-    // The token holds all three weakly, as a stream that never ends must still go with its realm, and the outcome is
-    // what the engine waits for, so it is there for as long as anything does.
-    private static void Watch(
-        WeakReference<WasmStreamingCompiler> compiler, WeakReference<TaskCompletionSource<object>> outcome,
-        WeakReference<ScriptEngine> engine)
-    {
-        if (!compiler.TryGetTarget(out WasmStreamingCompiler? compiling) || compiling.Completion.IsCompleted
-            || !engine.TryGetTarget(out ScriptEngine? running))
-        {
-            return;
-        }
-
-        CancellationTokenRegistration registration = running.StopToken.UnsafeRegister(
-            static state =>
-            {
-                (var working, var waiting, var owner) = ((
-                    WeakReference<WasmStreamingCompiler>, WeakReference<TaskCompletionSource<object>>,
-                    WeakReference<ScriptEngine>))state!;
-                if (!owner.TryGetTarget(out ScriptEngine? stopped) || !stopped.IsTerminated)
-                {
-                    return;
-                }
-
-                if (waiting.TryGetTarget(out TaskCompletionSource<object>? target))
-                {
-                    target.TrySetResult(new Failure(JsValue.Undefined));
-                }
-
-                if (working.TryGetTarget(out WasmStreamingCompiler? stalled))
-                {
-                    stalled.Cancel();
-                }
-            },
-            (compiler, outcome, engine));
-        compiling.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => registration.Unregister());
+        Forward(compiler.Completion, new WeakReference<TaskCompletionSource<object>>(_outcome));
     }
 
     // Static, and holding the outcome weakly: the compile is run from a root, which must not hold the realm. The
@@ -164,10 +111,11 @@ public sealed class WasmStreamingSink
             return;
         }
 
-        // A terminated engine takes no more.
+        // A terminated engine takes no more, and no promise will be dealt with: the bytes are given back here.
         if (_realm.Engine.IsTerminated)
         {
             Abandon();
+            _pending.Release();
             _body.Cancel();
             return;
         }
