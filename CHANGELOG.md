@@ -11,6 +11,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- In OneEcma, WebAssembly's work and memory count against the script's own budget (`Fuel` and `MaxAllocatedBytes`),
+  and reaching either ends the run. Needs OneEcma 1.7.0.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.

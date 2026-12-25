@@ -362,8 +362,12 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 - A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
   `CompileError`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
-- OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
-  `WasmJavaScriptOptions.Limits`.
+- WebAssembly counts against the budget of the script that runs it. A unit of work (a call, a loop turn, 64 bytes
+  cleared or copied) is a step of `Fuel`, and memories, tables, collected objects and code are charged to
+  `MaxAllocatedBytes`. Past either, the run ends as it does for script, and script cannot catch it.
+  `WasmJavaScriptOptions.Limits` bounds it as well.
+- As for script's own objects, what `MaxAllocatedBytes` counts is what was asked for: memory the garbage collector
+  takes back is not subtracted. `MaxStoreBytes` bounds what is held at once.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.
 - Not there yet: `import` of `.wasm` files and `Memory.prototype.toResizableBuffer`.
 - Recursion that alternates between script and WebAssembly very deeply can end the run with an error that script

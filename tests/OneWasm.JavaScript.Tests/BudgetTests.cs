@@ -1,0 +1,221 @@
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Text;
+
+namespace RecursiveAI.OneWasm.JavaScript.Tests;
+
+/// <summary>Script and the WebAssembly it runs share one budget of the engine's.</summary>
+public class BudgetTests
+{
+    private const string Guest = """
+        (module
+          (type $v (func))
+          (import "m" "host" (func $host (param i32)))
+          (import "m" "wait" (func $wait))
+          (memory (export "memory") 1)
+          (type $box (struct (field i64) (field i64)))
+          (func $leaf)
+          (func (export "one"))
+          (func (export "spin") (param $n i32)
+            (loop $again
+              (call $leaf)
+              (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+          (func (export "forever") (loop $again (br $again)))
+          (func (export "out") (param i32) (call $host (local.get 0)))
+          (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+          (func (export "objects") (param $n i32)
+            (loop $again
+              (drop (struct.new_default $box))
+              (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+          (func $deep (export "pause") (param $n i32)
+            (if (local.get $n)
+              (then (call $deep (i32.sub (local.get $n) (i32.const 1))))
+              (else (call $wait)))))
+        """;
+
+    private const string Setup = """
+        let host = () => {};
+        const x = new WebAssembly.Instance(new WebAssembly.Module(guest), { m: {
+          host: a => host(a),
+          wait: new WebAssembly.Suspending(() => 0),
+        } }).exports;
+        """;
+
+    private static void Configure(ScriptEngine engine, WasmExecutionMode mode) => WasmJavaScript.Install(
+        engine.MainRealm, new WasmJavaScriptOptions { ExecutionMode = mode, PromiseIntegration = true });
+
+    private static ScriptEngine Engine(EngineLimits limits, WasmExecutionMode mode = WasmExecutionMode.Auto)
+    {
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = e => Configure(e, mode), Limits = limits });
+        Run(engine, $"var guest = new Uint8Array([{string.Join(',', WasmText.ToBinary(Guest))}]);");
+        Run(engine, Setup);
+        return engine;
+    }
+
+    private static string Run(ScriptEngine engine, string script) =>
+        engine.ToDisplayString(engine.Evaluate(script, cancellationToken: TestContext.Current.CancellationToken));
+
+    // Script must not be able to go on past a limit, whichever side reached it.
+    private static LimitKind Ends(ScriptEngine engine, string script)
+    {
+        JsLimitException limit = Assert.Throws<JsLimitException>(
+            () => Run(engine, $"try {{ {script} }} catch (e) {{}} finally {{ globalThis.after = true; }}"));
+        return limit.Kind;
+    }
+
+    // The least step budget with which the script ends.
+    private static long Steps(string script, WasmExecutionMode mode)
+    {
+        long low = 1, high = 1_000_000;
+        while (low < high)
+        {
+            long middle = (low + high) / 2;
+            try
+            {
+                ScriptEngine engine = Engine(new EngineLimits { Fuel = 1_000_000 }, mode);
+                engine.RunWithBudget(() =>
+                {
+                    Run(engine, $"for (let i = 0; i < {1_000_000 - middle}; i++) {{}}");
+                    Run(engine, script);
+                });
+                high = middle;
+            }
+            catch (JsLimitException)
+            {
+                low = middle + 1;
+            }
+        }
+
+        return low;
+    }
+
+    [Theory]
+    [InlineData("x.spin(200000)")]
+    [InlineData("for (let i = 0; i < 200000; i++) x.one()")]
+    [InlineData("host = n => { if (n) x.out(n - 1); else x.spin(100000) }; x.spin(100000); x.out(20)")]
+    [InlineData("WebAssembly.promising(x.spin)(200000)")]
+    public void BothTiersUseTheSameSteps(string script)
+    {
+        long interpreted = Steps(script, WasmExecutionMode.InterpreterOnly);
+
+        Assert.InRange(interpreted, 200_000, 900_000);
+        Assert.Equal(interpreted, Steps(script, WasmExecutionMode.Eager));
+    }
+
+    [Theory]
+    [InlineData("x.spin(1000000000)")]
+    [InlineData("x.forever()")]
+    [InlineData("for (;;) x.one()")]
+    [InlineData("for (let i = 0; i < 100; i++) x.spin(2000)")]
+    [InlineData("for (let i = 0; i < 70000; i++) {} x.spin(70000)")]
+    [InlineData("x.spin(70000); for (let i = 0; i < 70000; i++) {}")]
+    [InlineData("host = () => { for (;;) {} }; x.out(0)")]
+    [InlineData("host = () => x.forever(); x.out(0)")]
+    [InlineData("host = () => x.out(0); x.out(0)")]
+    public void TheStepBudgetEndsTheRunWhereverItIsUsed(string script)
+    {
+        foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
+        {
+            ScriptEngine engine = Engine(new EngineLimits { Fuel = 100_000 }, mode);
+
+            // Deep recursion between the two sides has a limit of its own.
+            LimitKind kind = Ends(engine, script);
+
+            Assert.True(kind == LimitKind.Fuel || (kind == LimitKind.NativeDepth && script.EndsWith("x.out(0); x.out(0)", StringComparison.Ordinal)), kind.ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData("x.forever()")]
+    [InlineData("host = () => x.forever(); x.out(0)")]
+    [InlineData("host = () => { for (;;) x.one() }; x.out(0)")]
+    public void TerminateAndTheClockStopNestedCalls(string script)
+    {
+        foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
+        {
+            const long Endless = long.MaxValue / 4;
+            ScriptEngine timed = Engine(new EngineLimits { Fuel = Endless, WallClockMs = 200 }, mode);
+            Assert.Equal(LimitKind.WallClock, Ends(timed, script));
+
+            ScriptEngine engine = Engine(new EngineLimits { Fuel = Endless }, mode);
+            using var stop = new Timer(_ => engine.Terminate(), null, 100, Timeout.Infinite);
+            Assert.Equal(LimitKind.Terminated, Assert.Throws<JsLimitException>(() => Run(engine, script)).Kind);
+        }
+    }
+
+    [Theory]
+    [InlineData("new WebAssembly.Memory({ initial: 640 }); new ArrayBuffer(40 << 20)")]
+    [InlineData("new ArrayBuffer(40 << 20); new WebAssembly.Memory({ initial: 640 })")]
+    [InlineData("new ArrayBuffer(40 << 20); x.grow(640)")]
+    [InlineData("new ArrayBuffer(40 << 20); new WebAssembly.Memory({ initial: 1 }).grow(640)")]
+    [InlineData("x.grow(640); new ArrayBuffer(40 << 20)")]
+    [InlineData("new ArrayBuffer(40 << 20); new WebAssembly.Table({ element: 'anyfunc', initial: 4000000 })")]
+    [InlineData("new ArrayBuffer(40 << 20); x.objects(1000000)")]
+    [InlineData("x.objects(1000000); new ArrayBuffer(40 << 20)")]
+    [InlineData("new ArrayBuffer(63 << 20); host = () => x.grow(32); x.out(0)")]
+    public void TheAllocationBudgetIsOneForBoth(string script)
+    {
+        ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 64 << 20 });
+
+        Assert.Equal(LimitKind.Memory, Ends(engine, script));
+    }
+
+    [Fact]
+    public void MemoryIsChargedOnce()
+    {
+        ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 64 << 20 });
+
+        // 40 MiB, seen by script as buffers at each size: twice that would not fit.
+        Assert.Equal("41943040", Run(engine, "for (let i = 0; i < 10; i++) { x.grow(64); x.memory.buffer; } new ArrayBuffer(16 << 20); x.memory.buffer.byteLength - 65536"));
+        Assert.Equal("TypeError", Run(engine, "try { x.memory.buffer.transfer() } catch (e) { e.name }"));
+    }
+
+    [Fact]
+    public void AResumedCallPaysForTheNextPause()
+    {
+        ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 16 << 20, Fuel = long.MaxValue / 4 });
+
+        // A thousand frames make a pause of some 50 KB: 2,000 of them, each counted anew, would be 100 MB.
+        Run(engine, "var done = 0; (async () => { const pause = WebAssembly.promising(x.pause); for (; done < 2000; done++) await pause(1000); })()");
+
+        Assert.Equal("2000", Run(engine, "done"));
+    }
+
+    [Theory]
+    [InlineData("out = x.grow(2); x.spin(70000); out += x.memory.buffer.byteLength")]
+    [InlineData("x.objects(10000); WebAssembly.promising(x.pause)(10).then(() => WebAssembly.promising(x.spin)(100000)).then(() => out = 'resumed')")]
+    [InlineData("WebAssembly.instantiate(guest, { m: { host: a => a, wait: () => 0 } }).then(r => { r.instance.exports.spin(100000); out = 'compiled' })")]
+    public void AChargedRunReplays(string script)
+    {
+        // Recorded compiled and replayed interpreted: a replay refuses a charge that differs by one.
+        ScriptEngine engine = Engine(new EngineLimits(), WasmExecutionMode.Eager);
+        Run(engine, $"var out; {script}");
+        string recorded = Run(engine, "String(out)");
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog,
+            new ReplayOptions { Configure = e => Configure(e, WasmExecutionMode.InterpreterOnly) },
+            TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(recorded, replay.Value.AsString);
+    }
+
+    [Theory]
+    [InlineData("x.spin(1000000)", LimitKind.Fuel)]
+    [InlineData("x.grow(2000)", LimitKind.Memory)]
+    public void ARunThatEndedOnALimitReplaysToIt(string script, LimitKind kind)
+    {
+        // Fuel enough for the growth's copying in the second case.
+        var limits = new EngineLimits { Fuel = kind == LimitKind.Fuel ? 500_000 : 100_000_000, MaxAllocatedBytes = 64 << 20 };
+        ScriptEngine engine = Engine(limits);
+        Assert.Equal(kind, Assert.Throws<JsLimitException>(() => Run(engine, script)).Kind);
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog,
+            new ReplayOptions { Configure = e => Configure(e, WasmExecutionMode.Auto), Limits = limits },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(kind, replay.Limit?.Kind);
+    }
+}

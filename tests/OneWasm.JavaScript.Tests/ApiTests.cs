@@ -265,12 +265,11 @@ public class ApiTests
     }
 
     [Fact]
-    public void ABufferLargerThanTheAllocationLimitEndsTheRunAsAnArrayBufferWould()
+    public void AMemoryLargerThanTheAllocationLimitEndsTheRunAsAnArrayBufferWould()
     {
         ScriptEngine engine = Engine(new EngineLimits { MaxAllocatedBytes = 4 << 20 });
-        engine.Evaluate("const memory = new WebAssembly.Memory({ initial: 128 })", cancellationToken: TestContext.Current.CancellationToken);
 
-        JsLimitException limit = Assert.Throws<JsLimitException>(() => Run(engine, "try { memory.buffer; } catch (e) { }"));
+        JsLimitException limit = Assert.Throws<JsLimitException>(() => Run(engine, "try { new WebAssembly.Memory({ initial: 128 }) } catch (e) { }"));
 
         Assert.Equal(LimitKind.Memory, limit.Kind);
         Assert.Equal("65536", Run(engine, "new WebAssembly.Memory({ initial: 1 }).buffer.byteLength"));
