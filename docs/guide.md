@@ -22,9 +22,11 @@ The module and the errors are those of `Compile`.
 Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under NativeAOT).
 Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses: `Auto` (the
 default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first call and so starts
-slowly. Functions that use typed references or collected objects, or make tail calls, and very large ones are always
+slowly. Functions that use typed references or collected objects, or make tail calls, and ones over 32 KiB are always
 interpreted, as are modules with shared memory, several memories or 64-bit addresses. So are functions with vector
-instructions on a processor where .NET has no hardware support for them. Compiled code has an allowance of its own,
+instructions on a processor where .NET has no hardware support for them. Some other large functions are interpreted
+too: on .NET 10 (x64 and Arm64), one too large for the .NET compiler to optimise may still be compiled if it calls
+often. Compiled code has an allowance of its own,
 an eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 

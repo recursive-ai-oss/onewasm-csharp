@@ -41,6 +41,12 @@ internal sealed class FunctionCode
 
     public Compiled.Tiering Tiering { get; } = new();
 
+    /// <summary>
+    /// Whether calls are many among the instructions, for the compiler, which works it out once: 0 until then, 1
+    /// for yes, -1 for no.
+    /// </summary>
+    public sbyte CallsOften { get; set; }
+
     public long HandlerBytes { get; init; }
 
     public long Bytes => 64 + (Instructions.LongLength * 16) + (LoopStarts.Length * 4L) + HandlerBytes;
