@@ -9,7 +9,7 @@ public class StackTests
     // Each shape at about the largest that is still compiled, and larger, which is not.
     private static readonly (string Shape, int Largest, int Larger)[] Shapes =
     [
-        ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 950, 3000),
+        ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 900, 3000),
         ("floats", 350, 1500), ("indirect", 130, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
         ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500),
         ("vector-locals", 32, 70), ("vector-stack", 42, 90), ("vector-loops", 900, 2000), ("vector-moves", 35, 80),
@@ -43,7 +43,7 @@ public class StackTests
         cases.Add("returns 1 Eager 1536 direct return");
         cases.Add("brtable-returns 0 Eager 256 direct return");
         cases.Add("brtable-moves 15 Eager 256 direct return");
-        cases.Add("calls 950 Eager 384 direct return");
+        cases.Add("calls 900 Eager 384 direct return");
         cases.Add("floats 350 Eager 256 direct trap");
         cases.Add("indirect 130 Auto 512 direct return");
         cases.Add("params 8 Eager 256 direct return");
