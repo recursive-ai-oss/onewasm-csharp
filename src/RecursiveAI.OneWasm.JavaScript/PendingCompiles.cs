@@ -57,8 +57,13 @@ internal sealed class PendingCompile
     // Apart from this object, so that the compiler can ask for room without holding the outcome.
     public CompileCharge Charge { get; }
 
+    /// <summary>What gives the bytes back if the realm's compiles are cancelled.</summary>
+    public CancellationTokenRegistration OnCancel { get; set; }
+
+    // Called on the engine's thread, as the promise is dealt with.
     public void Release()
     {
+        OnCancel.Dispose();
         Charge.Release();
         _realm.Remove(this);
     }

@@ -143,15 +143,10 @@ internal sealed partial class RealmBinding
     {
         if (_compileCancellation.CanBeCanceled)
         {
-            CancellationTokenRegistration registration = _compileCancellation.UnsafeRegister(
-                static state =>
-                {
-                    ((CompileCharge)state!).Release();
-                },
-                pending.Charge);
-
-            // Gone as soon as there is an outcome, so that a long-lived token does not gather them.
-            pending.Outcome.Task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => registration.Dispose());
+            // Not disposed as the outcome arrives: cancelling can give it one, and another thread would then take this
+            // away before the token has come to it.
+            pending.OnCancel = _compileCancellation.UnsafeRegister(
+                static state => ((CompileCharge)state!).Release(), pending.Charge);
         }
     }
 
