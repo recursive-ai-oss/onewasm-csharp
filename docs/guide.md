@@ -174,6 +174,11 @@ What they do not bound:
   process past 5 GB with that limit at 64 MiB. `MaxModuleSize` is what bounds it. A module can keep up to about 50
   times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
   `CancellationToken` to `CompileAsync` to give up on a module.
+- **Compiling in the background.** Each `WebAssembly.compile` (or `instantiate` with bytes) or `CompileAsync` of a
+  large module uses up to four threads of the thread pool, and the engine does not limit how many run at once. Code
+  that starts many can keep every core busy for a long time, and other work on the pool waits. For script's
+  compiles, OneEcma's wall clock and `Interrupt` don't end them, nor does dropping the engine; `Terminate` does. In
+  C#, the cancellation token ends a `CompileAsync`.
 - **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, compiled modules and
   translation in progress come on top, so the process can use several times as much.
 
@@ -184,6 +189,7 @@ For modules from strangers:
 - run under a memory limit for the process: a container's, or .NET's `DOTNET_GCHeapHardLimit`;
 - under a .NET heap limit, keep `MaxStoreBytes` well below it. A module can still end in a plain
   `OutOfMemoryException` instead of a `WasmLimitException`, so catch that one too;
+- in OneEcma, refuse or count compiles with `RefuseCompile`, and call `Terminate` when you are done with an engine;
 - in OneEcma, set the engine's wall clock as well: it has none by default, and it stops `new WebAssembly.Module`
   and `validate`, which `MaxExecutionTime` does not.
 
@@ -315,8 +321,9 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 - A recorded run in which OneEcma's `Terminate` or `Interrupt` stopped running WebAssembly can't be replayed. One
   that its wall clock stopped there replays only if the script ran under `ScriptEngine.RunWithBudget`.
 - `WebAssembly.compile`, and `instantiate` with bytes, compile on the thread pool. The wall clock and `Interrupt`
-  end the host's wait for them, but the compiling goes on and the promise can still settle in a later run. Of
-  these, only `Terminate` stops the compiling.
+  end the host's wait for them, but the compiling goes on and the promise can still settle in a later run. Dropping
+  the engine does not stop it either; `Terminate` does. Nothing in the engine limits how many compiles script
+  starts: see [Running modules you don't trust](#running-modules-you-dont-trust).
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script
   loop of 4,096 steps runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long
   code uses up faster than its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate`

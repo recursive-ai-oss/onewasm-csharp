@@ -52,6 +52,11 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 - **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or
   make tail calls, and very large ones are always interpreted, as is everything under NativeAOT.
+- **Speed:** this first version is slow. In our tests, once warmed up, programs took about 4 to 13 times as long
+  as in Node.js, and about 5 to 40 times with WebAssembly interpreted (`InterpreterOnly`). Under NativeAOT, which
+  always interprets, three small programs took 11 to 39 times as long. A first run takes longer than later ones,
+  because .NET compiles our own code then. Where a program also runs JavaScript, OneEcma ran it, and its time is
+  included.
 - **Threads:** no shared memory and no atomic instructions.
 - **64-bit memories** and more than one memory in a module.
 - **A memory holds less than 2 GiB.**

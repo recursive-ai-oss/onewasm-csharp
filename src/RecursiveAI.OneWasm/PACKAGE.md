@@ -33,6 +33,10 @@ functions that use vectors, exceptions, tail calls, typed references or collecte
 Threads and shared memory, 64-bit memories and multiple memories are not supported yet. This is an early
 release: the API can still change before 1.0.
 
+**Speed:** this first version is slow: in our tests warmed-up programs took about 4 to 13 times as long as in
+Node.js, about 5 to 40 times with WebAssembly interpreted, and 11 to 39 times in three small programs under
+NativeAOT.
+
 The `WebAssembly` JavaScript API for OneEcma is in
 [RecursiveAI.OneWasm.JavaScript](https://www.nuget.org/packages/RecursiveAI.OneWasm.JavaScript).
 
