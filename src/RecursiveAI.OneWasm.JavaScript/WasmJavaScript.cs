@@ -113,6 +113,10 @@ public static class WasmJavaScript
     // that realm, which must be free to go while the engine runs on for other realms.
     private sealed record EngineSettings(WasmLimits Limits, WasmExecutionMode ExecutionMode);
 
+    // For tests.
+    internal static EngineCompiles? CompilesOf(ScriptEngine engine) =>
+        Engines.TryGetValue(engine, out EngineState? state) ? state.Compiles : null;
+
     // One binding for each realm, kept when its build is cut off so that the next attempt completes it.
     private static RealmBinding Build(JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics)
     {

@@ -56,7 +56,8 @@ public sealed partial class WasmStore
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
     // stay. A look finds 192 KB, 80 KB in a 32-bit process, where both are half: room for the window, a frame not
-    // yet looked at and what that calls.
+    // yet looked at and what that calls. A small function that goes without a look so has at least 112 KB free
+    // (40 KB): 192 less the window, or, after a call from the host, 128 less a step.
     // After a function that is not small, the limit is at most two steps above it.
     private static readonly int HostStackStep = Environment.Is64BitProcess ? 16 * 1024 : 8 * 1024;
     private static readonly int HostStackWindow = Environment.Is64BitProcess ? 80 * 1024 : 40 * 1024;
@@ -104,9 +105,14 @@ public sealed partial class WasmStore
     // Only this store's thread adds to the count, so there is still room when it asks.
     private bool QueueIsFull => Volatile.Read(ref _requests.Waiting) >= CompileRequests.MaxWaiting;
 
-    private bool Compiling =>
-        RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
-        && ExecutionMode != WasmExecutionMode.InterpreterOnly;
+    // Asked at every call the interpreter makes. Its loop is a method so large that the .NET compiler stops inlining
+    // on its own before it gets there, and would leave this a call.
+    private bool Compiling
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
+            && ExecutionMode != WasmExecutionMode.InterpreterOnly;
+    }
 
     // A call whose arguments are at fp, from compiled code.
     private void Dispatch(WasmFunction callee, WasmInstance caller, int fp)

@@ -84,7 +84,7 @@ public sealed class StreamingTests
     private static string Run(ScriptEngine engine, string script)
     {
         JsValue value = engine.Evaluate(script, cancellationToken: TestContext.Current.CancellationToken);
-        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        engine.Idle();
         return engine.ToDisplayString(value);
     }
 
@@ -294,7 +294,7 @@ public sealed class StreamingTests
         var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure });
         await engine.EvaluateAsync(
             Modules + "(async () => { const { instance } = await WebAssembly.instantiateStreaming(response); globalThis.total = instance.exports.add(20, 22); })()",
-            cancellationToken: TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
 
         Assert.Equal("42", Run(engine, "total"));
         Assert.Null(engine.RecordLog.NotReplayableReason);
