@@ -1,4 +1,5 @@
 using RecursiveAI.OneWasm.Runtime;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm;
 
@@ -73,11 +74,15 @@ public sealed class WasmInstance
     /// <summary>The sum of those, made with the first.</summary>
     internal Charge? CompiledCharge { get; set; }
 
-    internal void SetExports(WasmExport[] exports)
+    internal void SetExports(WasmExport[] exports, CodeWalker walker)
     {
         Exports = Array.AsReadOnly(exports);
+
+        // Sized at once: growing copies everything, between two looks for a stop.
+        _exportsByName.EnsureCapacity(exports.Length);
         foreach (WasmExport export in exports)
         {
+            walker.Count(CodeWalker.ItemSteps);
             _exportsByName[export.Name] = export.Value;
         }
     }
