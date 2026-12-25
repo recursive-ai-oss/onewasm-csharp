@@ -303,6 +303,35 @@ public sealed class CompileLimitTests
         engine.ReleaseRealm(frame);
     }
 
+    // A released realm's compile may be far down the queue; its bytes must not fill the room until its turn.
+    [Fact]
+    public void AReleasedRealmsWaitingCompileGivesItsRoomBack()
+    {
+        // Slow ones ahead in the queue, and a large one that is quick.
+        byte[] slow = Slow(20_000);
+        byte[] padded = [0, 97, 115, 109, 1, 0, 0, 0, 0, 0x80, 0x80, 0x20, 0, .. new byte[(1 << 19) - 1]];
+        var options = new WasmJavaScriptOptions
+        {
+            Limits = WasmLimits.Default with { MaxModuleSize = (8 * slow.Length + padded.Length) / 2 + 100_000 },
+        };
+        var engine = new ScriptEngine();
+        JsRealm frame = engine.CreateRealm();
+        WasmJavaScript.Install(engine.MainRealm, options);
+        WasmJavaScript.Install(frame, options);
+        engine.MainRealm.DefineData(engine.MainRealm.Global, "slow", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(slow)));
+        engine.MainRealm.DefineData(engine.MainRealm.Global, "padded", JsValue.FromObject(engine.MainRealm.NewArrayBuffer((byte[])padded.Clone())));
+        frame.DefineData(frame.Global, "padded", JsValue.FromObject(frame.NewArrayBuffer(padded)));
+        Run(engine, "var out = []; const go = b => WebAssembly.compile(b).then(() => out.push('ok'), e => out.push(e.name)); " +
+            "for (let i = 0; i < 8; i++) go(slow)");
+        frame.Evaluate("WebAssembly.compile(padded); 0", cancellationToken: Test);
+        engine.ReleaseRealm(frame);
+
+        Run(engine, "go(padded)");
+        engine.Idle();
+        Assert.Equal("ok,ok,ok,ok,ok,ok,ok,ok,ok", Read(engine, "out.join()"));
+        Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
+    }
+
     // Turns stop inside a body and go on there; the error is still that of the first function that has one.
     [Fact]
     public async Task ABackgroundCompileReportsWhatCompileDoes()

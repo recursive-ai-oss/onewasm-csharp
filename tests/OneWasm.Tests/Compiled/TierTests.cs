@@ -186,6 +186,31 @@ public class TierTests
         Assert.Equal(7, instance.Call("down", 7).AsInt32());
     }
 
+    // "r" is compiled and "large" is too large to be, and they call each other, so every level changes tier twice.
+    [Fact]
+    public void CompiledCodeIsStillEnteredFarPastTheFirstChangesOfTier()
+    {
+        string padding = string.Concat(Enumerable.Repeat("local.get 0 drop ", 12_000));
+        WasmStore store = Store(WasmExecutionMode.Eager);
+        int compiledFrames = 0;
+        var imports = new WasmImports().Add("h", "bottom", store.CreateFunction(
+            () => { compiledFrames = new StackTrace().GetFrames().Count(frame => frame.GetMethod()?.Name == "wasm"); }));
+        WasmInstance instance = Wat.Load($"""
+            (module (import "h" "bottom" (func $bottom)) (global $never (mut i32) (i32.const 0))
+              (func $r (export "r") (param i32) (result i32)
+                (if (result i32) (local.get 0) (then (call $large (i32.sub (local.get 0) (i32.const 1))))
+                  (else (call $bottom) (i32.const 7))))
+              (func $large (export "large") (param i32) (result i32)
+                (if (global.get $never) (then {padding}))
+                (call $r (local.get 0))))
+            """, imports, store);
+
+        OnThread(8 * 1024 * 1024, () => Assert.Equal(7, instance.Call("r", 100).AsInt32()));
+
+        Assert.Null(instance.GetFunction("large").Compiled);
+        Assert.InRange(compiledFrames, 101, int.MaxValue);
+    }
+
     [Fact]
     public void VeryLargeFunctionsStayInterpreted()
     {
@@ -329,6 +354,7 @@ public class TierTests
         store.Requests.Waiting = CompileRequests.MaxWaiting;
         Assert.Equal(7, instance.Call("f").AsInt32());
         Assert.False(instance.GetFunction("f").Code!.Tiering.Entry.Requested);
+        Assert.Equal(0, store.CompiledBytes);
     }
 
     [Fact]

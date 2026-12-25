@@ -7,14 +7,22 @@ internal sealed class CompileOwner
 
     // One entry for each worker a compile wants, and the turns being taken. Read and changed under the
     // scheduler's lock only.
-    internal readonly LinkedList<WasmStreamingCompiler> Turns = new();
+    internal readonly PriorityQueue<WasmStreamingCompiler, long> Turns = new();
+
+    // How many turns may wait before those of closed compiles are swept out.
+    internal int SweepAt = FirstSweep;
+    internal const int FirstSweep = 64;
+
+    // The compiles it has asked for, which numbers them.
+    internal long Made;
     internal int Running;
 }
 
 /// <summary>
 /// Runs every background compile of the process in turns of a few milliseconds, holding no thread between them.
-/// Owners take turns in rotation, so that one with many large modules waiting delays another's compile by little;
-/// an owner's own compiles run in the order they were started. At most <see cref="Limit"/> turns run at once,
+/// Owners take turns in rotation, so that one with many large modules waiting delays another's compile by little.
+/// An owner's own threads go to the compile that comes first by <see cref="WasmStreamingCompiler.Priority"/>, so
+/// that its compiles finish one after another and not all at the end. At most <see cref="Limit"/> turns run at once,
 /// and one more for an owner that has none running: not every step of a compile can pause, so however long one
 /// owner's steps take, a thread is left for the next.
 /// </summary>
@@ -59,7 +67,7 @@ internal static class CompileScheduler
     {
         lock (Gate)
         {
-            Put(owner, compiler, first: false);
+            Put(owner, compiler);
             if (MayRun(owner))
             {
                 Hire();
@@ -67,21 +75,40 @@ internal static class CompileScheduler
         }
     }
 
-    private static void Put(CompileOwner owner, WasmStreamingCompiler compiler, bool first)
+    private static void Put(CompileOwner owner, WasmStreamingCompiler compiler)
     {
         if (owner.Turns.Count == 0)
         {
             Ready.AddLast(owner);
         }
+        else if (owner.Turns.Count >= owner.SweepAt)
+        {
+            Sweep(owner);
+        }
 
-        if (first)
+        owner.Turns.Enqueue(compiler, compiler.Priority);
+    }
+
+    // A compile given up while it waits leaves its turns behind, and behind older compiles they would pile up for as
+    // long as those take. Looking again only once the queue has doubled costs each Put a constant on average.
+    private static void Sweep(CompileOwner owner)
+    {
+        var live = new List<(WasmStreamingCompiler, long)>();
+        foreach ((WasmStreamingCompiler compiler, long priority) in owner.Turns.UnorderedItems)
         {
-            owner.Turns.AddFirst(compiler);
+            if (!compiler.Closed)
+            {
+                live.Add((compiler, priority));
+            }
         }
-        else
+
+        if (live.Count < owner.Turns.Count)
         {
-            owner.Turns.AddLast(compiler);
+            owner.Turns.Clear();
+            owner.Turns.EnqueueRange(live);
         }
+
+        owner.SweepAt = Math.Max(CompileOwner.FirstSweep, 2 * live.Count);
     }
 
     private static bool MayRun(CompileOwner owner) => owner.Running == 0 || _running < Limit;
@@ -113,10 +140,9 @@ internal static class CompileScheduler
                     owner.Running--;
                     _running--;
 
-                    // It goes on before the owner's later compiles, so that few are half done at a time.
                     if (again)
                     {
-                        Put(owner, compiler!, first: true);
+                        Put(owner, compiler!);
                     }
 
                     if (Environment.TickCount64 >= until)
@@ -134,8 +160,7 @@ internal static class CompileScheduler
                 }
 
                 owner = next.Value;
-                compiler = owner.Turns.First!.Value;
-                owner.Turns.RemoveFirst();
+                compiler = owner.Turns.Dequeue();
                 Ready.Remove(next);
                 if (owner.Turns.Count > 0)
                 {

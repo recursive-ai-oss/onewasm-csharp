@@ -15,11 +15,14 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- Compiled code runs faster where it calls deeply or is entered often: looking for spare stack no longer clears it.
+- An engine's background compiles finish one after another, oldest first, with a small module going ahead of the large ones asked for shortly before it.
 - Background compiles of the whole process share at most five threads, four for any one engine, and the bytes an engine has waiting to be compiled are limited.
 - In OneEcma, WebAssembly's work and memory count against the script's own budget (`Fuel` and `MaxAllocatedBytes`),
   and reaching either ends the run. Needs OneEcma 1.7.0.
 - A run that OneEcma's `Terminate`, `Interrupt`, cancellation or wall clock stops in WebAssembly replays. Of these
   only `Terminate` ends background compiles; after the others their promises settle when the engine runs again.
+- Calls that alternate between compiled and interpreted functions more than 8 deep no longer leave everything further in interpreted. Programs such as Python, whose main loop is too large to compile, start much faster.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
