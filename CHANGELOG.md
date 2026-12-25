@@ -21,6 +21,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - An engine's background compiles finish one after another, oldest first, with a small module going ahead of the large ones asked for shortly before it.
 - Background compiles of the whole process share at most five threads, four for any one engine, and the bytes an engine has waiting to be compiled are limited.
 - Calls that alternate between compiled and interpreted functions more than 8 deep no longer leave everything further in interpreted. Programs such as Python, whose main loop is too large to compile, start much faster.
+- Compiled code takes less IL for a call to a function that is not compiled yet or is reached through the store (about a fifth less at each call), so it takes less of the compiled code allowance.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
