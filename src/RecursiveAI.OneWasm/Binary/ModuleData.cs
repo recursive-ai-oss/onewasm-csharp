@@ -65,7 +65,7 @@ internal sealed class ModuleData
     /// <summary>The start function's index, or -1.</summary>
     public int StartFunction { get; set; } = -1;
 
-    public ElementSegment[] Elements { get; set; } = [];
+    public ElementSegments Elements { get; set; } = null!;
 
     public DataSegment[] Data { get; set; } = [];
 
@@ -106,8 +106,36 @@ internal enum SegmentMode : byte
 /// An element segment. Exactly one of <paramref name="Functions"/> and <paramref name="Expressions"/> is
 /// set. <paramref name="Table"/> and <paramref name="Offset"/> apply to active segments.
 /// </summary>
-internal sealed record ElementSegment(
+// One element segment as decoded from the module's bytes: it has either function indices or expressions.
+internal readonly record struct ElementSegment(
     SegmentMode Mode, WasmValueType Type, int Table, ByteRange Offset, int[]? Functions, ByteRange[]? Expressions);
+
+// The element segments. A segment can be three bytes and a module can have millions, so only where each starts and
+// its type are kept, and it is decoded again when a store instantiates the module.
+internal sealed class ElementSegments(ModuleData module, int count)
+{
+    private readonly int[] _starts = new int[count];
+    private readonly WasmValueType[] _types = new WasmValueType[count];
+
+    public int Length => _starts.Length;
+
+    // The entries of all passive segments, which an instance keeps.
+    public long PassiveEntries { get; private set; }
+
+    public ElementSegment this[int index] => ModuleParser.ReadElement(module, _starts[index], out _);
+
+    public WasmValueType Type(int index) => _types[index];
+
+    public void Add(int index, int start, in ElementSegment segment)
+    {
+        _starts[index] = start;
+        _types[index] = segment.Type;
+        if (segment.Mode == SegmentMode.Passive)
+        {
+            PassiveEntries += segment.Functions?.Length ?? segment.Expressions!.Length;
+        }
+    }
+}
 
 /// <summary>A data segment. <paramref name="Memory"/> and <paramref name="Offset"/> apply to active segments.</summary>
 internal readonly record struct DataSegment(SegmentMode Mode, int Memory, ByteRange Offset, ByteRange Bytes);

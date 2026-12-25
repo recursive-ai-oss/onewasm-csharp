@@ -5,6 +5,7 @@
 - [Memory, globals, tables and linking](#memory-globals-tables-and-linking)
 - [Errors](#errors)
 - [Limits and stopping](#limits-and-stopping)
+- [Running modules you don't trust](#running-modules-you-dont-trust)
 - [The WebAssembly object in OneEcma](#the-webassembly-object-in-oneecma)
 
 ## Modules, stores and instances
@@ -143,6 +144,40 @@ catch (WasmLimitException e)
 `store.Checkpoint` and throw from it.
 
 Limits bound what a module can use; they are no substitute for process isolation where a host needs it.
+
+## Running modules you don't trust
+
+The defaults are meant for programs that trust their modules, or come close to what browsers allow. A module is
+checked, its memory accesses are bounded and a limit ends it with a `WasmLimitException`, but the defaults are
+generous:
+
+| Limit | Default |
+|---|---|
+| `MaxModuleSize` | 256 MiB |
+| `MaxStoreBytes` | 2 GiB, plus an eighth of it for compiled code |
+| `MaxTableElements` | 10,000,000 |
+| `MaxCallDepth` | 20,000 |
+| `MaxWork` | no bound |
+| `MaxExecutionTime` | no bound |
+
+What they do not bound:
+
+- **Time.** An endless loop runs for ever unless you set a limit or call `store.Terminate()`.
+- **Work and time are looked at between steps.** A call and a loop turn count as one unit of work however long
+  they are, and the clock is read every 1,000 units. A loop whose turn is very long can run several seconds past
+  `MaxExecutionTime`. `Terminate` takes effect at the next call or loop turn.
+- **Compiling.** `WasmModule.Compile` is under no store's limit and takes no time limit. A module can keep up to
+  about 50 times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
+  `CancellationToken` to `CompileAsync` to give up on a module.
+- **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, compiled modules and
+  translation in progress come on top, so the process can use several times as much.
+
+For modules from strangers:
+
+- set `MaxExecutionTime`, and call `Terminate` from a timer as a second bound;
+- lower `MaxModuleSize` to what your modules need (a few tens of MiB), and `MaxStoreBytes` (512 MiB, say);
+- run under a memory limit for the process: a container's, or .NET's `DOTNET_GCHeapHardLimit`;
+- in OneEcma, set the engine's wall clock as well, since script has no work or time limit by default either.
 
 ## The WebAssembly object in OneEcma
 

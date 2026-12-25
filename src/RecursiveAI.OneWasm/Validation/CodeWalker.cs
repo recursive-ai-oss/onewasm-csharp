@@ -1113,7 +1113,7 @@ internal sealed partial class CodeWalker(ModuleData module)
                 index = ElementSegment();
                 index2 = Table();
                 valueType = _module.Tables[index2].ElementType;
-                if (!_module.Elements[index].Type.Matches(valueType))
+                if (!_module.Elements.Type(index).Matches(valueType))
                 {
                     throw _reader.Error("type mismatch");
                 }

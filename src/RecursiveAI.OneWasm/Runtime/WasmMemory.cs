@@ -63,6 +63,7 @@ public sealed class WasmMemory : WasmExtern
 
             try
             {
+                _charge.Replacing(Bytes.Length, bytes);
                 var grown = new byte[bytes];
                 Bytes.CopyTo(grown, 0);
                 Bytes = grown;
