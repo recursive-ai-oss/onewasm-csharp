@@ -175,6 +175,8 @@ public sealed partial class WasmStore
             }
         }
 
+        // The search paid for finding the handler; a large payload costs by its size on top.
+        Count(Work.ForSlots(width));
         if (clause.PushesException)
         {
             _references[slot + width] = thrown;

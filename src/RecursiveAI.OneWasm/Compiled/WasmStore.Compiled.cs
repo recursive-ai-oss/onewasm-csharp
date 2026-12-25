@@ -168,7 +168,7 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
-            SetRaised(error, LeaveCompiled(depth, stack));
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             return true;
         }
     }
@@ -326,7 +326,7 @@ public sealed partial class WasmStore
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
             // The frame stays counted, as after a return.
-            SetRaised(error, LeaveCompiled(depth, stack));
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             _depth = depth;
             return true;
         }
@@ -524,7 +524,7 @@ public sealed partial class WasmStore
         Interpret(instance, Enter(callee, instance, fp), fp, stay: true);
         if (_raisedTag is not null && instance.Module.Data.Tags.Length == 0)
         {
-            ThrowRaised();
+            PassRaised();
         }
     }
 

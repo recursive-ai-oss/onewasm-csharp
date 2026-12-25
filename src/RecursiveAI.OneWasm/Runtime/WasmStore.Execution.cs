@@ -190,6 +190,7 @@ public sealed partial class WasmStore
             Array.Clear(_frames, 0, _highFrames);
             Array.Clear(_caught, 0, _caughtCount);
             _caughtCount = 0;
+            _passing = null;
             _highWater = 0;
             _highFrames = 0;
         }

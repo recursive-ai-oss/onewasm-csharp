@@ -35,6 +35,28 @@ public sealed partial class WasmStore
         }
     }
 
+    // An exception on its way through compiled code of modules without tags, as a .NET one, with the steps not yet
+    // counted. Whatever takes it up again counts them together with the frames left on the way: the interpreter walks
+    // all those frames in one search, and a charge cut in two would move checkpoints.
+    private WasmThrownException? _passing;
+    private long _passingSteps;
+
+    private void PassRaised()
+    {
+        WasmThrownException thrown = _raised ?? Materialize(_raisedTag!, _raisedSource);
+        _passing = thrown;
+        _passingSteps = _raisedSteps;
+        ClearRaised();
+        throw thrown;
+    }
+
+    private long TakePassed(WasmThrownException thrown)
+    {
+        long steps = thrown == _passing ? _passingSteps : 0;
+        _passing = null;
+        return steps;
+    }
+
     private void SetRaised(WasmTag tag, WasmThrownException? thrown, int source, long steps)
     {
         _raisedTag = tag;
@@ -72,7 +94,7 @@ public sealed partial class WasmStore
         Dispatch(callee, caller, fp);
         if (_raisedTag is not null)
         {
-            ThrowRaised();
+            PassRaised();
         }
     }
 
@@ -93,7 +115,7 @@ public sealed partial class WasmStore
             _depth = depth;
             _hostStack = stack;
             Settle(stack);
-            SetRaised(thrown, left);
+            SetRaised(thrown, left + TakePassed(thrown));
         }
     }
 
