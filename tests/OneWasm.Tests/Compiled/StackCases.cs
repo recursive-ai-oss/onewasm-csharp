@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using RecursiveAI.OneWasm.Text;
 
@@ -170,6 +171,11 @@ internal static class StackCases
             return Window(count, mode, kilobytes);
         }
 
+        if (shape is "reenter" or "alternate" or "huge")
+        {
+            return Returns(shape, count, mode, kilobytes);
+        }
+
         var thread = new Thread(() => outcome = Recurse(), kilobytes * 1024);
         thread.Start();
         thread.Join();
@@ -225,6 +231,120 @@ internal static class StackCases
                 return $"limit {error.Kind}";
             }
         }
+    }
+
+    // Recursion from many host depths and on several threads, of compiled functions that every so often go out to
+    // the host, which calls in again further down (reenter), or into a function too large to compile, which calls
+    // back (alternate). One store is used on thread after thread, smaller or larger than the one before, while
+    // other stores of the same module run beside it. In "huge", every count-th level of a recursion of small frames
+    // goes through a function too large to be optimised, after calls of it and of a large function that return at
+    // once.
+    private static string Returns(string shape, int count, WasmExecutionMode mode, int kilobytes)
+    {
+        string never = string.Concat(Enumerable.Repeat("(block (br_table 0 (local.get 0))) ", count));
+        string larger = string.Concat(Enumerable.Repeat("(block (br_table 0 (local.get 0))) ", 3900));
+        string next = "(i32.sub (local.get 0) (i32.const 1))";
+        string away = shape == "reenter" ? $"(call $again {next})" : $"(call $large {next})";
+        string deeper = $"(if (result i32) (i32.and (local.get 0) (i32.const 15)) (then (call $r {next})) (else {away}))";
+        string others = "";
+        if (shape == "huge")
+        {
+            never = "";
+            larger = string.Concat(Enumerable.Repeat("(drop (i32.load (local.get 0))) (drop (call $leaf)) ", 1500));
+            deeper = $"(if (result i32) (i32.and (local.get 0) (i32.const {count})) (then (call $r {next})) "
+                + $"(else (drop (call $large (i32.const 0))) (call $mid) (call $large {next})))";
+            others = "(memory 1) (func $leaf (result i32) (i32.const 0)) (func $mid (if (global.get $never) (then "
+                + string.Concat(Enumerable.Repeat("(if (global.get $never) (then unreachable)) ", 426)) + ")))";
+        }
+
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module (import "h" "again" (func $again (param i32) (result i32))) (global $never (mut i32) (i32.const 0))
+              (func $r (export "r") (param i32) (result i32)
+                (if (global.get $never) (then {never}))
+                (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 7))
+                  (else {deeper})))
+              (func $large (param i32) (result i32)
+                (if (global.get $never) (then {larger}))
+                (if (result i32) (local.get 0) (then (call $r (local.get 0))) (else (i32.const 7))))
+              {others})
+            """));
+        string? wrong = null;
+
+        (WasmStore, WasmFunction) Load()
+        {
+            var store = new WasmStore { ExecutionMode = mode };
+            WasmInstance? instance = null;
+            var imports = new WasmImports().Add("h", "again", store.CreateFunction(
+                (int n) => instance!.GetFunction("r").Invoke(n)[0].AsInt32()));
+            instance = store.Instantiate(module, imports);
+            return (store, instance.GetFunction("r"));
+        }
+
+        // The host's own frames, so that calls come in from every depth.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void Below(int frames, Action action)
+        {
+            Span<byte> used = stackalloc byte[1024];
+            used[frames % used.Length] = 1;
+            if (frames == 0 || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            {
+                action();
+            }
+            else
+            {
+                Below(frames - 1, action);
+            }
+
+            GC.KeepAlive(used[0]);
+        }
+
+        void Call(WasmFunction function, int size, int frames)
+        {
+            var thread = new Thread(() => Below(frames, () =>
+            {
+                foreach (int depth in (ReadOnlySpan<int>)[40, 700, 20_000])
+                {
+                    try
+                    {
+                        int result = function.Invoke(depth)[0].AsInt32();
+                        wrong = result == 7 ? wrong : $"{result}";
+                    }
+                    catch (WasmLimitException error) when (error.Kind == WasmLimitKind.CallDepth)
+                    {
+                    }
+                }
+            }), size * 1024);
+            thread.Start();
+            thread.Join();
+        }
+
+        (WasmStore _, WasmFunction shared) = Load();
+        // Compiled ahead on a large thread, or the sweep would run while another thread is still compiling: in the
+        // eager mode everything is there when this returns.
+        Call(shared, 8192, 0);
+        if (shape == "huge" && mode == WasmExecutionMode.Eager && RecursiveAI.OneWasm.Runtime.Compiled.Emitter.KnowsUnoptimisedFrames
+            && shared.Instance!.Functions[2].Compiled is not { Unoptimised: true })
+        {
+            return "the huge function was not compiled as one";
+        }
+
+        var beside = Enumerable.Range(1, 3).Select(i => new Thread(() =>
+        {
+            (WasmStore _, WasmFunction own) = Load();
+            for (int frames = 0; frames < 200; frames += 40)
+            {
+                Call(own, kilobytes * i, frames);
+            }
+        })).ToArray();
+        Array.ForEach(beside, t => t.Start());
+        for (int frames = 0; frames < 1200; frames += 23)
+        {
+            Call(shared, frames % 2 == 0 ? kilobytes : kilobytes * 4, frames);
+        }
+
+        Array.ForEach(beside, t => t.Join());
+
+        return wrong ?? "7 swept";
     }
 
     // A small recursion down to near the end of the stack; there a function with a large figure and a small frame,

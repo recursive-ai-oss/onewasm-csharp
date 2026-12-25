@@ -14,10 +14,15 @@ internal sealed class CompileRequests
     public volatile bool Stopped;
 }
 
-/// <summary>Background compiling: a queue drained by at most two thread-pool workers, however many stores ask.</summary>
+/// <summary>
+/// Background compiling: a queue drained by at most two thread-pool workers, however many stores ask, and by one
+/// where there are fewer than four processors.
+/// </summary>
 internal static class CompileQueue
 {
-    private const int MaxWorkers = 2;
+    // With two or three processors, a second worker takes time from the thread that runs the module, and two
+    // .NET compilations at once slow each other enough that no more gets compiled.
+    private static readonly int MaxWorkers = Math.Clamp(Environment.ProcessorCount / 2, 1, 2);
 
     private static readonly ConcurrentQueue<Action> Pending = new();
     private static int _workers;

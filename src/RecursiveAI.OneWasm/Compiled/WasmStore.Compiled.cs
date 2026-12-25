@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime;
 using RecursiveAI.OneWasm.Runtime.Compiled;
@@ -97,6 +98,11 @@ public sealed partial class WasmStore
     internal static bool DefaultCompileLoopsAtOnce { get; set; }
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
+
+    private bool CompilesInBackground => CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
+
+    // Only this store's thread adds to the count, so there is still room when it asks.
+    private bool QueueIsFull => Volatile.Read(ref _requests.Waiting) >= CompileRequests.MaxWaiting;
 
     // Asked at every call the interpreter makes. Its loop is a method so large that the .NET compiler stops inlining
     // on its own before it gets there, and would leave this a call.
@@ -261,6 +267,16 @@ public sealed partial class WasmStore
 
         ModuleData module = instance.Module.Data;
         CompiledBody? body = unit.Body;
+
+        // Nothing is paid for code that cannot be asked for now, or is already on its way: what it could come to is
+        // many times what it takes, and held for everything a large program is waiting for, it would use up the
+        // allowance. A store that finds another's request pays when the code is there. This also keeps the calls
+        // made while waiting cheap.
+        if (body is null && (unit.Requested || (CompilesInBackground && QueueIsFull)))
+        {
+            return null;
+        }
+
         if (!paid.TryGetValue(unit, out long charged))
         {
             charged = body?.Bytes
@@ -387,13 +403,8 @@ public sealed partial class WasmStore
             return;
         }
 
-        bool background = CompileInBackground && ExecutionMode != WasmExecutionMode.Eager;
+        bool background = CompilesInBackground;
         CompileRequests requests = _requests;
-        if (background && Volatile.Read(ref requests.Waiting) >= CompileRequests.MaxWaiting)
-        {
-            return;
-        }
-
         // Compiling on this thread takes stack of its own, and code may be asked for deep in a recursion.
         if (!background && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
@@ -501,10 +512,98 @@ public sealed partial class WasmStore
     }
 
     // Whether there is room for more than the interpreter and the host need: direct calls stop while there
-    // still is, so that what they hand over to can run as it would without them. With the look the caller has
-    // made, which also covers the room this takes, it ensures 192 KB, 80 KB in a 32-bit process.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    // still is, so that what they hand over to can run as it would without them. It asks
+    // TryEnsureSufficientExecutionStack from below a frame of its own of at least 64 KB (16 KB in a 32-bit
+    // process), so with the look the caller has made, which also covers that frame, 192 KB are free (80 KB).
+    //
+    // Clearing such a frame costs about a microsecond, too much for each climb. The .NET compiler clears declared
+    // locals, but not the temporary it makes for a struct that a call returns, so LookBelowSpare has one for a call
+    // that is never made. .NET promises no such temporary: each process first counts how many of these frames fit
+    // on a thread of known size, and where more fit than frames that large would, clears the room as before.
     private static bool HasRoomToSpare()
+    {
+        int known = s_spareFrame;
+        if (known == 0)
+        {
+            // Threads that come here together each find the same answer.
+            s_spareFrame = known = SpareFrameIsThere() ? 1 : -1;
+        }
+
+        return known > 0 ? LookBelowSpare(0) != 0 : ClearSpare();
+    }
+
+    // A quarter more than is needed, so that the count below can tell a frame of the needed size from a smaller
+    // one without knowing what a new thread has already used.
+    private const int SpareBytes64 = 80 * 1024;
+    private const int SpareBytes32 = 20 * 1024;
+
+    // 0 until known, 1 when LookBelowSpare has its frame, -1 when it does not.
+    private static volatile int s_spareFrame;
+
+    // Never set: the .NET compiler cannot know that, and so keeps the call and the temporary for its result.
+    private static volatile bool s_spareWanted;
+
+    // The looks that succeed, one below another's frame, up to one more than further.
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static int LookBelowSpare(int further)
+    {
+        if (s_spareWanted && (Environment.Is64BitProcess ? Spare64().First : Spare32().First) != 0)
+        {
+            return 0;
+        }
+
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            return 0;
+        }
+
+        return further == 0 ? 1 : 1 + LookBelowSpare(further - 1);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Room64 Spare64() => default;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Room32 Spare32() => default;
+
+    // Nests looks on a thread of known size, until one fails for want of stack: with n that succeeded, n + 1 frames
+    // and a look did not fit, so each takes more than 1 MB (256 KB) less what the thread had used, over n + 1. For
+    // n at most 14 that is at least the 64 KB (16 KB) needed, the use being under 64 KB (16 KB). Frames of the size
+    // asked for give 12. A count far below that means the thread did not get its size, and more than 14 that the
+    // frames are smaller or the thread larger: both end in clearing.
+    internal static bool SpareFrameIsThere()
+    {
+        int room = Environment.Is64BitProcess ? 1024 * 1024 : 256 * 1024;
+        int look = Environment.Is64BitProcess ? 128 * 1024 : 64 * 1024;
+        int fitted = 0;
+        try
+        {
+            var thread = new Thread(() => fitted = LookBelowSpare(64), look + room);
+            thread.Start();
+            thread.Join();
+        }
+        catch (Exception error) when (error is OutOfMemoryException or ThreadStartException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+
+        return fitted is >= 10 and <= 14;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = SpareBytes64)]
+    private struct Room64
+    {
+        public byte First;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = SpareBytes32)]
+    private struct Room32
+    {
+        public byte First;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ClearSpare()
     {
         // Half of what the look before it found; in a 32-bit process, a quarter.
         Span<byte> spare = stackalloc byte[Environment.Is64BitProcess ? 64 * 1024 : 16 * 1024];
