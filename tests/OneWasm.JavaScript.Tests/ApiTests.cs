@@ -369,6 +369,40 @@ public class ApiTests
         Assert.Equal(131072, replay.Value.AsNumber);
     }
 
+    // Long code in direct calls and compiled loops, enough of it for the engine to look for a stop many times.
+    private const string LongWork = """
+        (module
+          (func $mix (param i32) (result i32)
+            STEPS local.get 0)
+          (func (export "run") (param i32) (result i32) (local i32)
+            (loop $l
+              local.get 0 call $mix local.set 0
+              STEPS
+              (br_if $l (i32.lt_u (local.tee 1 (i32.add (local.get 1) (i32.const 1))) (i32.const 300000))))
+            local.get 0))
+        """;
+
+    [Theory]
+    [InlineData(WasmExecutionMode.Eager, WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager)]
+    [InlineData(WasmExecutionMode.Auto, WasmExecutionMode.InterpreterOnly)]
+    public void ARunRecordedInOneModeReplaysInAnother(WasmExecutionMode recorded, WasmExecutionMode replayed)
+    {
+        string steps = string.Concat(Enumerable.Repeat("local.get 0 i32.const 13 i32.mul i32.const 7 i32.add local.set 0 ", 40));
+        byte[] module = WasmText.ToBinary(LongWork.Replace("STEPS", steps, StringComparison.Ordinal));
+        ScriptEngine engine = Engine(mode: recorded);
+        string result = Run(engine, $"new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([{string.Join(',', module)}]))).exports.run(1)");
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(
+            engine.RecordLog,
+            new ReplayOptions { Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { ExecutionMode = replayed }) },
+            TestContext.Current.CancellationToken);
+        Assert.Null(replay.Exception);
+        Assert.Null(replay.Limit);
+        Assert.Equal(result, engine.ToDisplayString(replay.Value));
+    }
+
     [Fact]
     public async Task ARunReplays()
     {

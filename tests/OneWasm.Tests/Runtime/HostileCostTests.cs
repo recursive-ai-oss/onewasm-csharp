@@ -50,8 +50,8 @@ public class HostileCostTests
         Assert.InRange(before - store.RemainingWork, 1000, 1010);
     }
 
-    // A turn of a million divisions: the clock used to be read after a thousand turns. The bound is far above
-    // what a slow machine needs and far below what that took.
+    // A turn of a million divisions takes some milliseconds, so a clock read every thousand turns would be seconds
+    // late. The bound allows a busy machine several times what the first call needs to translate the function.
     [Theory]
     [InlineData(WasmExecutionMode.InterpreterOnly)]
     [InlineData(WasmExecutionMode.Eager)]
@@ -64,7 +64,7 @@ public class HostileCostTests
         {
             long start = Stopwatch.GetTimestamp();
             Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => instance.GetFunction("f").Invoke()).Kind);
-            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(10));
+            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(2.5));
         }
     }
 
