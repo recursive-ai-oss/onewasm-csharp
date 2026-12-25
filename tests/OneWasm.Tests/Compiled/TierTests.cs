@@ -89,33 +89,6 @@ public class TierTests
         Assert.Null(instance.GetFunction("f").Compiled);
     }
 
-    // Compiled code leaves an operand where it is until something needs it in its own local. What has been read
-    // from a local, or computed, must be the value of that moment whatever is written afterwards.
-    [Theory]
-    [InlineData("local.get 0 (local.set 0 (i32.const 7)) local.get 0 i32.sub")]
-    [InlineData("local.get 0 local.get 0 (local.set 0 (i32.const 9)) i32.add local.get 0 i32.add")]
-    [InlineData("(local.tee 0 (i32.const 5)) (local.set 0 (i32.const 6)) local.get 0 i32.sub")]
-    [InlineData("local.get 0 (i32.add (local.get 0) (i32.const 1)) local.set 0 local.get 0 i32.sub")]
-    [InlineData("(i32.mul (local.get 0) (i32.const 3)) (block (br_if 0 (local.get 0)) (local.set 0 (i32.const 2))) local.get 0 i32.add")]
-    [InlineData("(i32.mul (local.get 0) (i32.const 3)) local.get 0 (i32.add (local.get 0) (i32.const 4)) (if (param i32 i32) (result i32) (then i32.sub) (else i32.add))")]
-    [InlineData("(block (result i32) (i32.add (local.get 0) (i32.const 2)) (br_if 0 (local.get 0)) drop (i32.const 1))")]
-    [InlineData("local.get 0 (local.set 1 (v128.const i64x2 1 2)) local.get 1 (local.set 1 (v128.const i64x2 3 4)) i64x2.extract_lane 1 i32.wrap_i64 i32.add")]
-    [InlineData("local.get 1 drop (i32.add (local.get 0) (local.get 0))")]
-    [InlineData("local.get 0 (try (do (local.set 0 (i32.const 11)) (throw $e)) (catch $e)) local.get 0 i32.sub")]
-    [InlineData("local.get 0 (block $h (try_table (catch_all $h) (local.set 0 (i32.const 13)) (throw $e))) local.get 0 i32.sub")]
-    public void OperandsKeepTheValueTheyWereReadWith(string body)
-    {
-        string text = $"(module (tag $e) (func (export \"f\") (param i32) (result i32) (local v128) {body}))";
-        WasmInstance expected = Wat.Load(text, store: Store(WasmExecutionMode.InterpreterOnly));
-        WasmInstance actual = Wat.Load(text, store: Store(WasmExecutionMode.Eager));
-        foreach (int value in (ReadOnlySpan<int>)[0, 1, -1, 1000])
-        {
-            Assert.Equal(expected.Call("f", value), actual.Call("f", value));
-        }
-
-        Assert.NotNull(actual.GetFunction("f").Compiled);
-    }
-
     private static WasmStore Store(WasmExecutionMode compilation, WasmLimits? limits = null) =>
         new(limits) { ExecutionMode = compilation, CompileInBackground = false };
 

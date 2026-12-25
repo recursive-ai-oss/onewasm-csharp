@@ -10,8 +10,8 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 
 /// <summary>
 /// Turns what the decoder reports into the IL of one <see cref="DynamicMethod"/>. Every WebAssembly local is an
-/// IL local, and so is every operand slot, one for each type it has held, and the JIT allocates registers across
-/// them. Between instructions an operand can be left elsewhere, to keep the IL small (see <see cref="Flush"/>). The frame's slots are used only to take the
+/// IL local, and so is every operand slot, one for each type it has held: the IL stack is empty between
+/// instructions, and the JIT allocates registers across them. The frame's slots are used only to take the
 /// arguments, to call, to return, and to hold what a loop has while the store does its own work.
 /// </summary>
 [RequiresDynamicCode("Emits IL.")]
@@ -93,13 +93,6 @@ internal sealed partial class IlCompiler
     private readonly Dictionary<(int Slot, Type Type), LocalBuilder> _operands = [];
     private readonly LocalBuilder? _memory;
 
-    // Where the operands are that have not reached their locals. One that is a local's value or a constant has no IL
-    // yet; _lazy lists those slots, lowest first. At most one result is still on the IL stack, at _onStack.
-    private readonly Pending[] _pending;
-    private readonly ulong[] _pendingValue;
-    private readonly List<int> _lazy = [];
-    private int _onStack = -1;
-
     private LocalBuilder[] _locals = [];
     private WasmValueType[] _localTypes = [];
     private int[] _localSlots = [];
@@ -122,8 +115,6 @@ internal sealed partial class IlCompiler
         _hasMemory = module.Memories.Length != 0;
         _raises = module.Tags.Length != 0;
         _types = new WasmValueType[code.FrameSlots + 1];
-        _pending = new Pending[_types.Length];
-        _pendingValue = new ulong[_types.Length];
         _signature = Signature(module, functionIndex);
         _delegateType = loop < 0 ? DirectType(_signature) : null;
 
@@ -154,13 +145,11 @@ internal sealed partial class IlCompiler
         _memory = _hasMemory ? _il.DeclareLocal(typeof(byte[])) : null;
     }
 
-    private void LoadStore() => LoadArgument(_first);
+    private void LoadStore() => _il.Emit(OpCodes.Ldarg, (short)_first);
 
-    private void LoadInstance() => LoadArgument(_first + 1);
+    private void LoadInstance() => _il.Emit(OpCodes.Ldarg, (short)(_first + 1));
 
-    private void LoadFrame() => LoadArgument(_first + 2);
-
-    private void LoadArgument(int index) => _il.Emit(OpCodes.Ldarg, (short)index);
+    private void LoadFrame() => _il.Emit(OpCodes.Ldarg, (short)(_first + 2));
 
     // Returns with a zero, where the method returns a value and nothing will look at it.
     private void ReturnNothing()
@@ -453,115 +442,13 @@ internal sealed partial class IlCompiler
         return local;
     }
 
-    // Puts an operand on the IL stack. One that is already there is taken as it is, so it has to be the first
-    // operand its instruction loads (see FirstOperand).
-    private void Load(int slot, WasmValueType type)
-    {
-        if (slot == _onStack)
-        {
-            _onStack = -1;
-            return;
-        }
-
-        switch (_pending[slot])
-        {
-            case Pending.Local:
-                _il.Emit(OpCodes.Ldloc, _locals[(int)_pendingValue[slot]]);
-                break;
-            case Pending.Constant:
-                LoadConstant(type, _pendingValue[slot]);
-                break;
-            default:
-                _il.Emit(OpCodes.Ldloc, Operand(slot, type));
-                break;
-        }
-    }
+    private void Load(int slot, WasmValueType type) => _il.Emit(OpCodes.Ldloc, Operand(slot, type));
 
     // Pops the IL stack into an operand slot.
     private void Push(int slot, WasmValueType type)
     {
-        Discard(slot);
         _types[slot] = type;
         _il.Emit(OpCodes.Stloc, Operand(slot, type));
-    }
-
-    // Leaves a result on the IL stack, for the next instruction to take from there. Only for an instruction that
-    // emits nothing after it: no branch may be taken, and nothing may look for the value in its local.
-    private void Leave(int slot, WasmValueType type)
-    {
-        Discard(slot);
-        _types[slot] = type;
-        _onStack = slot;
-    }
-
-    // Notes an operand that needs no IL until something wants it.
-    private void Defer(int slot, WasmValueType type, Pending kind, ulong value)
-    {
-        Discard(slot);
-        _types[slot] = type;
-        _pending[slot] = kind;
-        _pendingValue[slot] = value;
-        _lazy.Add(slot);
-    }
-
-    // Forgets the operands from this slot up, which have been consumed.
-    private void Discard(int from)
-    {
-        if (_onStack >= from)
-        {
-            _il.Emit(OpCodes.Pop);
-            _onStack = -1;
-        }
-
-        while (_lazy.Count != 0 && _lazy[^1] >= from)
-        {
-            _pending[_lazy[^1]] = Pending.None;
-            _lazy.RemoveAt(_lazy.Count - 1);
-        }
-    }
-
-    private void Spill()
-    {
-        if (_onStack >= 0)
-        {
-            _il.Emit(OpCodes.Stloc, Operand(_onStack, _types[_onStack]));
-            _onStack = -1;
-        }
-    }
-
-    // Writes a deferred operand to its local. What is on the IL stack stays where it is.
-    private void Materialize(int slot)
-    {
-        Load(slot, _types[slot]);
-        _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
-        _pending[slot] = Pending.None;
-    }
-
-    // Every operand to its local, and the IL stack empty. This is what all control flow, calls and every
-    // instruction not listed in Instruction find, so that only straight runs of simple instructions differ.
-    private void Flush()
-    {
-        Spill();
-        foreach (int slot in _lazy)
-        {
-            Materialize(slot);
-        }
-
-        _lazy.Clear();
-    }
-
-    // Before a local changes: operands that stand for its old value take it now.
-    private void SaveAliases(int local)
-    {
-        for (int i = _lazy.Count - 1; i >= 0; i--)
-        {
-            int slot = _lazy[i];
-            if (_pending[slot] == Pending.Local && _pendingValue[slot] == (ulong)local)
-            {
-                Materialize(slot);
-                _lazy.RemoveAt(i);
-            }
-        }
     }
 
     private void Int(int value) => _il.Emit(OpCodes.Ldc_I4, value);
@@ -734,9 +621,6 @@ internal sealed partial class IlCompiler
     // Not inlined as a loop turn's count is: a long function has many of these, and they would grow its frame.
     private void Charge()
     {
-        // A value left on the IL stack across a call would get a temporary of the .NET compiler's own, in a frame
-        // whose figures count only what is emitted.
-        Spill();
         LoadStore();
         CallStore("ChargeStretch");
     }
@@ -763,7 +647,7 @@ internal sealed partial class IlCompiler
         {
             if (_delegateType is not null)
             {
-                LoadArgument(_first + 3 + i);
+                _il.Emit(OpCodes.Ldarg, (short)(_first + 3 + i));
             }
             else
             {
@@ -888,7 +772,7 @@ internal sealed partial class IlCompiler
         Require(info.Results);
         var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel(), Inside = _region };
         SetBlock(info.Depth, block);
-        Condition(info.ConditionSlot);
+        Load(info.ConditionSlot, WasmValueType.I32);
         _il.Emit(OpCodes.Brfalse, block.Else);
     }
 
@@ -1021,23 +905,9 @@ internal sealed partial class IlCompiler
         }
     }
 
-    // The i32 a branch or an if decides on, on the IL stack above operands that are all where the target looks.
-    private void Condition(int slot)
-    {
-        // A result below the condition has to leave the IL stack before the condition goes on top of it.
-        if (_onStack != slot)
-        {
-            Spill();
-        }
-
-        Load(slot, WasmValueType.I32);
-        Discard(slot);
-        Flush();
-    }
-
     private void BranchIf(int conditionSlot, in BranchInfo branch)
     {
-        Condition(conditionSlot);
+        Load(conditionSlot, WasmValueType.I32);
         if (branch.Depth != 0 && branch.TargetKind != LabelKind.Loop && !Moves(branch))
         {
             _il.Emit(OpCodes.Brtrue, _blocks[branch.Depth].Label);
@@ -1059,7 +929,7 @@ internal sealed partial class IlCompiler
         }
 
         _tableDefault = _il.DefineLabel();
-        Condition(selectorSlot);
+        Load(selectorSlot, WasmValueType.I32);
         _il.Emit(OpCodes.Switch, _table);
         _il.Emit(OpCodes.Br, _tableDefault);
     }
@@ -1070,7 +940,7 @@ internal sealed partial class IlCompiler
         Branch(branch);
     }
 
-    private void LoadConstant(WasmValueType type, ulong bits)
+    private void Constant(int slot, WasmValueType type, ulong bits)
     {
         if (type == WasmValueType.I32)
         {
@@ -1106,6 +976,8 @@ internal sealed partial class IlCompiler
                 _il.Emit(OpCodes.Ldc_R8, value);
             }
         }
+
+        Push(slot, type);
     }
 
     // A call goes straight to the callee's direct method when there is one: the function's own, or one the
@@ -1288,7 +1160,7 @@ internal sealed partial class IlCompiler
             EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
 
-        Leave(slot, type);
+        Push(slot, type);
     }
 
     private void GlobalSet(int slot, WasmValueType type, int index)
@@ -1334,24 +1206,24 @@ internal sealed partial class IlCompiler
                 Load(top - 1, operand);
                 Int(0);
                 _il.Emit(OpCodes.Ceq);
-                Leave(top - 1, result);
+                Push(top - 1, result);
                 return true;
             case Opcode.I64Eqz:
                 Load(top - 1, operand);
                 _il.Emit(OpCodes.Ldc_I8, 0L);
                 _il.Emit(OpCodes.Ceq);
-                Leave(top - 1, result);
+                Push(top - 1, result);
                 return true;
             case Opcode.I32WrapI64:
                 Load(top - 1, operand);
                 _il.Emit(OpCodes.Conv_I4);
-                Leave(top - 1, result);
+                Push(top - 1, result);
                 return true;
             case Opcode.I64ExtendI32S:
             case Opcode.I64ExtendI32U:
                 Load(top - 1, operand);
                 _il.Emit(opcode == Opcode.I64ExtendI32S ? OpCodes.Conv_I8 : OpCodes.Conv_U8);
-                Leave(top - 1, WasmValueType.I64);
+                Push(top - 1, WasmValueType.I64);
                 return true;
         }
 
@@ -1382,7 +1254,7 @@ internal sealed partial class IlCompiler
                 _il.Emit(OpCodes.Ceq);
             }
 
-            Leave(top - 2, result);
+            Push(top - 2, result);
             return true;
         }
 
@@ -1418,7 +1290,7 @@ internal sealed partial class IlCompiler
         }
 
         _il.Emit(arithmetic);
-        Leave(top - 2, operand);
+        Push(top - 2, operand);
         return true;
     }
 
@@ -1464,7 +1336,7 @@ internal sealed partial class IlCompiler
             _il.Emit(OpCodes.Conv_I4);
         }
 
-        Leave(top - 2, type);
+        Push(top - 2, type);
     }
 
     private void Instruction(in InstructionInfo instruction)
@@ -1483,23 +1355,10 @@ internal sealed partial class IlCompiler
             throw new LeftInterpretedException();
         }
 
-        Discard(top);
-        if (!Defers(opcode))
-        {
-            Flush();
-        }
-        else if (opcode is not (Opcode.Nop or Opcode.Drop or Opcode.LocalGet or Opcode.I32Const or Opcode.I64Const
-            or Opcode.F32Const or Opcode.F64Const) && _onStack != FirstOperand(opcode, top))
-        {
-            Spill();
-        }
-
         switch (opcode)
         {
             case Opcode.Nop:
-                break;
             case Opcode.Drop:
-                Discard(top - 1);
                 break;
             case Opcode.Unreachable:
                 Int((int)WasmTrapKind.Unreachable);
@@ -1540,19 +1399,13 @@ internal sealed partial class IlCompiler
             }
 
             case Opcode.LocalGet:
-                Defer(top, type, Pending.Local, (ulong)index);
+                _il.Emit(OpCodes.Ldloc, _locals[index]);
+                Push(top, type);
                 break;
             case Opcode.LocalSet:
             case Opcode.LocalTee:
                 Load(top - FrameLayout.Width(type), type);
-                Discard(top - FrameLayout.Width(type));
-                SaveAliases(index);
                 _il.Emit(OpCodes.Stloc, _locals[index]);
-                if (opcode == Opcode.LocalTee)
-                {
-                    Defer(top - FrameLayout.Width(type), type, Pending.Local, (ulong)index);
-                }
-
                 break;
             case Opcode.GlobalGet:
                 GlobalGet(top, type, index);
@@ -1562,16 +1415,16 @@ internal sealed partial class IlCompiler
                 break;
 
             case Opcode.I32Const:
-                Defer(top, i32, Pending.Constant, instruction.Value);
+                Constant(top, i32, instruction.Value);
                 break;
             case Opcode.I64Const:
-                Defer(top, WasmValueType.I64, Pending.Constant, instruction.Value);
+                Constant(top, WasmValueType.I64, instruction.Value);
                 break;
             case Opcode.F32Const:
-                Defer(top, WasmValueType.F32, Pending.Constant, instruction.Value);
+                Constant(top, WasmValueType.F32, instruction.Value);
                 break;
             case Opcode.F64Const:
-                Defer(top, WasmValueType.F64, Pending.Constant, instruction.Value);
+                Constant(top, WasmValueType.F64, instruction.Value);
                 break;
 
             case Opcode.MemorySize:
@@ -1688,40 +1541,8 @@ internal sealed partial class IlCompiler
         EmitCall(method);
         if (result != default)
         {
-            Leave(first, result);
+            Push(first, result);
         }
-    }
-
-    // The instructions that can follow one another without their operands reaching their locals.
-    private static bool Defers(Opcode opcode) =>
-        opcode is Opcode.Nop or Opcode.Drop or Opcode.LocalGet or Opcode.LocalSet or Opcode.LocalTee
-            or Opcode.GlobalGet or Opcode.GlobalSet or Opcode.I32Const or Opcode.I64Const or Opcode.F32Const
-            or Opcode.F64Const
-        || FirstOperand(opcode, 2) != int.MinValue;
-
-    // The slot of the operand that a numeric instruction, load or store puts on the IL stack first, so that it may be
-    // there already; -1 when something goes under its operands, and int.MinValue for any other instruction.
-    private static int FirstOperand(Opcode opcode, int top) => opcode switch
-    {
-        // A vector takes two slots, so one is never taken from the IL stack here: nothing leaves a vector there.
-        Opcode.LocalSet or Opcode.LocalTee => top - 1,
-        Opcode.GlobalGet or Opcode.GlobalSet => -1,
-        Opcode.I32Eqz or Opcode.I64Eqz or Opcode.I32WrapI64 or Opcode.I64ExtendI32S or Opcode.I64ExtendI32U => top - 1,
-        (>= Opcode.I32Eq and <= Opcode.I32GeU) or (>= Opcode.I64Eq and <= Opcode.F64Ge) or Opcode.I32Add
-            or Opcode.I64Add or Opcode.I32Sub or Opcode.I64Sub or Opcode.I32Mul or Opcode.I64Mul or Opcode.I32And
-            or Opcode.I64And or Opcode.I32Or or Opcode.I64Or or Opcode.I32Xor or Opcode.I64Xor or Opcode.I32Shl
-            or Opcode.I64Shl or Opcode.I32ShrS or Opcode.I64ShrS or Opcode.I32ShrU or Opcode.I64ShrU => top - 2,
-        _ => !Calls.TryGetValue(opcode, out var call) ? int.MinValue
-            : opcode is >= Opcode.I32Load and <= Opcode.I64Store32 ? -1
-            : top - call.Parameters.Length,
-    };
-
-    // Where an operand is while it is not in its local.
-    private enum Pending : byte
-    {
-        None,
-        Local,
-        Constant,
     }
 
     private sealed class LeftInterpretedException : Exception;
@@ -1766,37 +1587,17 @@ internal sealed partial class IlCompiler
 
         public void Instruction(in InstructionInfo instruction) => compiler.Instruction(instruction);
 
-        public void Block(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.BeginBlock(block);
-        }
+        public void Block(in BlockInfo block) => compiler.BeginBlock(block);
 
-        public void Loop(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.BeginLoop(block);
-        }
+        public void Loop(in BlockInfo block) => compiler.BeginLoop(block);
 
         public void If(in BlockInfo block) => compiler.BeginIf(block);
 
-        public void Else(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.BeginElse(block);
-        }
+        public void Else(in BlockInfo block) => compiler.BeginElse(block);
 
-        public void End(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.EndBlock(block);
-        }
+        public void End(in BlockInfo block) => compiler.EndBlock(block);
 
-        public void Branch(in BranchInfo branch)
-        {
-            compiler.Flush();
-            compiler.Branch(branch);
-        }
+        public void Branch(in BranchInfo branch) => compiler.Branch(branch);
 
         public void BranchIf(int conditionSlot, in BranchInfo branch) => compiler.BranchIf(conditionSlot, branch);
 
@@ -1808,30 +1609,15 @@ internal sealed partial class IlCompiler
         {
         }
 
-        public void Try(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.BeginTry(block);
-        }
+        public void Try(in BlockInfo block) => compiler.BeginTry(block);
 
-        public void TryTable(in BlockInfo block)
-        {
-            compiler.Flush();
-            compiler.BeginTryTable(block);
-        }
+        public void TryTable(in BlockInfo block) => compiler.BeginTryTable(block);
 
         public void CatchClause(in CatchInfo clause) => compiler.CatchClause(clause);
 
-        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
-        {
-            compiler.Flush();
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) =>
             compiler.Catch(block, tagIndex, values);
-        }
 
-        public void Delegate(in BlockInfo block, int targetDepth)
-        {
-            compiler.Flush();
-            compiler.Delegate(block, targetDepth);
-        }
+        public void Delegate(in BlockInfo block, int targetDepth) => compiler.Delegate(block, targetDepth);
     }
 }

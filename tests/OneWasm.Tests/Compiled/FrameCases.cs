@@ -182,17 +182,6 @@ internal static class FrameCases
         // The function's own results, which every branch to its end carries.
         yield return Plain("return many", $"(br_if 1 (local.get 1)) {Times("nop ", 90)}");
         yield return Plain("operands", Get("f64"));
-
-        // Operands are written to their locals only when something needs them there: constants, results that are
-        // stacked one on another, and values of a local that is then written.
-        yield return Plain("constant operands", "f64.const 1 ");
-        yield return Plain("result operands", "(i64.add (local.get 2) (local.get 2)) ");
-        yield return Plain("alias", "(local.get 1) (local.set 1 (i32.const 0)) drop ");
-        yield return Plain("tee alias", "(local.tee 1 (i32.const 0)) (local.set 1 (i32.const 1)) drop ");
-        yield return Plain("vector alias", $"{Get("v128")}(local.set 7 (v128.const i64x2 0 0)) drop ");
-        yield return ("aliases", "(local.set 4 (local.get 4)) ", Times(Get("f64"), 300), Times("drop ", 300));
-        yield return ("result chain", "(local.get 1) i32.add ", Get("i32"), "drop ");
-        yield return Plain("result under a condition", "(block (i32.add (local.get 1) (local.get 1)) (br_if 0 (local.get 1)) drop) ");
     }
 
     // One vector instruction, on operands from the locals and with whatever it has after its opcode.
@@ -288,7 +277,7 @@ internal static class FrameCases
             {
                 // As many operands as a frame has room for. The nops add to the function's size, which the IL of a
                 // call with little to pass would otherwise outgrow. Each of the returns carries hundreds of values.
-                string body = name.EndsWith("operands", StringComparison.Ordinal) ? Times(once, count / 4) + "(block) " + Times("drop ", count / 4)
+                string body = name.EndsWith("operands", StringComparison.Ordinal) ? Times(once, count / 4) + Times("drop ", count / 4)
                     : before + Times(once + "nop nop nop nop ", name == "return many" ? count / 30 : count) + after;
                 Compile(output, $"{name} x{count}", Module(name, body), loop: -1);
                 if (name.StartsWith("loop", StringComparison.Ordinal))
@@ -305,7 +294,7 @@ internal static class FrameCases
         {
             // A vector takes two of the frame's slots, so its stack is half as deep.
             string deep = string.Concat(stacked.Select(t => (Type: t, Depth: t == "v128" ? 230 : 460))
-                .Select(s => Times(Get(s.Type), s.Depth) + "(block) " + Times("drop ", s.Depth)));
+                .Select(s => Times(Get(s.Type), s.Depth) + Times("drop ", s.Depth)));
             foreach (int count in (int[])[3000, 1500, 700, 300])
             {
                 Compile(output, $"{name} switches x{count}", Module(name, deep + Times("(block (br_table 0 (local.get 1))) ", count)), loop: -1);
@@ -341,7 +330,7 @@ internal static class FrameCases
             }
 
             int depth = Depths[random.Next(Depths.Length)];
-            string tracked = string.Concat(Types.Select(t => Times(Get(t), depth) + "(block) " + Times("drop ", depth)));
+            string tracked = string.Concat(Types.Select(t => Times(Get(t), depth) + Times("drop ", depth)));
             bool loop = random.Next(3) == 0;
             string[] once = [.. Enumerable.Range(0, Repetitions[random.Next(Repetitions.Length)])
                 .Select(_ => picked[random.Next(picked.Length)])
