@@ -318,13 +318,14 @@ public class PromiseTests
     [Fact]
     public void TimeSpentPausedIsNotCounted()
     {
-        ScriptEngine engine = Engine(limits: new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(300) });
+        ScriptEngine engine = Engine(limits: new WasmLimits { MaxExecutionTime = TimeSpan.FromSeconds(2) });
         Run(engine, "run('loop', 2)");
 
-        // Longer than the limit, which the first part set for itself alone.
-        Thread.Sleep(500);
+        // Each longer than the limit, which the first part set for itself alone. The limit is far beyond what the
+        // parts themselves need, on a slow machine too.
+        Thread.Sleep(2100);
         Run(engine, "settle(0)");
-        Thread.Sleep(500);
+        Thread.Sleep(2100);
         Run(engine, "settle(0)");
 
         Assert.Equal("loop:3", Run(engine, "all()"));

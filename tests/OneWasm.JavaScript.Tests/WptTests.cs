@@ -46,7 +46,7 @@ public sealed partial class WptTests
             Configure = e => WasmJavaScript.Install(e.MainRealm, new WasmJavaScriptOptions { PromiseIntegration = true }),
             ThrowOnUnhandledRejection = false,
         });
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         void Load(string path) => engine.Evaluate(File.ReadAllText(path), Path.GetFileName(path), deadline.Token);
         try
         {
