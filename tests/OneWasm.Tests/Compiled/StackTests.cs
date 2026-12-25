@@ -25,7 +25,7 @@ public class StackTests
         var cases = new TheoryData<string>();
         if (Environment.GetEnvironmentVariable("ONEWASM_STACK_GRID") == "1")
         {
-            foreach (string shape in (ReadOnlySpan<string>)["reenter", "alternate"])
+            foreach (string shape in (ReadOnlySpan<string>)["reenter", "alternate", "tiers"])
             {
                 foreach (int kilobytes in (ReadOnlySpan<int>)[192, 256, 384, 512, 1024])
                 {
@@ -73,6 +73,11 @@ public class StackTests
         cases.Add("reenter 2000 Auto 384 direct return");
         cases.Add("alternate 500 Eager 256 direct return");
         cases.Add("alternate 2000 Auto 384 direct return");
+
+        // A change of tier at every level, far more of them than are made without a look each.
+        cases.Add("tiers 1 Eager 256 direct return");
+        cases.Add("tiers 500 Auto 256 direct return");
+        cases.Add("tiers 2000 Eager 384 direct return");
 
         // Small frames between functions too large to be optimised.
         cases.Add("huge 15 Eager 256 direct return");

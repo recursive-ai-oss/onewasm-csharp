@@ -171,7 +171,7 @@ internal static class StackCases
             return Window(count, mode, kilobytes);
         }
 
-        if (shape is "reenter" or "alternate" or "huge")
+        if (shape is "reenter" or "alternate" or "tiers" or "huge")
         {
             return Returns(shape, count, mode, kilobytes);
         }
@@ -235,7 +235,7 @@ internal static class StackCases
 
     // Recursion from many host depths and on several threads, of compiled functions that every so often go out to
     // the host, which calls in again further down (reenter), or into a function too large to compile, which calls
-    // back (alternate). One store is used on thread after thread, smaller or larger than the one before, while
+    // back (alternate), or that at every level (tiers). One store is used on thread after thread, smaller or larger than the one before, while
     // other stores of the same module run beside it. In "huge", every count-th level of a recursion of small frames
     // goes through a function too large to be optimised, after calls of it and of a large function that return at
     // once.
@@ -247,6 +247,11 @@ internal static class StackCases
         string away = shape == "reenter" ? $"(call $again {next})" : $"(call $large {next})";
         string deeper = $"(if (result i32) (i32.and (local.get 0) (i32.const 15)) (then (call $r {next})) (else {away}))";
         string others = "";
+        if (shape == "tiers")
+        {
+            deeper = away;
+        }
+
         if (shape == "huge")
         {
             never = "";

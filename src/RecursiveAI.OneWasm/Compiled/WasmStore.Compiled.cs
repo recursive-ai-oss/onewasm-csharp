@@ -26,9 +26,10 @@ public sealed partial class WasmStore
     private const int InterpreterStackBytes = 1024;
 
     // Calls between interpreted functions take no host stack, but each change from compiled code to the
-    // interpreter and back does, and which functions are compiled depends on timing. So this many changes, one
-    // inside another, and what is further in stays interpreted: _hostStack at NoCompiledCode refuses it all.
-    private const int MaxTierChanges = 8;
+    // interpreter and back does. Up to this many changes, one inside another, compiled code is entered on the looks
+    // made for any call. Further in, each entry needs a look of its own that finds room to spare (see TryInvoke).
+    // The budget of estimates bounds how many there are: every change counts InterpreterStackBytes of it.
+    private const int FreeTierChanges = 8;
     private const int NoCompiledCode = int.MaxValue / 2;
     private int _tierChanges;
 
@@ -129,13 +130,13 @@ public sealed partial class WasmStore
         }
     }
 
-    // Runs a function just entered in the interpreter, on behalf of compiled code. With stay, or after too many
-    // changes of tier, nothing it calls is compiled code.
+    // Runs a function just entered in the interpreter, on behalf of compiled code. With stay, nothing it calls is
+    // compiled code: _hostStack at NoCompiledCode refuses it all.
     private void Interpret(WasmInstance instance, FunctionCode code, int fp, bool stay)
     {
         int stack = _hostStack;
         EnsureHostStack();
-        _hostStack = stay || _tierChanges >= MaxTierChanges ? NoCompiledCode : stack + InterpreterStackBytes;
+        _hostStack = stay ? NoCompiledCode : stack + InterpreterStackBytes;
         _tierChanges++;
         try
         {
@@ -205,7 +206,13 @@ public sealed partial class WasmStore
         // A method without a direct one, which may call itself through the store, asks for the room a direct call
         // does, at the same steps: what it hands over to at the bottom needs it. One with a direct method does that
         // itself.
-        if (body.Direct is null && stack + body.StackBytes > _hostLimit && !MoreHostStack(stack + body.StackBytes))
+        //
+        // Past FreeTierChanges every entry looks, whatever _hostLimit holds, so nothing rests on what the frames of
+        // the changes above took. The look finds 192 KB free (80 KB in a 32-bit process). Until the next one, there
+        // are only small frames within a step of estimate (16 KB) above here, and at most one larger frame that looks
+        // from inside itself; a change back to the interpreter and a call of the host look for their own 128 KB.
+        if ((_tierChanges >= FreeTierChanges || (body.Direct is null && stack + body.StackBytes > _hostLimit))
+            && !MoreHostStack(stack + body.StackBytes))
         {
             return false;
         }
