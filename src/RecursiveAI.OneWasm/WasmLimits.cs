@@ -4,7 +4,7 @@ namespace RecursiveAI.OneWasm;
 /// Bounds on what a module may make the engine do. The first group applies when a module is compiled, the
 /// rest to a <see cref="WasmStore"/> while it runs. A module may also define at most 1,000,000 types, 10,000
 /// fields in a structure or operands of an <c>array.new_fixed</c>, and chains of 63 supertypes. It may declare at
-/// most 1,000,000 recursion groups, imports, exports, globals or tags each, 100,000 tables and data segments,
+/// most 1,000,000 recursion groups, imports, exports, globals or tags each, 100,000 tables and data segments, 1,000,000 custom sections,
 /// 10,000,000 element segments and entries in one segment, and a function body of at most 7,654,321 bytes (the
 /// limits of the WebAssembly JavaScript Interface). Every count is checked before what it drives is allocated.
 /// </summary>
@@ -43,6 +43,9 @@ public sealed record WasmLimits
     internal const int MaxTags = 1_000_000;
     internal const int MaxTables = 100_000;
     internal const int MaxDataSegments = 100_000;
+
+    // Every one is kept, and a list of tens of millions cannot be grown or copied within a stop. Real modules have a few.
+    internal const int MaxCustomSections = 1_000_000;
     internal const int MaxElementSegments = 10_000_000;
     internal const int MaxElementEntries = 10_000_000;
     internal const int MaxFunctionBodySize = 7_654_321;

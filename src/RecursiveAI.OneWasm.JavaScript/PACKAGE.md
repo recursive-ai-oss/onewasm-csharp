@@ -69,12 +69,11 @@ To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOpti
 collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer`
 larger than the limit ends the run.
 
-Each `WebAssembly.compile` (or `instantiate` with bytes, or a streaming function) of a large module uses up to four
-threads of the thread pool, and the engine does not limit how many run at once. Script that starts many can keep
-every core busy for a long time, and other work on the pool waits. OneEcma's wall clock and `Interrupt` don't end
-these compiles, nor does dropping the engine while `compile` or `instantiate` runs; `Terminate` and
-`CompileCancellation` do. A host can refuse or count compiles with `RefuseCompile`, lower `MaxModuleSize`, cancel
-`CompileCancellation` when a page or worker goes away, and call `Terminate` when it is done with an engine.
+The background compiles of one engine use at most four threads of the thread pool (one fewer than the processors
+where that is less), and those of the whole process one more than that, with engines taking turns, and the bytes an engine has waiting to be compiled are limited to
+twice `MaxModuleSize`, or `MaxStoreBytes` where that is less. OneEcma's wall clock and `Interrupt` don't end these
+compiles; `Terminate` and `CompileCancellation` do, and so does dropping the engine, once .NET has collected it. A
+host can also refuse compiles with `RefuseCompile` or lower `MaxModuleSize`.
 
 Collected objects reach script as objects without properties, and the compile options `builtins: ['js-string']` and
 `importedStringConstants` are accepted. A host with a web platform gets `compileStreaming` and

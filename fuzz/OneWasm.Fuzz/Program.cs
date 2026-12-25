@@ -67,6 +67,12 @@ while (clock.Elapsed < duration)
             throw new InvalidOperationException($"whole: {one}\nin pieces: {streamed}");
         }
 
+        string background = Background(input, limits);
+        if (one != background)
+        {
+            throw new InvalidOperationException($"whole: {one}\nin the background: {background}");
+        }
+
         WasmModule module = WasmModule.Compile(input, limits);
         accepted++;
 
@@ -152,6 +158,19 @@ static string Outcome(byte[] bytes, WasmLimits limits, int threads)
     {
         ModuleData data = ModuleParser.Parse(bytes, limits, default);
         ModuleValidator.Validate(data, threads, chunkBytes: 16, default);
+        return "valid";
+    }
+    catch (WasmException error)
+    {
+        return error.GetType().Name + ": " + error.Message;
+    }
+}
+
+static string Background(byte[] bytes, WasmLimits limits)
+{
+    try
+    {
+        WasmModule.CompileAsync(bytes, limits).GetAwaiter().GetResult();
         return "valid";
     }
     catch (WasmException error)

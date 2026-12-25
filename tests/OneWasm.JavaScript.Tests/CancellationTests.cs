@@ -83,13 +83,13 @@ public sealed class CancellationTests
 
         // Whether or not the module is ready by now, nothing of the page has been told.
         cancel.Cancel();
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal("", Ran(engine, gone));
 
         // A call made afterwards, and the other page.
         gone.Evaluate($"watch({call}); 0", cancellationToken: Test);
         stays.Evaluate("watch(WebAssembly.compile(bytes)); watch(WebAssembly.compileStreaming('whole')); 0", cancellationToken: Test);
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal("", Ran(engine, gone));
         Assert.Equal("fulfilled;fulfilled;", Ran(engine, stays));
     }
@@ -120,7 +120,7 @@ public sealed class CancellationTests
 
         // The compile() ones end inside Cancel; a streaming one's outcome follows from the pool.
         Assert.All(tasks.Take(64), task => Assert.True(task.IsCompletedSuccessfully));
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.All(tasks, task => Assert.True(task.IsCompletedSuccessfully));
         Assert.Equal("", Ran(engine, gone));
     }
@@ -137,7 +137,7 @@ public sealed class CancellationTests
         gone.Evaluate("watch(WebAssembly.compile(bytes)); watch(WebAssembly.compileStreaming('whole')); 0", cancellationToken: Test);
         engine.RunJobs(Test);
         cancel.Cancel();
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal("", Ran(engine, gone));
     }
 
@@ -156,7 +156,7 @@ public sealed class CancellationTests
         Assert.Equal(1, source.Cancels);
 
         gone.Evaluate("watch(WebAssembly.compileStreaming('slow')); 0", cancellationToken: Test);
-        engine.RunUntilIdle(Test);
+        engine.Idle();
         Assert.Equal((1, 1), (source.Accepted, source.Cancels));
     }
 }

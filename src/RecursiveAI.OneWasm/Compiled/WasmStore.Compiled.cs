@@ -244,6 +244,7 @@ public sealed partial class WasmStore
     // The instance pays before the code is made, the most it can come to, and gets the difference back once it
     // is there. Compiled code has its own share of the store's limit, so that it never takes memory the module
     // could use when interpreted; when the share is used up, the function stays interpreted.
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "What is asked of the compiler here is arithmetic.")]
     private CompiledBody? Obtain(WasmInstance instance, FunctionCode code, CompiledUnit unit, int loop)
     {
         Dictionary<CompiledUnit, long> paid = instance.CompiledCharges;
@@ -263,7 +264,7 @@ public sealed partial class WasmStore
         if (!paid.TryGetValue(unit, out long charged))
         {
             charged = body?.Bytes
-                ?? CompiledBody.Cost(CompiledBody.MaxIl(module.Bodies[code.FunctionIndex - module.ImportedFunctionCount].Length, code.FrameSlots));
+                ?? CompiledBody.Cost(IlCompiler.MostIl(code, module.Bodies[code.FunctionIndex - module.ImportedFunctionCount].Length));
             if (!charge.TryGrow(charged))
             {
                 return null;
@@ -282,13 +283,24 @@ public sealed partial class WasmStore
 
             if (body is null)
             {
+                // Compiled here and refused: nothing may ask again, so the charge goes back now.
+                if (unit.Failed && paid.Remove(unit))
+                {
+                    charge.TryGrow(-charged);
+                }
+
                 return null;
             }
         }
 
-        if (body.Bytes < charged)
+        // The way in from a frame can take the code a little past what was paid ahead.
+        if (body.Bytes != charged)
         {
-            charge.TryGrow(body.Bytes - charged);
+            if (!charge.TryGrow(body.Bytes - charged))
+            {
+                return null;
+            }
+
             paid[unit] = body.Bytes;
         }
 

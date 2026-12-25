@@ -12,6 +12,10 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// with, or throws <see cref="JsException"/> with the reason to reject it.
 /// </param>
 /// <returns>The promise.</returns>
+/// <remarks>
+/// A host that drops the job which would call <paramref name="complete"/>, as when it stops a page's script, lets go
+/// of the delegate too: the module bytes counted for the compile are given back once it has been collected.
+/// </remarks>
 public delegate JsValue WasmTaskBridge(JsRealm realm, Func<Task<object>> start, Func<object, JsValue> complete);
 
 /// <summary>Settings of <see cref="WasmJavaScript.Install"/>.</summary>

@@ -220,6 +220,37 @@ public class HostileCostTests
         }
     }
 
+    // Instantiating makes an object for each of these before any code runs.
+    [Theory]
+    [InlineData("(tag)")]
+    [InlineData("(func)")]
+    [InlineData("(export \"#\" (func 0))")]
+    public void MakingAnInstancesObjectsCanBeStopped(string field)
+    {
+        string fields = string.Concat(Enumerable.Range(0, 100_000).Select(i => field.Replace("#", $"{i}")));
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"(module (func) {fields})"));
+
+        // No work reaches a checkpoint.
+        var store = new WasmStore { CheckpointInterval = int.MaxValue };
+        store.Checkpoint = () => throw new TimeoutException();
+        Assert.Throws<TimeoutException>(() => store.Instantiate(module));
+        store.Checkpoint = null;
+        store.Instantiate(module);
+    }
+
+    [Fact]
+    public void TooManyCustomSectionsAreRefused()
+    {
+        byte[] module =
+        [
+            0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0,
+            .. Enumerable.Repeat(new byte[] { 0, 1, 0 }, 1_000_001).SelectMany(s => s),
+        ];
+        WasmLimitException error = Assert.Throws<WasmLimitException>(() => WasmModule.Compile(module));
+        Assert.Equal(WasmLimitKind.Definitions, error.Kind);
+        Assert.Equal(1_000_000, WasmModule.Compile(module.AsSpan(0, module.Length - 3)).CustomSections.Count);
+    }
+
     // Instantiating reads a segment's entries again before any of them is work.
     [Theory]
     [InlineData("(elem func", " $f", 1_500_000)]

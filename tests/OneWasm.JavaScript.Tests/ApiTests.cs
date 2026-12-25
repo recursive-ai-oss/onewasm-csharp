@@ -65,7 +65,7 @@ public class ApiTests
             for (const p of [WebAssembly.compile(Trap), WebAssembly.instantiate(Trap)]) p.catch(e => log.push(e.constructor.name));
             """,
             cancellationToken: TestContext.Current.CancellationToken);
-        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        engine.Idle();
         Assert.Equal("true,CompileError,CompileError,CompileError", Run(engine, "log.join()"));
     }
 
@@ -144,7 +144,7 @@ public class ApiTests
             "CompileError",
             Run(engine, $"try {{ new WebAssembly.Module(new Uint8Array([{bytes}])); 'compiled' }} catch (e) {{ e.name }}"));
         Run(engine, $"var seen; WebAssembly.compile(new Uint8Array([{bytes}])).then(() => seen = 'compiled', e => seen = e.name);");
-        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        engine.Idle();
         Assert.Equal("CompileError", Run(engine, "seen"));
     }
 
@@ -310,7 +310,7 @@ public class ApiTests
               catch (e) { return e.constructor.name; }
               finally { delete Object.prototype.then; }
             })()
-            """, cancellationToken: TestContext.Current.CancellationToken);
+            """, cancellationToken: TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
 
         Assert.Equal("TypeError", engine.ToDisplayString(result));
     }
@@ -346,7 +346,7 @@ public class ApiTests
               instance.exports.run();
               return [...order, module instanceof WebAssembly.Module, Object.isFrozen(instance.exports), instance.exports.run.name].join();
             })()
-            """, cancellationToken: TestContext.Current.CancellationToken);
+            """, cancellationToken: TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
 
         Assert.Equal("returned,read,call,true,true,1", engine.ToDisplayString(result));
     }
@@ -418,7 +418,7 @@ public class ApiTests
               instance.exports.grow();
               globalThis.total = first.byteLength + instance.exports.memory.buffer.byteLength;
             })()
-            """, cancellationToken: TestContext.Current.CancellationToken);
+            """, cancellationToken: TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
 
         Assert.Equal("131072", Run(engine, "total"));
         Assert.Null(engine.RecordLog.NotReplayableReason);

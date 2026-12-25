@@ -51,45 +51,49 @@ public sealed class WasmStreamingSink
     private readonly WasmStreamingCompiler _compiler;
 
     // The WasmModule, the WasmException that says why there is none, or the source's Failure.
-    private readonly TaskCompletionSource<object> _outcome = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<object> _outcome;
+    private readonly PendingCompile _pending;
     private bool _ended;
 
-    internal WasmStreamingSink(JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler)
+    internal WasmStreamingSink(
+        JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler, PendingCompile pending)
     {
+        _pending = pending;
+        _outcome = pending.Outcome;
         _realm = realm;
         _body = body;
         _compiler = compiler;
 
-        // The compiler's task ends by itself on a module too large, and otherwise after Complete.
-        compiler.Completion.ContinueWith(
-            static (task, outcome) =>
-            {
-                var target = (TaskCompletionSource<object>)outcome!;
-                if (task.IsCompletedSuccessfully)
-                {
-                    target.TrySetResult(task.Result);
-                }
-                else if (task.IsCanceled)
-                {
-                    target.TrySetResult(new Failure(JsValue.Undefined));
-                }
-                else if (task.Exception?.InnerException is { } error)
-                {
-                    if (error is WasmException)
-                    {
-                        target.TrySetResult(error);
-                    }
-                    else
-                    {
-                        target.TrySetException(error);
-                    }
-                }
-            },
-            _outcome,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        Forward(compiler.Completion, new WeakReference<TaskCompletionSource<object>>(_outcome));
     }
+
+    // Static, and holding the outcome weakly: the compile is run from a root, which must not hold the realm. The
+    // compiler's task ends by itself on a module too large, and otherwise after Complete.
+    private static void Forward(Task<WasmModule> compiled, WeakReference<TaskCompletionSource<object>> weak) =>
+        compiled.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
+        {
+            if (!weak.TryGetTarget(out TaskCompletionSource<object>? target))
+            {
+                return;
+            }
+
+            if (compiled.IsCompletedSuccessfully)
+            {
+                target.TrySetResult(compiled.Result);
+            }
+            else if (compiled.IsCanceled)
+            {
+                target.TrySetResult(new Failure(JsValue.Undefined));
+            }
+            else if (compiled.Exception!.InnerException is WasmException error)
+            {
+                target.TrySetResult(error);
+            }
+            else
+            {
+                target.TrySetException(compiled.Exception.InnerException!);
+            }
+        });
 
     internal sealed record Failure(JsValue Reason);
 
@@ -148,6 +152,7 @@ public sealed class WasmStreamingSink
         if (!_ended)
         {
             _ended = true;
+            _pending.Expect();
             _compiler.FinishAsync();
         }
     }
