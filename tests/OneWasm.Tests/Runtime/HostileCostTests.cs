@@ -50,8 +50,8 @@ public class HostileCostTests
         Assert.InRange(before - store.RemainingWork, 1000, 1010);
     }
 
-    // A turn of a million divisions: the clock used to be read after a thousand turns. The bound is far above
-    // what a slow machine needs and far below what that took.
+    // A turn of a million divisions takes some milliseconds, so a clock read every thousand turns would be seconds
+    // late. The bound allows a busy machine several times what the first call needs to translate the function.
     [Theory]
     [InlineData(WasmExecutionMode.InterpreterOnly)]
     [InlineData(WasmExecutionMode.Eager)]
@@ -64,7 +64,7 @@ public class HostileCostTests
         {
             long start = Stopwatch.GetTimestamp();
             Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => instance.GetFunction("f").Invoke()).Kind);
-            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(10));
+            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(2.5));
         }
     }
 
@@ -95,6 +95,31 @@ public class HostileCostTests
         Assert.InRange(before - store.RemainingWork, 100, 120);
     }
 
+    // A tail call of two bytes compares all of the callee's results, so they count as steps too.
+    [Fact]
+    public void ValidationPollsDuringTailCallsWithManyResults()
+    {
+        byte[] module = WasmText.ToBinary(
+            $"(module (func $f (result{Times(" i32", 1000)}) unreachable {Times("return_call $f ", 5000)}))");
+        int polls = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.InRange(polls, 4, 6);
+    }
+
+    // Each expression is too short to reach a poll by itself, so they are counted together.
+    [Theory]
+    [InlineData("global", "(global i32 i32.const 1 i32.const 2 i32.add)")]
+    [InlineData("element", "(elem funcref (ref.null func))")]
+    [InlineData("data", "(data (i32.const 0) \"\")")]
+    public void ValidationPollsAcrossConstantExpressions(string kind, string field)
+    {
+        string memory = kind == "data" ? "(memory 1)" : "";
+        byte[] module = WasmText.ToBinary($"(module {memory}{Times(field, 90_000)})");
+        int polls = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.InRange(polls, 2, 5);
+    }
+
     // The calls of the poll are counted in steps, values included, so they are the same every time.
     [Fact]
     public void ValidationPollsAlikeEveryTimeAndCanBeStopped()
@@ -104,12 +129,30 @@ public class HostileCostTests
             $"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {Times("call $make call $take ", 3000)}))");
         int first = 0;
         int second = 0;
-        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => first++, onThisThread: true);
-        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => second++, onThisThread: true);
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => first++, onThisThread: true, TestContext.Current.CancellationToken);
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => second++, onThisThread: true, TestContext.Current.CancellationToken);
         Assert.InRange(first, 4, 8);
         Assert.Equal(first, second);
         Assert.Throws<OperationCanceledException>(() => WasmModule.CompileOwned(
-            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException()));
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException(), cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    // Two bytes of a throw can move a thousand values, and a module can throw and catch for ever.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ThrowingManyValuesCostsMore(WasmExecutionMode mode)
+    {
+        string values = Times(" i64", 800);
+        var store = new WasmStore { ExecutionMode = mode };
+        WasmInstance instance = Wat.Load(
+            $"(module (type $b (func (result{values}))) (tag $t (param{values})) (func (export \"f\") block (type $b) try_table (catch $t 0) {Times("i64.const 0 ", 800)} throw $t end unreachable end {Times("drop ", 800)}))",
+            store: store);
+        long before = store.RemainingWork;
+        instance.GetFunction("f").Invoke();
+
+        // 400 for the values the throw moves and 100 for those the handler takes, and a little for the code.
+        Assert.InRange(before - store.RemainingWork, 500, 550);
     }
 
     // Each element expression is a unit, so that millions of them can be stopped.

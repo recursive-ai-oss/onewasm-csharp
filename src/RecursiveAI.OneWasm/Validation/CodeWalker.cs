@@ -23,6 +23,9 @@ internal sealed partial class CodeWalker(ModuleData module)
     // moves or checks, since an instruction of two bytes can have a thousand of them. A few milliseconds.
     private const long PollSteps = 1 << 20;
 
+    // What a constant expression counts for beside its instructions: setting one up takes far longer than a step.
+    private const long ExpressionSteps = 32;
+
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
 
     // Kept from body to body, so that a module of many small functions polls as often as one large one.
@@ -72,6 +75,19 @@ internal sealed partial class CodeWalker(ModuleData module)
     private bool Live => _frames[_frameCount - 1] is { Reported: true, Unreachable: false };
 
     private int Top => _operandBase + _slots;
+
+    /// <summary>
+    /// Sets what can stop the constant expressions this walker reads. One walker reads all those of a module, so
+    /// that a million short ones are polled as often as one long one.
+    /// </summary>
+    public void StopWith(Action? poll, CancellationToken cancellationToken)
+    {
+        _poll = poll;
+        _cancellation = cancellationToken;
+    }
+
+    /// <summary>Counts one more constant expression.</summary>
+    public void CountExpression() => Spend(ExpressionSteps);
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
     [MethodImpl(Optimized)]
@@ -1296,12 +1312,15 @@ internal sealed partial class CodeWalker(ModuleData module)
         Emit(ref sink, live, opcode, offset, top, valueType, index, index2, value);
     }
 
-    private static bool Match(ImmutableArray<WasmValueType> types, ImmutableArray<WasmValueType> wanted)
+    private bool Match(ImmutableArray<WasmValueType> types, ImmutableArray<WasmValueType> wanted)
     {
         if (types.Length != wanted.Length)
         {
             return false;
         }
+
+        // An instruction of two bytes, a tail call, can compare a thousand values here.
+        Spend(types.Length);
 
         for (int i = 0; i < types.Length; i++)
         {
@@ -1351,8 +1370,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     /// Walks a constant expression that starts at <paramref name="start"/> and reports it like a body without
     /// locals. Returns the position after its <c>end</c>.
     /// </summary>
-    public int Constant<TSink>(
-        int start, int end, WasmValueType type, int globals, ref TSink sink, Action? poll = null)
+    public int Constant<TSink>(int start, int end, WasmValueType type, int globals, ref TSink sink)
         where TSink : struct, IBodySink
     {
         _reader = new Reader(_module.Bytes, start, end) { Features = _module.Features };
@@ -1371,7 +1389,6 @@ internal sealed partial class CodeWalker(ModuleData module)
             LocalSlots = [],
             OperandBase = 0,
         });
-        _poll = poll;
         while (_frameCount != 0)
         {
             Spend(1);

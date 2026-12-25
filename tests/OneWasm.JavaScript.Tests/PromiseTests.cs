@@ -321,7 +321,7 @@ public class PromiseTests
         ScriptEngine engine = Engine(limits: new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(300) });
         Run(engine, "run('loop', 2)");
 
-        // Longer than the limit, so the alarm set for the first part fires while the call is paused.
+        // Longer than the limit, which the first part set for itself alone.
         Thread.Sleep(500);
         Run(engine, "settle(0)");
         Thread.Sleep(500);

@@ -5,8 +5,8 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// further stretch of some hundred instructions (see <see cref="ChargePoints{TSink}"/>). What a single
 /// instruction does in proportion to a number is charged by size on top: a unit for every 64 bytes it
 /// allocates, clears or copies (a table element or a value slot counts as 8), rounded down. The search for an
-/// exception's handler is a unit for each frame, <c>try</c> and clause it looks at, and the values a handler
-/// takes count as slots do. A thread that stays
+/// exception's handler is a unit for each frame, <c>try</c> and clause it looks at; a <c>throw</c> also costs by
+/// the values it moves, a unit for every 64 bytes of them, and the values a handler takes count as slots do. A thread that stays
 /// blocked in a wait pays a unit for every microsecond, counted in slices of 20 ms, so that a budget also ends a
 /// wait that nothing else would; one notified within its first slice pays nothing for the time.
 /// </summary>

@@ -29,13 +29,15 @@ public class RetentionTests
     // The first install of the engine, in a realm that is released before this returns. No inlining, so that
     // nothing of it stays on the stack.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference UseAndRelease(ScriptEngine engine, JsRealm second, bool deferred, string script, bool hostBridge)
+    private static (WeakReference Document, WeakReference Cancellation) UseAndRelease(ScriptEngine engine, JsRealm second, bool deferred, string script, bool hostBridge)
     {
         var document = new Document();
+        var cancellation = new CancellationTokenSource();
         JsRealm first = engine.CreateRealm();
         WasmJavaScript.Install(first, new WasmJavaScriptOptions
         {
             DeferUntilUsed = deferred,
+            CompileCancellation = cancellation.Token,
             RefuseCompile = () => document.ToString() is null ? "" : null,
             StreamingSource = (_, response) => new Body(document is not null && response.AsString == "whole"),
             TaskBridge = hostBridge
@@ -46,7 +48,7 @@ public class RetentionTests
         WasmJavaScript.Install(second);
         first.Evaluate(script, cancellationToken: TestContext.Current.CancellationToken);
         engine.ReleaseRealm(first);
-        return new WeakReference(document);
+        return (new WeakReference(document), new WeakReference(cancellation));
     }
 
     private const string Compile = "WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));";
@@ -71,7 +73,7 @@ public class RetentionTests
     {
         var engine = new ScriptEngine();
         JsRealm second = engine.CreateRealm();
-        WeakReference document = UseAndRelease(engine, second, deferred, script, hostBridge);
+        (WeakReference document, WeakReference cancellation) = UseAndRelease(engine, second, deferred, script, hostBridge);
 
         // A compile that was running when its realm was released ends and is dropped. One whose bytes stop coming
         // never does, so there is nothing to wait for.
@@ -83,7 +85,7 @@ public class RetentionTests
         {
             engine.RunUntilIdle(TestContext.Current.CancellationToken);
         }
-        for (int i = 0; i < 20 && document.IsAlive; i++)
+        for (int i = 0; i < 20 && (document.IsAlive || cancellation.IsAlive); i++)
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
@@ -91,6 +93,7 @@ public class RetentionTests
         }
 
         Assert.False(document.IsAlive);
+        Assert.False(cancellation.IsAlive);
         Assert.Equal("true,true,1", engine.ToDisplayString(second.Evaluate(
             """
             const tag = WebAssembly.JSTag;

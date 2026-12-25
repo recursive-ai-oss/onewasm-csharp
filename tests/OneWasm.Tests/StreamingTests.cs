@@ -251,4 +251,30 @@ public sealed class StreamingTests
         _ = compiler.FinishAsync();
         Assert.Throws<InvalidOperationException>(() => compiler.Append([0]));
     }
+
+    // Two bytes of a call that moves a thousand values are a thousand steps to check, so that a small module takes
+    // many looks. With invalid, a later body fails and the whole module is compiled again at the end.
+    private static byte[] SlowToCheck(bool invalid)
+    {
+        string values = string.Concat(Enumerable.Repeat(" i32", 1000));
+        string calls = string.Concat(Enumerable.Repeat("call $make call $take ", 3000));
+        string last = invalid ? "(func (result i32))" : "";
+        return WasmText.ToBinary($"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {calls}) {last})");
+    }
+
+    // The threads that check bodies, and then the second pass over the whole module, each stop once nothing wants
+    // the module.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAbandonedCompileStopsInEitherPass(bool secondPass)
+    {
+        WasmStreamingCompiler? compiler = null;
+        compiler = new WasmStreamingCompiler(
+            null, WasmFeatures.All, abandoned: () => !secondPass || compiler!.CompiledWhole);
+        compiler.Append(SlowToCheck(invalid: secondPass));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => compiler.FinishAsync());
+        Assert.Equal(secondPass, compiler.CompiledWhole);
+    }
 }
