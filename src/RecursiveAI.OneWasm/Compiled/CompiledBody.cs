@@ -24,6 +24,9 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 internal sealed record CompiledBody(
     CompiledMethod Method, Delegate? Direct, int Bytes, int StackBytes, long SimpleFigure, long FrameBound)
 {
+    /// <summary>Emitted for the .NET compiler's unoptimised mode, with the bound on its frame that goes with it.</summary>
+    public bool Unoptimised { get; init; }
+
     /// <summary>
     /// The largest <see cref="Emitter.SimpleFigure"/> of a function that may be called without a look at the
     /// thread's stack.
@@ -38,6 +41,11 @@ internal sealed record CompiledBody(
     /// </summary>
     public static int MaxIl(int bodyLength, int frameSlots) =>
         (int)Math.Min(MaxIlBytes, 4096 + (32L * bodyLength) + (16L * frameSlots));
+
+    /// <summary>
+    /// The same for unoptimised code, in which every value made is stored and loaded again, which adds to the IL.
+    /// </summary>
+    public static int MaxUnoptimisedIl(int maxIl) => 2 * maxIl;
 
     /// <summary>An estimate of the machine code and metadata of this much IL.</summary>
     public static int Cost(int ilBytes) => 512 + (ilBytes * 6);

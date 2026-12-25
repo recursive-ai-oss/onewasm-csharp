@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using RecursiveAI.OneWasm.Runtime.Compiled;
 
 namespace RecursiveAI.OneWasm.SpecTests;
 
@@ -11,6 +12,9 @@ internal static class CompilationFromEnvironment
     [ModuleInitializer]
     public static void Apply()
     {
+        // ONEWASM_UNOPTIMISED=1 has every compiled function in the form that only huge ones take otherwise.
+        IlCompiler.EmitAllAsUnoptimised = Environment.GetEnvironmentVariable("ONEWASM_UNOPTIMISED") == "1";
+
         if (Environment.GetEnvironmentVariable("ONEWASM_COMPILATION") == "Loops")
         {
             WasmStore.DefaultCallThreshold = int.MaxValue;
