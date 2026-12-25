@@ -187,10 +187,11 @@ public sealed class WasmModule
     /// with <paramref name="onThisThread"/> the calls come at the same places for the same bytes.
     /// </remarks>
     internal static WasmModule CompileOwned(
-        byte[] bytes, WasmLimits limits, WasmFeatures features, Action? poll = null, bool onThisThread = false) =>
+        byte[] bytes, WasmLimits limits, WasmFeatures features, Action? poll = null, bool onThisThread = false,
+        CancellationToken cancellationToken = default) =>
         bytes.Length > limits.MaxModuleSize
             ? Compile(bytes, limits)
-            : Build(bytes, limits, features, default, poll, onThisThread);
+            : Build(bytes, limits, features, cancellationToken, poll, onThisThread);
 
     private static byte[] Copy(ReadOnlySpan<byte> bytes, WasmLimits limits)
     {

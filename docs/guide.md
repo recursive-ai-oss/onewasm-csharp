@@ -411,6 +411,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   WebAssembly.Module` and `validate` while script waits for them. They are looked at every 500,000 units of work.
   `Terminate` also stops the threads that compile for `compile`, `instantiate` and the streaming functions; after
   the other three, which leave the engine usable, they finish their module.
+- When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`:
+  its background compiles stop, and their promises are never settled.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.

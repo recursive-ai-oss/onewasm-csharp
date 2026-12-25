@@ -9,6 +9,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Threads in the C# API: shared memories (`WasmSharedMemory`), atomic instructions, wait and notify (`WasmStore.CanWait`), bounded by `WasmLimits.MaxSharedMemoryReserve`. Script cannot compile modules that use them yet.
 - Several memories per module and 64-bit memories and tables, interpreted; in JavaScript, 64-bit ones take BigInts.
 - Compiling a module while its bytes arrive (`WasmStreamingCompiler`, and `WasmModule.CompileAsync` over a stream or pieces), and `compileStreaming` and `instantiateStreaming` for a host that supplies `WasmJavaScriptOptions.StreamingSource`.
+- `WasmJavaScriptOptions.CompileCancellation`, which a host cancels when a page or worker goes away: what it still compiles stops, and its promises stay unsettled.
 - `WasmJavaScript.GetModule` and `NewModule` send a `WebAssembly.Module` to another engine without compiling it again, as `postMessage` to a worker does.
 - JavaScript Promise Integration: `new WebAssembly.Suspending`, `WebAssembly.promising` and `WebAssembly.SuspendError`, when `WasmJavaScriptOptions.PromiseIntegration` is set (off by default). Under a promising function, code that could be on the stack when it pauses is interpreted. A paused call is charged to `WasmLimits.MaxStoreBytes` until it goes on or nothing can reach it.
 

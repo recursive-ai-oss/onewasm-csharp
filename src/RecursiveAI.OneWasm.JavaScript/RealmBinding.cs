@@ -83,6 +83,7 @@ internal sealed partial class RealmBinding
     private readonly Func<string?>? _refuseCompile;
     private readonly WasmStreamingSource? _streamingSource;
     private readonly bool _promiseIntegration;
+    private readonly CancellationToken _compileCancellation;
 
     private JsObject _compileError = null!;
     private JsObject _linkError = null!;
@@ -141,6 +142,7 @@ internal sealed partial class RealmBinding
         _refuseCompile = options.RefuseCompile;
         _streamingSource = options.StreamingSource;
         _promiseIntegration = options.PromiseIntegration;
+        _compileCancellation = options.CompileCancellation;
     }
 
     public JsObject Namespace { get; private set; } = null!;
