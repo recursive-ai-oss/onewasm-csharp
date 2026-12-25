@@ -53,18 +53,50 @@ public sealed class WasmStreamingSink
     // The WasmModule, the WasmException that says why there is none, or the source's Failure.
     private readonly TaskCompletionSource<object> _outcome;
     private readonly PendingCompile _pending;
+
+    // Cancelled by a stop of the engine's.
+    private readonly CancellationToken _stop;
     private bool _ended;
 
     internal WasmStreamingSink(
-        JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler, PendingCompile pending)
+        JsRealm realm, IWasmStreamingBody body, WasmStreamingCompiler compiler, PendingCompile pending,
+        CancellationToken stop)
     {
+        _stop = stop;
         _pending = pending;
         _outcome = pending.Outcome;
         _realm = realm;
         _body = body;
         _compiler = compiler;
 
-        Forward(compiler.Completion, new WeakReference<TaskCompletionSource<object>>(_outcome));
+        var outcome = new WeakReference<TaskCompletionSource<object>>(_outcome);
+        Forward(compiler.Completion, outcome);
+        EndOnStop(compiler, outcome, stop);
+    }
+
+    // A stream whose bytes stop coming has no work that would notice a stop. The engine's token holds both weakly,
+    // as a stream that never ends must still go with its realm, and the outcome is what the engine waits for, so it
+    // is there for as long as anything does.
+    private static void EndOnStop(
+        WasmStreamingCompiler compiler, WeakReference<TaskCompletionSource<object>> outcome, CancellationToken stop)
+    {
+        CancellationTokenRegistration registration = stop.UnsafeRegister(
+            static state =>
+            {
+                (var waiting, var working) =
+                    ((WeakReference<TaskCompletionSource<object>>, WeakReference<WasmStreamingCompiler>))state!;
+                if (waiting.TryGetTarget(out TaskCompletionSource<object>? target))
+                {
+                    target.TrySetResult(new Failure(JsValue.Undefined));
+                }
+
+                if (working.TryGetTarget(out WasmStreamingCompiler? running))
+                {
+                    running.Cancel();
+                }
+            },
+            (outcome, new WeakReference<WasmStreamingCompiler>(compiler)));
+        compiler.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => registration.Unregister());
     }
 
     // Static, and holding the outcome weakly: the compile is run from a root, which must not hold the realm. The
@@ -108,6 +140,14 @@ public sealed class WasmStreamingSink
     {
         if (_ended || bytes.IsEmpty)
         {
+            return;
+        }
+
+        // A stopped run takes no more, and nothing more is asked of the engine for it.
+        if (_stop.IsCancellationRequested)
+        {
+            Abandon();
+            _body.Cancel();
             return;
         }
 

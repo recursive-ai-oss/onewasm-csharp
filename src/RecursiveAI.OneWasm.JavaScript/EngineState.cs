@@ -15,6 +15,22 @@ internal sealed partial class EngineState
     // calling out (see Work).
     private const int WorkPerStopCheck = 100_000;
 
+    private const int StepsPerLook = 4096;
+
+    // The engine, unless it has been told to stop: then whatever of WebAssembly is running ends here, with nothing
+    // more asked of the engine. It drops what is thrown and ends the run for its own reason (Terminate, Interrupt,
+    // the wall clock or a cancellation), which a replay follows without running this code.
+    private static ScriptEngine? Running(WeakReference<ScriptEngine> weak)
+    {
+        if (!weak.TryGetTarget(out ScriptEngine? engine))
+        {
+            return null;
+        }
+
+        engine.StopToken.ThrowIfCancellationRequested();
+        return engine;
+    }
+
     public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
     {
         Limits = limits;
@@ -27,33 +43,24 @@ internal sealed partial class EngineState
         // Weakly: what the store has charged can outlive it for a while, and must not keep the engine alive.
         var weak = new WeakReference<ScriptEngine>(engine);
         Store.SetMeter(
-            units =>
-            {
-                if (weak.TryGetTarget(out ScriptEngine? target))
-                {
-                    target.ChargeSteps(units);
-                }
-            },
+            units => Running(weak)?.ChargeSteps(units),
             bytes =>
             {
-                if (!weak.TryGetTarget(out ScriptEngine? target))
-                {
-                    return;
-                }
-
                 if (bytes > 0)
                 {
-                    target.ChargeMemory(bytes);
+                    Running(weak)?.ChargeMemory(bytes);
                 }
                 else
                 {
-                    target.ReleaseMemory(-bytes);
+                    Running(weak)?.ReleaseMemory(-bytes);
                 }
             });
 
+        // Compiling and other long steps do no work that is charged. The engine looks for a deadline it has not
+        // been told of when 4,096 more steps are spent.
+        Store.Checkpoint = () => Running(weak)?.ChargeSteps(StepsPerLook);
+
         JsRealm realm = engine.MainRealm;
-        JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
-        Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
         MaxStringLength = (int)realm.Call(realm.Evaluate(LongestString, "webassembly"), JsValue.Undefined).AsNumber;
     }
 
