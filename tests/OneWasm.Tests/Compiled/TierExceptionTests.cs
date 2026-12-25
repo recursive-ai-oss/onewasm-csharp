@@ -539,4 +539,46 @@ public class TierExceptionTests
             return $"{name}({thrown}, {climbed}): {outcome}, {store.RemainingWork} left";
         }
     }
+
+    // An exception that leaves thousands of compiled frames without tags arrives with that many steps to count.
+    [Theory]
+    [InlineData(WasmExecutionMode.Eager)]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    public void ASearchAfterManyCompiledFramesIsChargedInSteps(WasmExecutionMode mode)
+    {
+        const string plain = """
+            (module
+              (import "h" "throw" (func $host))
+              (func $down (export "down") (param i32)
+                (if (local.get 0) (then (call $down (i32.sub (local.get 0) (i32.const 1)))) (else (call $host)))))
+            """;
+        string clauses = string.Concat(Enumerable.Repeat("(catch $other $h) ", 20_000));
+        string tagged = $"""
+            (module
+              (import "h" "e" (tag $e))
+              (import "l" "down" (func $down (param i32)))
+              (tag $other)
+              (func (export "f") (result i32)
+                (block $all
+                  (try_table (catch_all $all)
+                    (block $h (try_table {clauses} (call $down (i32.const 3000))))))
+                (i32.const 1)))
+            """;
+        var store = new WasmStore { ExecutionMode = mode };
+        var tag = store.CreateTag(new WasmTagType());
+        var checkpoints = 0;
+        WasmInstance below = Wat.Load(
+            plain, new WasmImports().Add("h", "throw", store.CreateFunction(() => throw new WasmThrownException(tag))), store);
+        WasmInstance above = Wat.Load(
+            tagged, new WasmImports().Add("h", "e", tag).Add("l", "down", below.GetFunction("down")), store);
+        store.CheckpointInterval = 1000;
+        store.Checkpoint = () => checkpoints++;
+        store.RemainingWork = 1_000_000;
+
+        Assert.Equal(1, above.Call("f").AsInt32());
+
+        // The same figures in both tiers: one unit for each step, seen by the checkpoint as they go.
+        Assert.Equal((26, 973_992L), (checkpoints, store.RemainingWork));
+        Assert.Equal(mode == WasmExecutionMode.Eager, below.Functions[^1].Compiled is not null);
+    }
 }

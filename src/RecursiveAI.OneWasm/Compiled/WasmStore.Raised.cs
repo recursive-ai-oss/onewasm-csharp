@@ -21,11 +21,18 @@ public sealed partial class WasmStore
     // Steps of the search not yet counted. Whoever takes this over from a callee adds one for leaving its frame.
     private long _raisedSteps;
 
+    // The steps are those of frames already left, hundreds or thousands at once after compiled code. They are
+    // counted one by one, as the interpreter's walk counts them, so that a long search is charged and checked at the
+    // same places in both tiers.
     private void SetRaised(WasmThrownException thrown, long steps)
     {
         _raisedTag = thrown.Tag;
         _raised = thrown;
-        _raisedSteps = steps;
+        _raisedSteps = 0;
+        for (long i = 0; i < steps; i++)
+        {
+            CountSearchStep(ref _raisedSteps);
+        }
     }
 
     private void SetRaised(WasmTag tag, WasmThrownException? thrown, int source, long steps)
@@ -82,10 +89,11 @@ public sealed partial class WasmStore
         // From the host, or through compiled code of a module without tags.
         catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
         {
-            SetRaised(thrown, _depth - depth);
+            int left = _depth - depth;
             _depth = depth;
             _hostStack = stack;
             Settle(stack);
+            SetRaised(thrown, left);
         }
     }
 
@@ -112,8 +120,10 @@ public sealed partial class WasmStore
         return tag < 0 || instance.Tags[tag] == _raisedTag;
     }
 
-    // A handler takes what was raised: its values, and if asked the exception, go to the slots from slot.
-    private WasmThrownException? Land(int tag, int pushes, int kept, int slot)
+    // A handler takes what was raised: its values, and if asked the exception, go to the slots from slot. The
+    // exception of a handler with a rethrow, whose block depth is kept, is kept as the interpreter keeps it: a call
+    // that pauses is charged for what is kept, whichever tier kept it.
+    private void Land(int tag, int pushes, int kept, int slot)
     {
         var clause = new Clause { Tag = tag, PushesException = pushes != 0 };
         WasmTag raised = _raisedTag!;
@@ -121,21 +131,11 @@ public sealed partial class WasmStore
         long steps = _raisedSteps;
         ClearRaised();
         thrown = Deliver(in clause, slot, raised, _raisedSource, thrown, kept != 0);
-        Count(steps);
-        return thrown;
-    }
-
-    // For compiled code entered at a loop inside a handler: what the handler at this block depth kept, if it did.
-    private WasmThrownException? CaughtAt(int block)
-    {
-        for (int i = _caughtCount - 1; i >= 0 && _caught[i].Call >= _depth; i--)
+        if (kept != 0)
         {
-            if (_caught[i].Call == _depth && _caught[i].Block == block)
-            {
-                return _caught[i].Exception;
-            }
+            Keep(kept, thrown!);
         }
 
-        return null;
+        Count(steps);
     }
 }

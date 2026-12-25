@@ -245,6 +245,13 @@ internal sealed partial class IlCompiler
             return null;
         }
 
+        // Where Vector128 is done in software, its methods leave temporaries far past what either figure of a frame
+        // allows for, so such functions stay interpreted.
+        if (_il.UsesVectors && !Vector128.IsHardwareAccelerated)
+        {
+            return null;
+        }
+
         // The method's own, before the entry's locals and calls are counted with it.
         int stackBytes = StackBytes;
         long figure = _il.SimpleFigure;
@@ -747,8 +754,6 @@ internal sealed partial class IlCompiler
                 ReadSlot(slot, _types[slot]);
                 _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
             }
-
-            LoadKept(info.Depth);
         }
 
         _il.MarkLabel(block.Label);

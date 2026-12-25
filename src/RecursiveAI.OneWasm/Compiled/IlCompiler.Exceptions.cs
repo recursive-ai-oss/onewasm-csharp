@@ -87,9 +87,13 @@ internal sealed partial class IlCompiler
 
     private void Rethrow(int depth)
     {
-        Handler handler = _blocks[depth].Handler!;
-        handler.Rethrown = true;
-        ThrowReference(handler.Kept ??= _il.DeclareLocal(typeof(object)));
+        _blocks[depth].Handler!.Rethrown = true;
+        LoadStore();
+        LoadStore();
+        Int(depth);
+        CallStore("Caught");
+        CallStore("ThrowRefCompiled");
+        Search();
     }
 
     private void BeginTry(in BlockInfo info)
@@ -161,22 +165,6 @@ internal sealed partial class IlCompiler
         _region = block.Outer!;
         _il.MarkLabel(block.Label);
         SetTypes(info.BaseSlot, info.Results);
-    }
-
-    // A loop entry inside a handler with a rethrow finds what the interpreter's handler kept.
-    private void LoadKept(int depth)
-    {
-        for (int i = 1; i < depth; i++)
-        {
-            if (_blocks[i].Handler is { } handler)
-            {
-                CheckSize();
-                LoadStore();
-                Int(i);
-                CallStore("CaughtAt");
-                _il.Emit(OpCodes.Stloc, handler.Kept ??= _il.DeclareLocal(typeof(object)));
-            }
-        }
     }
 
     // Each region's search, after the body: its clauses in order, then the region around it, and past the
@@ -252,20 +240,11 @@ internal sealed partial class IlCompiler
         LoadStore();
         Int(clause.Tag);
         Int(clause.PushesException ? 1 : 0);
-        Int(rethrown ? 1 : 0);
+        Int(rethrown ? clause.Depth : 0);
         LoadFrame();
         Int(clause.Slot);
         _il.Emit(OpCodes.Add);
         CallStore("Land");
-        if (rethrown)
-        {
-            _il.Emit(OpCodes.Stloc, clause.Arm!.Kept!);
-        }
-        else
-        {
-            _il.Emit(OpCodes.Pop);
-        }
-
         for (int i = 0, at = clause.Slot; i < clause.Types.Length; at += FrameLayout.Width(clause.Types[i++]))
         {
             ReadSlot(at, clause.Types[i]);
@@ -325,8 +304,6 @@ internal sealed partial class IlCompiler
     // A catch handler, which may rethrow what it caught.
     private sealed class Handler
     {
-        public LocalBuilder? Kept { get; set; }
-
         public bool Rethrown { get; set; }
     }
 }

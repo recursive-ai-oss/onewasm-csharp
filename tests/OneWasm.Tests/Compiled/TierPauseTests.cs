@@ -170,4 +170,33 @@ public class TierPauseTests
             Assert.Null(instance.Functions[function].Compiled);
         }
     }
+
+    // A handler with a rethrow keeps what it caught, and a pause is charged for what is kept.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void APauseCostsTheSameAfterACompiledHandlerWithARethrow(WasmExecutionMode mode)
+    {
+        const string text = """
+            (module
+              (import "h" "wait" (func $wait))
+              (tag $e)
+              (func $k (try (do (throw $e)) (catch_all (if (i32.const 0) (then (rethrow 1))))))
+              (func (export "f") (call $k) (call $wait)))
+            """;
+        var store = new WasmStore { ExecutionMode = mode, CompileInBackground = false };
+        WasmFunction wait = store.CreateFunction(new WasmFunctionType([], []), (caller, _, _) =>
+            caller.Store.Suspend(new object()));
+        wait.Suspends = true;
+        WasmInstance instance = Wat.Load(text, new WasmImports().Add("h", "wait", wait), store);
+        store.RemainingWork = 1000;
+
+        WasmStore.PausedCall? paused = store.Invoke(instance.GetFunction("f"), [], [], suspendable: true);
+        Assert.NotNull(paused);
+        long atPause = store.RemainingWork;
+        Assert.Null(store.Resume(paused, [], null, []));
+
+        Assert.Equal((991L, 988L), (atPause, store.RemainingWork));
+        Assert.Equal(mode == WasmExecutionMode.Eager, instance.Functions[1].Compiled is not null);
+    }
 }

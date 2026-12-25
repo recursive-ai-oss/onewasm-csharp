@@ -45,6 +45,9 @@ internal sealed class Emitter(DynamicMethod method)
 
     public int ILOffset => _il.ILOffset;
 
+    /// <summary>Whether the method holds vectors or computes with them.</summary>
+    public bool UsesVectors { get; private set; }
+
     /// <summary>The figure for the method so far that counts everything alike.</summary>
     public long SimpleFigure => Base + ((long)PerItem * _items);
 
@@ -57,6 +60,7 @@ internal sealed class Emitter(DynamicMethod method)
     {
         // A vector's local counts as several of the others in both figures.
         int units = type == typeof(Vector128<byte>) ? VectorLocalUnits : 1;
+        UsesVectors |= units != 1;
         _locals += units;
         _items += units;
         return _il.DeclareLocal(type);
@@ -132,8 +136,11 @@ internal sealed class Emitter(DynamicMethod method)
         Weigh(code);
         if (method.DeclaringType == typeof(VectorMath))
         {
+            UsesVectors = true;
             _calls += VectorCallUnits - 1;
         }
+
+        UsesVectors |= method.DeclaringType == typeof(VectorOperations);
 
         _il.Emit(code, method);
     }

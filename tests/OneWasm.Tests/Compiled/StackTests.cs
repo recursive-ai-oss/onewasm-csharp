@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace RecursiveAI.OneWasm.Tests.Compiled;
 
 /// <summary>
@@ -14,7 +16,7 @@ public class StackTests
         ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500), ("switches", 2000, 3900),
         ("vector-locals", 32, 70), ("vector-stack", 42, 90), ("vector-loops", 900, 2000), ("vector-moves", 35, 80),
         ("vector-params", 8, 20), ("vector-ops", 145, 300),
-        ("try-calls", 320, 800), ("try-handlers", 192, 500), ("try-rethrows", 312, 1200), ("try-slow", 320, 800),
+        ("try-calls", 320, 800), ("try-handlers", 192, 500), ("try-rethrows", 288, 1200), ("try-slow", 320, 800),
         ("try-vectors", 200, 500),
     ];
 
@@ -76,7 +78,7 @@ public class StackTests
         cases.Add("vector-ops 145 Auto 256 direct return");
         cases.Add("try-calls 320 Eager 256 direct throw");
         cases.Add("try-handlers 192 Auto 384 direct throw");
-        cases.Add("try-rethrows 312 Eager 1536 direct throw");
+        cases.Add("try-rethrows 288 Eager 1536 direct throw");
         cases.Add("try-slow 320 Eager 512 direct throw");
         cases.Add("try-slow 320 Auto 256 host return");
         cases.Add("try-vectors 200 Eager 256 direct return");
@@ -100,6 +102,19 @@ public class StackTests
         else
         {
             Assert.DoesNotContain(" 8192 ", specification, StringComparison.Ordinal);
+        }
+    }
+
+    // Without vector instructions, frames of vector code are several times their figures, so none is compiled.
+    [Fact]
+    public void VectorCodeStaysInterpretedWhereVectorsAreSoftware()
+    {
+        Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.X64, "Turns off x64 instructions.");
+        foreach ((string shape, string expected) in ((string, string)[])[("vector-ops", "7 interpreted"), ("sites", "7 compiled")])
+        {
+            (string? outcome, string errors) = StackCases.Apart(
+                (StackCases.Variable, $"{shape} 1 Eager 8192 direct return"), ("DOTNET_EnableHWIntrinsic", "0"));
+            Assert.True(outcome?.Trim() == expected, $"{shape}: {outcome ?? errors}");
         }
     }
 
