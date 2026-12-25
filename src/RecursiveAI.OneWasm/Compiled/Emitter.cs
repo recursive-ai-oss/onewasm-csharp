@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics;
+using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Runtime.Compiled;
 
@@ -28,6 +30,12 @@ internal sealed class Emitter(DynamicMethod method)
     private const int PerAccess = 4;
     private const int InstructionsPerByte = 8;
 
+    // A vector is 16 bytes and may need as many again to be aligned or spilled, so its local counts as several of
+    // the others. A computation on vectors can leave more temporaries behind than other methods when inlined, so a
+    // call of one counts twice.
+    private const int VectorLocalUnits = 4;
+    private const int VectorCallUnits = 2;
+
     private readonly ILGenerator _il = method.GetILGenerator();
     private int _locals;
     private int _calls;
@@ -36,6 +44,9 @@ internal sealed class Emitter(DynamicMethod method)
     private int _items;
 
     public int ILOffset => _il.ILOffset;
+
+    /// <summary>Whether the method holds vectors or computes with them.</summary>
+    public bool UsesVectors { get; private set; }
 
     /// <summary>The figure for the method so far that counts everything alike.</summary>
     public long SimpleFigure => Base + ((long)PerItem * _items);
@@ -47,8 +58,11 @@ internal sealed class Emitter(DynamicMethod method)
 
     public LocalBuilder DeclareLocal(Type type)
     {
-        _locals++;
-        _items++;
+        // A vector's local counts as several of the others in both figures.
+        int units = type == typeof(Vector128<byte>) ? VectorLocalUnits : 1;
+        UsesVectors |= units != 1;
+        _locals += units;
+        _items += units;
         return _il.DeclareLocal(type);
     }
 
@@ -120,6 +134,14 @@ internal sealed class Emitter(DynamicMethod method)
     public void Emit(OpCode code, MethodInfo method)
     {
         Weigh(code);
+        if (method.DeclaringType == typeof(VectorMath))
+        {
+            UsesVectors = true;
+            _calls += VectorCallUnits - 1;
+        }
+
+        UsesVectors |= method.DeclaringType == typeof(VectorOperations);
+
         _il.Emit(code, method);
     }
 

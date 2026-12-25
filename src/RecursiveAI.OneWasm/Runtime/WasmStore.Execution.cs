@@ -130,14 +130,14 @@ public sealed partial class WasmStore
             if (function.Instance is { } instance)
             {
                 FunctionCode code = Enter(function, instance, top);
-                if (!TryCallCompiled(function, instance, code, top, out WasmThrownException? thrown, out int crossed))
+                if (!TryCallCompiled(function, instance, code, top))
                 {
                     Run(instance, code, top);
                 }
-                else if (thrown is not null)
+
+                if (_raisedTag is not null)
                 {
-                    Count(crossed);
-                    throw thrown;
+                    ThrowRaised();
                 }
             }
             else
@@ -160,7 +160,12 @@ public sealed partial class WasmStore
     // What a call from the host changes and puts back, whether it returns, throws or pauses.
     private HostEntry BeginHostEntry(bool suspendable)
     {
-        var entry = new HostEntry(_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth);
+        var entry = new HostEntry(
+            _depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps));
+
+        // A checkpoint may call in while something is raised below.
+        ClearRaised();
 
         // The host may call in from another thread, with less stack left, so direct calls look again soon.
         _hostLimit = _hostStack + HostStackStep;
@@ -176,7 +181,8 @@ public sealed partial class WasmStore
 
     private void EndHostEntry(in HostEntry entry)
     {
-        (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth) = entry;
+        (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps)) = entry;
         if (--_entries == 0)
         {
             // Nothing left over may keep objects alive.
@@ -184,13 +190,15 @@ public sealed partial class WasmStore
             Array.Clear(_frames, 0, _highFrames);
             Array.Clear(_caught, 0, _caughtCount);
             _caughtCount = 0;
+            _passing = null;
             _highWater = 0;
             _highFrames = 0;
         }
     }
 
     private readonly record struct HostEntry(
-        int Depth, int Frames, int Top, int HostStack, int HostLimit, bool Suspendable, int SuspendDepth);
+        int Depth, int Frames, int Top, int HostStack, int HostLimit, bool Suspendable, int SuspendDepth,
+        (WasmTag? Tag, WasmThrownException? Exception, int Source, long Steps) Raised);
 
     private WasmValue ReadValue(int slot, WasmValueType type) => WasmValue.FromRaw(
         type, _stack[slot], type == WasmValueType.V128 ? _stack[slot + 1] : 0, type.IsReference ? _references[slot] : null);

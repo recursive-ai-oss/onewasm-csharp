@@ -96,6 +96,12 @@ public sealed partial class WasmStore
                 }
             }
 
+            // As from a call that did not pause: another store's exception is not one to catch here.
+            if (thrown is not null && thrown.Tag.Store != this)
+            {
+                throw thrown;
+            }
+
             if (_frameCount == baseFrames)
             {
                 // The host called the function it paused in, with no frames of WebAssembly between.
@@ -109,10 +115,15 @@ public sealed partial class WasmStore
                 Frame current = _frames[--_frameCount];
                 if (thrown is not null)
                 {
-                    // After a tail call the frame that made it is gone, and no instruction is at -1.
+                    // Raised as by a host function that threw where the call paused. After a tail call the frame that
+                    // made it is gone, and no instruction is at -1.
+                    SetRaised(thrown, 0);
                     current = Raise(
-                        current.Instance, current.Code, paused.Tail ? 0 : current.Pc, current.Base, baseFrames, thrown);
-                    Run(current.Instance, current.Code, current.Pc, current.Base, baseFrames);
+                        current.Instance, current.Code, paused.Tail ? 0 : current.Pc, current.Base, baseFrames, pending: true);
+                    if (current.Code is not null)
+                    {
+                        Run(current.Instance, current.Code, current.Pc, current.Base, baseFrames);
+                    }
                 }
                 else if (!paused.Tail)
                 {
@@ -128,6 +139,12 @@ public sealed partial class WasmStore
                         Run(current.Instance, current.Code, current.Pc, current.Base, baseFrames);
                     }
                 }
+            }
+
+            // What nothing caught goes to the host.
+            if (_raisedTag is not null)
+            {
+                ThrowRaised();
             }
 
             return TakeResults(paused.Function, top, results);

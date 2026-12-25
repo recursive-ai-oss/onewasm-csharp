@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace RecursiveAI.OneWasm.Tests.Compiled;
 
 /// <summary>
@@ -12,6 +14,10 @@ public class StackTests
         ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 900, 3000),
         ("floats", 350, 1500), ("indirect", 130, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
         ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500), ("switches", 2000, 3900),
+        ("vector-locals", 32, 70), ("vector-stack", 42, 90), ("vector-loops", 900, 2000), ("vector-moves", 35, 80),
+        ("vector-params", 8, 20), ("vector-ops", 145, 300),
+        ("try-calls", 320, 800), ("try-handlers", 192, 500), ("try-rethrows", 288, 1200), ("try-slow", 320, 800),
+        ("try-vectors", 200, 500),
     ];
 
     public static TheoryData<string> Cases()
@@ -30,6 +36,11 @@ public class StackTests
                     }
 
                     cases.Add($"{shape} {count} Eager {kilobytes} direct trap");
+                    if (!shape.EndsWith("returns", StringComparison.Ordinal))
+                    {
+                        cases.Add($"{shape} {count} Auto {kilobytes} direct throw");
+                        cases.Add($"{shape} {count} Eager {kilobytes} direct throw");
+                    }
                 }
             }
 
@@ -59,6 +70,19 @@ public class StackTests
         cases.Add("sites 400 Eager 256 direct return");
         cases.Add("loops 60 Eager 1536 direct return");
         cases.Add("loops 500 Auto 256 direct return");
+        cases.Add("vector-locals 32 Eager 256 direct return");
+        cases.Add("vector-stack 42 Auto 512 host return");
+        cases.Add("vector-loops 900 Eager 1536 direct return");
+        cases.Add("vector-moves 35 Eager 256 direct trap");
+        cases.Add("vector-params 8 Eager 256 direct return");
+        cases.Add("vector-ops 145 Auto 256 direct return");
+        cases.Add("try-calls 320 Eager 256 direct throw");
+        cases.Add("try-handlers 192 Auto 384 direct throw");
+        cases.Add("try-rethrows 288 Eager 1536 direct throw");
+        cases.Add("try-slow 320 Eager 512 direct throw");
+        cases.Add("try-slow 320 Auto 256 host return");
+        cases.Add("try-vectors 200 Eager 256 direct return");
+        cases.Add("calls 900 Eager 256 direct throw");
 
         return cases;
     }
@@ -78,6 +102,19 @@ public class StackTests
         else
         {
             Assert.DoesNotContain(" 8192 ", specification, StringComparison.Ordinal);
+        }
+    }
+
+    // Without vector instructions, frames of vector code are several times their figures, so none is compiled.
+    [Fact]
+    public void VectorCodeStaysInterpretedWhereVectorsAreSoftware()
+    {
+        Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.X64, "Turns off x64 instructions.");
+        foreach ((string shape, string expected) in ((string, string)[])[("vector-ops", "7 interpreted"), ("sites", "7 compiled")])
+        {
+            (string? outcome, string errors) = StackCases.Apart(
+                (StackCases.Variable, $"{shape} 1 Eager 8192 direct return"), ("DOTNET_EnableHWIntrinsic", "0"));
+            Assert.True(outcome?.Trim() == expected, $"{shape}: {outcome ?? errors}");
         }
     }
 

@@ -150,4 +150,102 @@ public class TierPauseTests
         Assert.Equal(whole, Looks(second, other));
         Assert.Same(instance.Pauses, other.Pauses);
     }
+
+    // $t, $m and $n cannot pause, and pass an exception on or rethrow it compiled; the exports are what waits.
+    private const string Raising = """
+        (module
+          (import "h" "wait" (func $wait (result i32)))
+          (tag $e (export "e") (param i32))
+          (func $t (param i32) (result i32) (throw $e (local.get 0)))
+          (func $m (param i32) (result i32) (i32.add (i32.const 1) (call $t (local.get 0))))
+          (func $n (param i32) (result i32)
+            (block $h (result i32 exnref)
+              (try_table (catch_ref $e $h) (drop (call $m (local.get 0))))
+              unreachable)
+            throw_ref)
+          (func (export "caught") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (result i32) (catch $e $h) (call $n (i32.add (local.get 0) (call $wait))))))
+          (func (export "passed") (param i32) (result i32) (call $n (i32.add (local.get 0) (call $wait))))
+          (func (export "rejected") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (catch $e $h) (drop (call $wait)))
+              (i32.const -1))))
+        """;
+
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ExceptionsAfterAPausePassCompiledFrames(WasmExecutionMode mode)
+    {
+        var store = new WasmStore { ExecutionMode = mode, CompileInBackground = false };
+        var awaited = new object();
+        WasmFunction wait = store.CreateFunction(new WasmFunctionType([], [WasmValueType.I32]), (caller, _, _) =>
+            caller.Store.Suspend(awaited));
+        wait.Suspends = true;
+        WasmInstance instance = Wat.Load(Raising, new WasmImports().Add("h", "wait", wait), store);
+        WasmTag tag = instance.GetTag("e");
+        var results = new WasmValue[1];
+
+        WasmStore.PausedCall Start(string name)
+        {
+            WasmStore.PausedCall? paused = store.Invoke(
+                instance.GetFunction(name), [WasmValue.FromInt32(2)], results, suspendable: true);
+            Assert.NotNull(paused);
+            return paused;
+        }
+
+        for (int pass = 0; pass < 3; pass++)
+        {
+            Assert.Null(store.Resume(Start("caught"), [WasmValue.FromInt32(5)], null, results));
+            Assert.Equal(7, results[0].AsInt32());
+
+            WasmStore.PausedCall passed = Start("passed");
+            var thrown = Assert.Throws<WasmThrownException>(
+                () => store.Resume(passed, [WasmValue.FromInt32(5)], null, results));
+            Assert.Equal(7, thrown.Values[0].AsInt32());
+
+            Assert.Null(store.Resume(Start("rejected"), [], new WasmThrownException(tag, WasmValue.FromInt32(9)), results));
+            Assert.Equal(9, results[0].AsInt32());
+        }
+
+        for (int function = 1; function <= 3; function++)
+        {
+            Assert.Equal(mode == WasmExecutionMode.Eager, instance.Functions[function].Compiled is not null);
+        }
+
+        for (int function = 4; function < instance.Functions.Length; function++)
+        {
+            Assert.Null(instance.Functions[function].Compiled);
+        }
+    }
+
+    // A handler with a rethrow keeps what it caught, and a pause is charged for what is kept.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void APauseCostsTheSameAfterACompiledHandlerWithARethrow(WasmExecutionMode mode)
+    {
+        const string text = """
+            (module
+              (import "h" "wait" (func $wait))
+              (tag $e)
+              (func $k (try (do (throw $e)) (catch_all (if (i32.const 0) (then (rethrow 1))))))
+              (func (export "f") (call $k) (call $wait)))
+            """;
+        var store = new WasmStore { ExecutionMode = mode, CompileInBackground = false };
+        WasmFunction wait = store.CreateFunction(new WasmFunctionType([], []), (caller, _, _) =>
+            caller.Store.Suspend(new object()));
+        wait.Suspends = true;
+        WasmInstance instance = Wat.Load(text, new WasmImports().Add("h", "wait", wait), store);
+        store.RemainingWork = 1000;
+
+        WasmStore.PausedCall? paused = store.Invoke(instance.GetFunction("f"), [], [], suspendable: true);
+        Assert.NotNull(paused);
+        long atPause = store.RemainingWork;
+        Assert.Null(store.Resume(paused, [], null, []));
+
+        Assert.Equal((991L, 988L), (atPause, store.RemainingWork));
+        Assert.Equal(mode == WasmExecutionMode.Eager, instance.Functions[1].Compiled is not null);
+    }
 }

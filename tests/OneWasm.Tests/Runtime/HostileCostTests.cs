@@ -233,7 +233,9 @@ public class HostileCostTests
             store: store);
         long before = store.RemainingWork;
         instance.GetFunction("f").Invoke();
-        Assert.InRange(before - store.RemainingWork, 400, 450);
+
+        // 400 for the values the throw moves and 100 for those the handler takes, and a little for the code.
+        Assert.InRange(before - store.RemainingWork, 500, 550);
     }
 
     // Each element expression is a unit, so that millions of them can be stopped.
@@ -313,6 +315,79 @@ public class HostileCostTests
         }
 
         seen.Add(Budget - store.RemainingWork);
+        return seen;
+    }
+
+    // Vectors, throws through handlers that rethrow and take many values, and an exception that passes compiled
+    // frames of a module without tags: the same checkpoints, and the same end of any budget, in every mode.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(7)]
+    [InlineData(100)]
+    public void VectorsAndExceptionsMakeTheSameCheckpointsInEveryMode(int interval)
+    {
+        foreach (long budget in (ReadOnlySpan<long>)[1L << 40, 3, 5, 9, 17, 30, 31, 32, 33, 34, 60, 100, 250, 400])
+        {
+            List<long> expected = Raising(WasmExecutionMode.InterpreterOnly, interval, budget);
+            Assert.Equal(expected, Raising(WasmExecutionMode.Eager, interval, budget));
+            Assert.Equal(expected, Raising(WasmExecutionMode.Auto, interval, budget));
+        }
+    }
+
+    private static List<long> Raising(WasmExecutionMode mode, int interval, long budget)
+    {
+        const string thrower = """
+            (module (tag $e (export "e")) (func (export "t") (throw $e)))
+            """;
+        const string plain = """
+            (module
+              (import "a" "t" (func $t))
+              (func $p (param i32) (if (local.get 0) (then (call $p (i32.sub (local.get 0) (i32.const 1)))) (else (call $t))))
+              (func (export "p") (call $p (i32.const 2))))
+            """;
+        string roots = string.Concat(Enumerable.Repeat("f64x2.sqrt ", 200));
+        string many = string.Concat(Enumerable.Repeat(" i64", 200));
+        string values = string.Concat(Enumerable.Repeat("(i64.const 1) ", 200));
+        string drops = string.Concat(Enumerable.Repeat("drop ", 200));
+        string tagged = $"""
+            (module
+              (import "a" "e" (tag $e))
+              (import "l" "p" (func $p))
+              (tag $m (param{many}))
+              (func $throw (throw $m {values}))
+              (func (export "f") (local $v v128) (local $i i32)
+                (loop $next
+                  (block $h (try_table (catch $e $h) (call $p)))
+                  (block $h (result{many}) (try_table (catch $m $h) (call $throw)) unreachable) {drops}
+                  (try (do (try (do (call $p)) (catch_all rethrow 0))) (catch_all))
+                  local.get $v {roots} local.set $v
+                  (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3))))))
+            """;
+        var store = new WasmStore { ExecutionMode = mode, CheckpointInterval = interval, CompileInBackground = false };
+        WasmInstance a = Wat.Load(thrower, store: store);
+        WasmInstance l = Wat.Load(plain, new WasmImports().Add("a", "t", a.GetFunction("t")), store);
+        WasmInstance instance = Wat.Load(
+            tagged, new WasmImports().Add("a", "e", a.GetTag("e")).Add("l", "p", l.GetFunction("p")), store);
+        var seen = new List<long>();
+        store.Checkpoint = () => seen.Add(budget - store.RemainingWork);
+        for (int i = 0; i < 3; i++)
+        {
+            store.RemainingWork = budget;
+            try
+            {
+                instance.GetFunction("f").Invoke();
+                seen.Add(-1);
+            }
+            catch (WasmLimitException)
+            {
+                seen.Add(-2);
+            }
+
+            seen.Add(budget - store.RemainingWork);
+        }
+
         return seen;
     }
 

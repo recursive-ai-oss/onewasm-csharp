@@ -155,14 +155,11 @@ public sealed partial class WasmStore
         return true;
     }
 
-    // Runs compiled code on behalf of the interpreter or the host, if TryRunCompiled would. An exception of this
-    // store's that leaves it is given back instead of thrown, with the number of compiled frames it left: the
-    // interpreter goes on looking for a handler below them. Compiled frames have none of their own.
-    private bool TryCallCompiled(
-        WasmFunction function, WasmInstance instance, FunctionCode code, int fp, out WasmThrownException? thrown, out int frames)
+    // Runs compiled code on behalf of the interpreter or the host, if TryRunCompiled would. What it raised and
+    // did not catch is left for the caller to see. A module without tags lets it pass as a .NET exception, with
+    // frames still counted.
+    private bool TryCallCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        thrown = null;
-        frames = 0;
         int depth = _depth;
         int stack = _hostStack;
         try
@@ -171,8 +168,7 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
-            thrown = error;
-            frames = LeaveCompiled(depth, stack);
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             return true;
         }
     }
@@ -295,14 +291,11 @@ public sealed partial class WasmStore
     }
 
     // A loop turn of the interpreter that needs more than counting. True when compiled code has taken the frame
-    // over at the loop's header, the instruction at start, and run the function to its return or to an exception,
-    // given back as by TryCallCompiled.
+    // over at the loop's header, the instruction at start, and run the function to its return, or to something
+    // raised and not caught, as by TryCallCompiled.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool Turn(
-        WasmInstance instance, Instruction[] instructions, int start, int fp, out WasmThrownException? thrown, out int frames)
+    private bool Turn(WasmInstance instance, Instruction[] instructions, int start, int fp)
     {
-        thrown = null;
-        frames = 0;
         if (_fuel < 0 || _terminated)
         {
             Refill();
@@ -332,8 +325,9 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
-            thrown = error;
-            frames = LeaveCompiled(depth, stack);
+            // The frame stays counted, as after a return.
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
+            _depth = depth;
             return true;
         }
     }
@@ -528,6 +522,10 @@ public sealed partial class WasmStore
         // The thread is running low, or the budget is spent: going back to compiled code further in would take
         // more of the stack, turn after turn.
         Interpret(instance, Enter(callee, instance, fp), fp, stay: true);
+        if (_raisedTag is not null && instance.Module.Data.Tags.Length == 0)
+        {
+            PassRaised();
+        }
     }
 
     // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.
@@ -554,10 +552,10 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ChargeStretch() => Count();
 
-    private void CallDirect(WasmInstance instance, int function, int fp) => Dispatch(instance.Functions[function], instance, fp);
+    private void CallDirect(WasmInstance instance, int function, int fp) => CallSlow(instance.Functions[function], instance, fp);
 
     private void CallTable(WasmInstance instance, int table, int element, int type, int fp) =>
-        Dispatch(IndirectCallee(instance, table, (uint)element, type), instance, fp);
+        CallSlow(IndirectCallee(instance, table, (uint)element, type), instance, fp);
 
     private void BulkCompiled(WasmInstance instance, Op op, int a, int b, int c, int fp)
     {

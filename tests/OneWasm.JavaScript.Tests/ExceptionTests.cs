@@ -154,9 +154,13 @@ public class ExceptionTests
     [Fact]
     public void ALoopThatCatchesEverythingIsStoppedByTheWallClock()
     {
-        ScriptEngine engine = Engine(new EngineLimits { WallClockMs = 500 });
+        // Without a limit of its own the engine counts the time from its creation, setup included: a budget
+        // opened afterwards times the loop alone.
+        var limits = new EngineLimits();
+        ScriptEngine engine = Engine(limits);
         Run(engine, "f = () => { throw 1; };");
+        limits.WallClockMs = 500;
 
-        Assert.Throws<JsLimitException>(() => Run(engine, "x.forever()"));
+        Assert.Throws<JsLimitException>(() => engine.RunWithBudget(() => Run(engine, "x.forever()")));
     }
 }

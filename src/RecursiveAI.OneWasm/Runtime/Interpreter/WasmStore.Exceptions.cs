@@ -5,7 +5,8 @@ namespace RecursiveAI.OneWasm;
 
 /// <content>
 /// Throwing and unwinding (specification section "Exception Handling"). Between WebAssembly frames this walks
-/// the interpreter's own frames; a .NET exception is used only to pass through the host.
+/// the interpreter's own frames, and hands what is raised to and from compiled code in the store; a .NET
+/// exception is used only to pass through the host and compiled code of modules without tags.
 /// </content>
 public sealed partial class WasmStore
 {
@@ -15,18 +16,21 @@ public sealed partial class WasmStore
     private int _caughtCount;
     private Charge? _caughtCharge;
 
-    private WasmThrownException? TryCallHost(WasmFunction function, int fp, WasmInstance caller)
+    // False when the host threw one of this store's exceptions, which is then raised.
+    private bool TryCallHost(WasmFunction function, int fp, WasmInstance caller)
     {
         try
         {
             CallHost(function, fp, caller);
-            return null;
+            return true;
         }
         // Another store's exception is not one of ours to catch: its tag and values belong there. It passes
         // through like any other exception of the host's.
         catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
         {
-            return thrown;
+            // No frame of WebAssembly's has been left.
+            SetRaised(thrown, 0);
+            return false;
         }
     }
 
@@ -37,17 +41,28 @@ public sealed partial class WasmStore
         Array.Copy(_references, from, _references, to, width);
     }
 
-    // Finds the handler of what the instruction before pc raises: a throw, or a call to the host that threw
-    // `thrown`. Gives the frame to go on in, or throws to the host when no handler up to it matches. `crossed`
-    // counts compiled frames the exception has already left, which cost a step each like any frame searched.
-    private Frame Raise(
-        WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames, WasmThrownException? thrown, int crossed = 0)
+    // Finds the handler of what the instruction before pc raises: a throw, or a call that left something raised
+    // (`pending`), from the host or from compiled code. Gives the frame to go on in. When no handler up to the
+    // frames Run began with matches, it stays raised for Run's caller and the frame given has no code.
+    private Frame Raise(WasmInstance instance, Instruction[] code, int pc, int fp, int baseFrames, bool pending)
     {
         WasmTag tag;
+        WasmThrownException? thrown = null;
         int source = 0;
-        if (thrown is not null)
+
+        // What the search costs, charged as it goes: clauses times frames is far more than a call may do unseen.
+        // A stop thrown from here leaves frames half unwound, which the entry from the host puts back.
+        long steps = 1;
+        if (pending)
         {
-            tag = thrown.Tag;
+            tag = _raisedTag!;
+            thrown = _raised;
+            source = _raisedSource;
+            steps = _raisedSteps;
+            ClearRaised();
+
+            // The frame it was raised in has been left.
+            CountSearchStep(ref steps);
         }
         else
         {
@@ -75,14 +90,6 @@ public sealed partial class WasmStore
             }
         }
 
-        // What the search costs, charged as it goes: clauses times frames is far more than a call may do unseen.
-        // A stop thrown from here leaves frames half unwound, which the entry from the host puts back.
-        long steps = 1;
-        for (int i = 0; i < crossed; i++)
-        {
-            CountSearchStep(ref steps);
-        }
-
         while (true)
         {
             if (HandlerTable.OfCode.TryGetValue(code, out HandlerTable? table))
@@ -96,7 +103,13 @@ public sealed partial class WasmStore
                         ref readonly Clause clause = ref table.Clauses[at];
                         if (clause.Tag < 0 || instance.Tags[clause.Tag] == tag)
                         {
-                            Deliver(in clause, fp + clause.Slot, tag, source, thrown);
+                            WasmThrownException? delivered =
+                                Deliver(in clause, fp + clause.Slot, tag, source, thrown, clause.KeptDepth != 0);
+                            if (clause.KeptDepth != 0)
+                            {
+                                Keep(clause.KeptDepth, delivered!);
+                            }
+
                             Count(steps);
                             return new Frame { Instance = instance, Code = code, Pc = clause.Target, Base = fp };
                         }
@@ -118,9 +131,8 @@ public sealed partial class WasmStore
             CountSearchStep(ref steps);
         }
 
-        thrown ??= Materialize(tag, source);
-        Count(steps);
-        throw thrown;
+        SetRaised(tag, thrown, source, steps);
+        return default;
     }
 
     private void CountSearchStep(ref long steps)
@@ -134,7 +146,8 @@ public sealed partial class WasmStore
 
     // Puts the values, and if asked the exception, where the handler expects them. An exception object is made
     // only if the handler can hold on to it, so that throwing and catching by tag allocates nothing.
-    private void Deliver(in Clause clause, int slot, WasmTag tag, int source, WasmThrownException? thrown)
+    private WasmThrownException? Deliver(
+        in Clause clause, int slot, WasmTag tag, int source, WasmThrownException? thrown, bool kept)
     {
         int width = FrameLayout.Width(tag.TagType.Parameters.AsSpan());
         if (clause.Tag < 0)
@@ -142,7 +155,7 @@ public sealed partial class WasmStore
             width = 0;
         }
 
-        if (clause.PushesException || clause.KeptDepth != 0)
+        if (clause.PushesException || kept)
         {
             thrown ??= Materialize(tag, source);
             thrown.Retain(this);
@@ -166,15 +179,14 @@ public sealed partial class WasmStore
             }
         }
 
+        // The search paid for finding the handler; a large payload costs by its size on top.
+        Count(Work.ForSlots(width));
         if (clause.PushesException)
         {
             _references[slot + width] = thrown;
         }
 
-        if (clause.KeptDepth != 0)
-        {
-            Keep(clause.KeptDepth, thrown!);
-        }
+        return thrown;
     }
 
     private WasmThrownException Materialize(WasmTag tag, int source)

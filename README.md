@@ -54,7 +54,7 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 ## Not there yet
 
-- **Compiling is partial:** functions that use vectors, exceptions, typed references or collected objects, or
+- **Compiling is partial:** functions that use typed references or collected objects, or
   make tail calls, and very large ones are always interpreted, as are modules with shared memory, several
   memories or 64-bit addresses, and everything under NativeAOT. Compute-heavy modules run slower than in an
   engine that compiles to machine code.
