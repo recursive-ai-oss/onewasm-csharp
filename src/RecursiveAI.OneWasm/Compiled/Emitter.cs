@@ -1,0 +1,158 @@
+using System.Reflection;
+using System.Reflection.Emit;
+
+namespace RecursiveAI.OneWasm.Runtime.Compiled;
+
+/// <summary>
+/// The one way IL and locals get into a compiled method, so that what is said of its frame follows from all that
+/// was emitted. The .NET compiler does not say how large a frame will be: it makes one from the locals and from
+/// temporaries of its own, and no list of weights has foreseen them all. So there are two figures, for two uses.
+/// <see cref="SimpleFigure"/> knows no kinds of instruction and is generous to all of them; only a function for
+/// which it is small may be called without a look at the thread's stack. <see cref="FrameBound"/> weighs by kind
+/// and is closer; it only says which functions are compiled at all, with much room between that limit and what a
+/// look finds free, and every function it decides for is looked at on every call. A test reads real frames from
+/// the .NET compiler and holds them to both.
+/// </summary>
+internal sealed class Emitter(DynamicMethod method)
+{
+    // Bytes of the simple figure for each instruction, local and target of a switch: several times what the
+    // costliest of them has been seen to take, spread over the instructions that make it up.
+    private const int PerItem = 16;
+
+    // Bytes of frame for the frame's fixed parts and, in the bound, for a local, a call (a switch too, which gets a
+    // temporary), an instruction that goes through a reference, and each InstructionsPerByte of those that only move
+    // values or compute.
+    private const int Base = 256;
+    private const int PerLocal = 8;
+    private const int PerCall = 24;
+    private const int PerAccess = 4;
+    private const int InstructionsPerByte = 8;
+
+    private readonly ILGenerator _il = method.GetILGenerator();
+    private int _locals;
+    private int _calls;
+    private int _accesses;
+    private int _moves;
+    private int _items;
+
+    public int ILOffset => _il.ILOffset;
+
+    /// <summary>The figure for the method so far that counts everything alike.</summary>
+    public long SimpleFigure => Base + ((long)PerItem * _items);
+
+    /// <summary>What the frame of the method so far may come to, once compiled, weighed by kind.</summary>
+    public long FrameBound =>
+        Base + ((long)PerLocal * _locals) + ((long)PerCall * _calls) + ((long)PerAccess * _accesses)
+        + (_moves / InstructionsPerByte);
+
+    public LocalBuilder DeclareLocal(Type type)
+    {
+        _locals++;
+        _items++;
+        return _il.DeclareLocal(type);
+    }
+
+    public Label DefineLabel() => _il.DefineLabel();
+
+    public void MarkLabel(Label label) => _il.MarkLabel(label);
+
+    public void Emit(OpCode code)
+    {
+        Weigh(code);
+        _il.Emit(code);
+    }
+
+    public void Emit(OpCode code, short value)
+    {
+        Weigh(code);
+        _il.Emit(code, value);
+    }
+
+    public void Emit(OpCode code, int value)
+    {
+        Weigh(code);
+        _il.Emit(code, value);
+    }
+
+    public void Emit(OpCode code, long value)
+    {
+        Weigh(code);
+        _il.Emit(code, value);
+    }
+
+    public void Emit(OpCode code, float value)
+    {
+        Weigh(code);
+        _il.Emit(code, value);
+    }
+
+    public void Emit(OpCode code, double value)
+    {
+        Weigh(code);
+        _il.Emit(code, value);
+    }
+
+    public void Emit(OpCode code, Label label)
+    {
+        Weigh(code);
+        _il.Emit(code, label);
+    }
+
+    public void Emit(OpCode code, Label[] labels)
+    {
+        Weigh(code);
+        _items += labels.Length;
+        _il.Emit(code, labels);
+    }
+
+    public void Emit(OpCode code, LocalBuilder local)
+    {
+        Weigh(code);
+        _il.Emit(code, local);
+    }
+
+    public void Emit(OpCode code, FieldInfo field)
+    {
+        Weigh(code);
+        _il.Emit(code, field);
+    }
+
+    public void Emit(OpCode code, MethodInfo method)
+    {
+        Weigh(code);
+        _il.Emit(code, method);
+    }
+
+    public void Emit(OpCode code, Type type)
+    {
+        Weigh(code);
+        _il.Emit(code, type);
+    }
+
+    private void Weigh(OpCode code)
+    {
+        _items++;
+        if (code == OpCodes.Ldfld || code == OpCodes.Stfld || code == OpCodes.Ldlen || code == OpCodes.Isinst
+            || code == OpCodes.Ldelem_I8 || code == OpCodes.Ldelem_Ref
+            || code == OpCodes.Stelem_I8 || code == OpCodes.Stelem_Ref)
+        {
+            _accesses++;
+        }
+        else if ((code.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return && code != OpCodes.Switch)
+            || code == OpCodes.Ldarg || code == OpCodes.Ldloc || code == OpCodes.Stloc || code == OpCodes.Ldnull
+            || code == OpCodes.Ldc_I4 || code == OpCodes.Ldc_I8 || code == OpCodes.Ldc_R4 || code == OpCodes.Ldc_R8
+            || code == OpCodes.Add || code == OpCodes.Sub || code == OpCodes.Mul || code == OpCodes.Div_Un
+            || code == OpCodes.And || code == OpCodes.Or || code == OpCodes.Xor
+            || code == OpCodes.Shl || code == OpCodes.Shr || code == OpCodes.Shr_Un
+            || code == OpCodes.Ceq || code == OpCodes.Cgt || code == OpCodes.Cgt_Un
+            || code == OpCodes.Clt || code == OpCodes.Clt_Un
+            || code == OpCodes.Conv_I4 || code == OpCodes.Conv_I8 || code == OpCodes.Conv_U8)
+        {
+            _moves++;
+        }
+        else
+        {
+            _calls++;
+        }
+    }
+}

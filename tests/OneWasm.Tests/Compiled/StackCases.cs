@@ -26,6 +26,9 @@ internal static class StackCases
             "brtable-moves" => $"(block (result {Times("f64", 200)}) i32.const 0 {Times("local.get 4", 200)} local.get 0 "
                 + $"br_table {Times("0", count)} 0) unreachable",
             "calls" => Times("call $leaf nop nop", count),
+            // Sites where the recursive function calls itself, and loops, each with its own way out of line.
+            "sites" => Times("(drop (call $r (i32.const 0)))", count),
+            "loops" => Times("(loop (br_if 0 (global.get $never)))", count),
             "floats" => Times("(drop (call $id (local.get 1) (local.get 2) (local.get 3) (local.get 4)))", count),
             "indirect" => Times(
                 "(drop (call_indirect (param i32) (result i32) (local.get 1) (i32.const 0))) "
@@ -39,6 +42,8 @@ internal static class StackCases
             "stack" => Times(Times("local.get 3", 450) + "call $leaf" + Times(" drop", 450), count),
             "globals" => Times("(global.set $f (global.get $f)) (global.set $d (global.get $d))", count),
             "loads" => Times("(local.set 4 (f64.load (local.get 0))) (local.set 3 (f32.load (local.get 0)))", count),
+            // A temporary for each switch, in a frame with little else.
+            "switches" or "window" => Times("(block (br_table 0 (local.get 0)))", count),
             _ => throw new ArgumentException(shape),
         };
     }
@@ -49,7 +54,8 @@ internal static class StackCases
         string Times(string text, int n) => string.Concat(Enumerable.Repeat(text + " ", n));
         bool wide = shape.EndsWith("returns", StringComparison.Ordinal);
         string results = wide ? Times("f64", 500) : "i32";
-        string locals = "i32 i64 f32 f64" + (shape == "locals" ? string.Concat(Enumerable.Range(5, 490).Select(i => (i % 4) switch { 0 => " i32", 1 => " i64", 2 => " f32", _ => " f64" })) : "");
+        string locals = "i32 i64 f32 f64" + (shape == "loops" ? " " + Times("f32", 19) : "")
+            + (shape == "locals" ? string.Concat(Enumerable.Range(5, 490).Select(i => (i % 4) switch { 0 => " i32", 1 => " i64", 2 => " f32", _ => " f64" })) : "");
 
         // Padding, so that a short function may still become much code.
         string body = Body(shape, count) + (wide ? Times(" nop", 9000) : "");
@@ -101,6 +107,11 @@ internal static class StackCases
         bool trap = parts[5] == "trap";
         int depth = host ? 100 : 5000;
         string outcome = "";
+        if (shape == "window")
+        {
+            return Window(count, mode, kilobytes);
+        }
+
         var thread = new Thread(() => outcome = Recurse(), kilobytes * 1024);
         thread.Start();
         thread.Join();
@@ -158,8 +169,55 @@ internal static class StackCases
         }
     }
 
+    // A small recursion down to near the end of the stack; there a function with a large figure and a small frame,
+    // which once let what came after it go without a look for a long way; then recursion through large frames.
+    // From each of many depths, so that some end right where a look still finds room.
+    private static string Window(int count, WasmExecutionMode mode, int kilobytes)
+    {
+        string Times(string text, int n) => string.Concat(Enumerable.Repeat(text + " ", n));
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module (global $never (mut i32) (i32.const 0))
+              (func $thin (export "thin") (param i32)
+                (if (global.get $never) (then {Times("(if (global.get $never) (then unreachable))", 426)}))
+                (if (local.get 0) (then (call $thin (i32.sub (local.get 0) (i32.const 1))))))
+              (func $large (export "large") (param i32)
+                (if (global.get $never) (then {Body("window", count)}))
+                (if (local.get 0) (then (call $large (i32.sub (local.get 0) (i32.const 1))))))
+              (func $base (export "base") (param i32)
+                (if (local.get 0) (then (call $base (i32.sub (local.get 0) (i32.const 1))))
+                  (else (call $thin (i32.const 1)) (call $large (i32.const 40))))))
+            """));
+        int limits = 0;
+        for (int depth = 0; depth < 3600; depth += 5)
+        {
+            var thread = new Thread(() =>
+            {
+                var store = new WasmStore { ExecutionMode = mode };
+                WasmInstance instance = store.Instantiate(module);
+                try
+                {
+                    instance.GetFunction("thin").Invoke(0);
+                    instance.GetFunction("large").Invoke(1);
+                    instance.GetFunction("base").Invoke(0);
+                    instance.GetFunction("base").Invoke(depth);
+                }
+                catch (WasmLimitException)
+                {
+                    limits++;
+                }
+            }, kilobytes * 1024);
+            thread.Start();
+            thread.Join();
+        }
+
+        return limits < 720 ? "7 swept" : "limit CallDepth";
+    }
+
     /// <summary>Runs a case in a process of its own; null when that process died, with what it wrote.</summary>
-    public static (string? Outcome, string Errors) RunApart(string specification)
+    public static (string? Outcome, string Errors) RunApart(string specification) => Apart((Variable, specification));
+
+    /// <summary>Runs this assembly as a worker, told what to do by the environment (see StartupHook).</summary>
+    public static (string? Output, string Errors) Apart(params (string Name, string Value)[] environment)
     {
         string assembly = typeof(StackCases).Assembly.Location;
         var start = new ProcessStartInfo(Environment.ProcessPath!)
@@ -174,7 +232,11 @@ internal static class StackCases
         }
 
         start.Environment["DOTNET_STARTUP_HOOKS"] = assembly;
-        start.Environment[Variable] = specification;
+        foreach ((string name, string value) in environment)
+        {
+            start.Environment[name] = value;
+        }
+
         using Process process = Process.Start(start)!;
         Task<string> errors = process.StandardError.ReadToEndAsync();
         Task<string> output = process.StandardOutput.ReadToEndAsync();

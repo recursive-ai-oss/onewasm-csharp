@@ -19,6 +19,7 @@ public sealed class WasmInstance
         CodeCharge = codeCharge;
         Binary.ModuleData data = module.Data;
         Functions = new WasmFunction[data.FunctionTypes.Length];
+        Direct = new Delegate?[data.FunctionTypes.Length - data.ImportedFunctionCount];
         Tables = new WasmTable[data.Tables.Length];
         Memories = new WasmMemory[data.Memories.Length];
         Globals = new WasmGlobal[data.Globals.Length];
@@ -30,6 +31,9 @@ public sealed class WasmInstance
 
     // The index spaces of the module, imports first.
     internal readonly WasmFunction[] Functions;
+
+    // For each function of its own, the method compiled code calls, once the instance has paid for it.
+    internal readonly Delegate?[] Direct;
 
     internal WasmTable[] Tables { get; }
 

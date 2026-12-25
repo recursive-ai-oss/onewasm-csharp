@@ -9,10 +9,27 @@ internal delegate void CompiledMethod(WasmStore store, WasmInstance instance, in
 
 /// <summary>A compiled method and what it costs.</summary>
 /// <param name="Method">The code.</param>
+/// <param name="Direct">
+/// For a function's start, the method compiled code calls: it takes the store, the instance, the frame's position
+/// and the parameters as they are, returns the one result if there is one, and does what entering and leaving a
+/// function does. Null for a loop's header, and for a function with too many parameters.
+/// </param>
 /// <param name="Bytes">What a store is charged for using it: an estimate of the machine code and metadata.</param>
-/// <param name="StackBytes">An estimate of the host stack one activation takes, with the call that made it.</param>
-internal sealed record CompiledBody(CompiledMethod Method, int Bytes, int StackBytes)
+/// <param name="StackBytes">
+/// What one activation counts for against the store's budgets of host stack. Above <see cref="SmallFrame"/>, the
+/// function looks at the thread's stack on every call.
+/// </param>
+/// <param name="SimpleFigure">See <see cref="Emitter.SimpleFigure"/>.</param>
+/// <param name="FrameBound">See <see cref="Emitter.FrameBound"/>.</param>
+internal sealed record CompiledBody(
+    CompiledMethod Method, Delegate? Direct, int Bytes, int StackBytes, long SimpleFigure, long FrameBound)
 {
+    /// <summary>
+    /// The largest <see cref="Emitter.SimpleFigure"/> of a function that may be called without a look at the
+    /// thread's stack.
+    /// </summary>
+    public const int SmallFrame = 4 * 1024;
+
     private const int MaxIlBytes = 256 * 1024;
 
     /// <summary>

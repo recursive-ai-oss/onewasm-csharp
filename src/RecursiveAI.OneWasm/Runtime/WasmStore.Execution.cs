@@ -160,7 +160,10 @@ public sealed partial class WasmStore
     // What a call from the host changes and puts back, whether it returns, throws or pauses.
     private HostEntry BeginHostEntry(bool suspendable)
     {
-        var entry = new HostEntry(_depth, _frameCount, _stackTop, _hostStack, _suspendable, _suspendDepth);
+        var entry = new HostEntry(_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth);
+
+        // The host may call in from another thread, with less stack left, so direct calls look again soon.
+        _hostLimit = _hostStack + HostStackStep;
         if (_entries++ == 0)
         {
             StartClock();
@@ -173,7 +176,7 @@ public sealed partial class WasmStore
 
     private void EndHostEntry(in HostEntry entry)
     {
-        (_depth, _frameCount, _stackTop, _hostStack, _suspendable, _suspendDepth) = entry;
+        (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth) = entry;
         if (--_entries == 0)
         {
             // Nothing left over may keep objects alive.
@@ -187,7 +190,7 @@ public sealed partial class WasmStore
     }
 
     private readonly record struct HostEntry(
-        int Depth, int Frames, int Top, int HostStack, bool Suspendable, int SuspendDepth);
+        int Depth, int Frames, int Top, int HostStack, int HostLimit, bool Suspendable, int SuspendDepth);
 
     private WasmValue ReadValue(int slot, WasmValueType type) => WasmValue.FromRaw(
         type, _stack[slot], type == WasmValueType.V128 ? _stack[slot + 1] : 0, type.IsReference ? _references[slot] : null);

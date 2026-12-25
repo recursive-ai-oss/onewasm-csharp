@@ -44,7 +44,7 @@ internal static class Operations
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
         }
 
-        return memory.AsSpan((int)effective);
+        return memory.AsSpan((int)effective, size);
     }
 
     [MethodImpl(Inline)]

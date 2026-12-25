@@ -8,6 +8,9 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// Which functions of an instance can be among the callers when a call pauses. The others may run compiled under
 /// a pausable call. A function may pause if it calls through a table or a reference, calls an import that may, or
 /// calls a function that may. An import may if it is a suspending host function or comes from WebAssembly.
+/// Compiled code calls other compiled code directly without asking again. That is sound because the functions
+/// which may not pause call only each other and imports that cannot, and never through a table or a reference:
+/// whatever is added that calls must be seen here.
 /// </summary>
 internal static class PauseAnalysis
 {

@@ -9,9 +9,9 @@ public class StackTests
     // Each shape at about the largest that is still compiled, and larger, which is not.
     private static readonly (string Shape, int Largest, int Larger)[] Shapes =
     [
-        ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 950, 3000),
-        ("floats", 350, 1500), ("indirect", 180, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
-        ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000),
+        ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 900, 3000),
+        ("floats", 350, 1500), ("indirect", 130, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
+        ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500), ("switches", 2000, 3900),
     ];
 
     public static TheoryData<string> Cases()
@@ -38,18 +38,27 @@ public class StackTests
 
         // The shape that once ended the process, then each on a small thread or a common one.
         cases.Add("returns 24 Auto 256 direct return");
+
+        // A large frame reached by calls that once went without a look, from many depths.
+        cases.Add("window 2000 Eager 384 direct return");
+        cases.Add("window 3750 Eager 384 direct return");
+        cases.Add("switches 2000 Eager 384 direct return");
         cases.Add("returns 1 Eager 1536 direct return");
         cases.Add("brtable-returns 0 Eager 256 direct return");
         cases.Add("brtable-moves 15 Eager 256 direct return");
-        cases.Add("calls 950 Eager 384 direct return");
+        cases.Add("calls 900 Eager 384 direct return");
         cases.Add("floats 350 Eager 256 direct trap");
-        cases.Add("indirect 180 Auto 512 direct return");
+        cases.Add("indirect 130 Auto 512 direct return");
         cases.Add("params 8 Eager 256 direct return");
         cases.Add("results 3 Eager 384 host return");
         cases.Add("locals 4 Eager 256 direct return");
         cases.Add("stack 20 Eager 1536 host return");
         cases.Add("globals 400 Eager 256 direct return");
         cases.Add("loads 800 Auto 1024 host return");
+        cases.Add("sites 400 Auto 1024 direct return");
+        cases.Add("sites 400 Eager 256 direct return");
+        cases.Add("loops 60 Eager 1536 direct return");
+        cases.Add("loops 500 Auto 256 direct return");
 
         return cases;
     }
