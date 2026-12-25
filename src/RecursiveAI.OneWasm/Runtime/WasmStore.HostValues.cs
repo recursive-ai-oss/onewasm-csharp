@@ -33,7 +33,10 @@ public sealed partial class WasmStore
             + (8L * data.Types.Length)
             + (16L * data.FunctionTypes.Length)
             + (48L * ((long)data.Globals.Length + data.Tables.Length + data.Memories.Length + data.Tags.Length))
-            + (32L * data.Data.Length);
+            + (32L * data.Data.Length)
+
+            // Where an element segment starts and its type are all a module keeps of it.
+            + (16L * data.Elements.Length);
 
         // Equal types are one object.
         var seen = new HashSet<TypeDefinition>(ReferenceEqualityComparer.Instance);
@@ -57,11 +60,6 @@ public sealed partial class WasmStore
         foreach (ExportEntry export in data.Exports)
         {
             size += 96 + (2L * export.Name.Length);
-        }
-
-        foreach (ElementSegment element in data.Elements)
-        {
-            size += 96 + (4L * (element.Functions?.Length ?? 0)) + (8L * (element.Expressions?.Length ?? 0));
         }
 
         foreach (CustomEntry custom in data.CustomSections)

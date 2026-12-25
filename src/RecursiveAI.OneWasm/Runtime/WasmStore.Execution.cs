@@ -367,8 +367,9 @@ public sealed partial class WasmStore
         FunctionCode? code = Volatile.Read(ref shared[index]);
         if (code is null)
         {
-            // Charged before it is made, at about its usual size, and settled below.
-            long estimate = 64 + (8L * data.Bodies[index].Length);
+            // Charged before it is made, and settled below. The estimate is an instruction of 16 bytes for each byte
+            // of the body, which is what a body of one-byte instructions takes.
+            long estimate = 64 + (16L * data.Bodies[index].Length);
             instance.CodeCharge.Grow(estimate);
             try
             {

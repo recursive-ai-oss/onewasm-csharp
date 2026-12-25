@@ -197,6 +197,12 @@ public enum WasmLimitKind
 
     /// <summary>The types a module defines.</summary>
     Types,
+
+    /// <summary>
+    /// A module declares more imports, exports, globals, tags, tables or segments than allowed, or has a function
+    /// body that is too long.
+    /// </summary>
+    Definitions,
 }
 
 /// <summary>A limit stopped compiling or running.</summary>
