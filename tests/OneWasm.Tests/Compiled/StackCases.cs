@@ -319,6 +319,15 @@ internal static class StackCases
         }
 
         (WasmStore _, WasmFunction shared) = Load();
+        // Compiled ahead on a large thread, or the sweep would run while another thread is still compiling: in the
+        // eager mode everything is there when this returns.
+        Call(shared, 8192, 0);
+        if (shape == "huge" && mode == WasmExecutionMode.Eager && RecursiveAI.OneWasm.Runtime.Compiled.Emitter.KnowsUnoptimisedFrames
+            && shared.Instance!.Functions[2].Compiled is not { Unoptimised: true })
+        {
+            return "the huge function was not compiled as one";
+        }
+
         var beside = Enumerable.Range(1, 3).Select(i => new Thread(() =>
         {
             (WasmStore _, WasmFunction own) = Load();
@@ -334,13 +343,6 @@ internal static class StackCases
         }
 
         Array.ForEach(beside, t => t.Join());
-
-        // In the eager mode every function is compiled by now.
-        if (shape == "huge" && mode == WasmExecutionMode.Eager && RecursiveAI.OneWasm.Runtime.Compiled.Emitter.KnowsUnoptimisedFrames
-            && shared.Instance!.Functions[2].Compiled is not { Unoptimised: true })
-        {
-            return "the huge function was not compiled as one";
-        }
 
         return wrong ?? "7 swept";
     }
