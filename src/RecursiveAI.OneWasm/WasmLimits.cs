@@ -3,7 +3,10 @@ namespace RecursiveAI.OneWasm;
 /// <summary>
 /// Bounds on what a module may make the engine do. The first group applies when a module is compiled, the
 /// rest to a <see cref="WasmStore"/> while it runs. A module may also define at most 1,000,000 types, 10,000
-/// fields in a structure or operands of an <c>array.new_fixed</c>, and chains of 63 supertypes. Every count is checked before what it drives is allocated.
+/// fields in a structure or operands of an <c>array.new_fixed</c>, and chains of 63 supertypes. It may declare at
+/// most 1,000,000 recursion groups, imports, exports, globals or tags each, 100,000 tables and data segments,
+/// 10,000,000 element segments and entries in one segment, and a function body of at most 7,654,321 bytes (the
+/// limits of the WebAssembly JavaScript Interface). Every count is checked before what it drives is allocated.
 /// </summary>
 public sealed record WasmLimits
 {
@@ -30,6 +33,19 @@ public sealed record WasmLimits
 
     /// <summary>Most fields in a structure type, and most operands of one <c>array.new_fixed</c>.</summary>
     internal const int MaxFields = 10_000;
+
+    // The implementation-defined limits of the JavaScript Interface specification ("Implementation-defined
+    // Limits"), for what has no setting of its own. Modules made for browsers keep within them.
+    internal const int MaxRecursionGroups = 1_000_000;
+    internal const int MaxImports = 1_000_000;
+    internal const int MaxExports = 1_000_000;
+    internal const int MaxGlobals = 1_000_000;
+    internal const int MaxTags = 1_000_000;
+    internal const int MaxTables = 100_000;
+    internal const int MaxDataSegments = 100_000;
+    internal const int MaxElementSegments = 10_000_000;
+    internal const int MaxElementEntries = 10_000_000;
+    internal const int MaxFunctionBodySize = 7_654_321;
 
     /// <summary>Longest chain of supertypes above a type.</summary>
     internal const int MaxSubtypingDepth = 63;
@@ -67,13 +83,18 @@ public sealed record WasmLimits
     public int MaxTableElements { get; init; } = 10_000_000;
 
     /// <summary>
-    /// The work a new store may do, counted at calls and loop turns. Default <see cref="long.MaxValue"/>,
-    /// which in practice is no bound. A thread that stays blocked in <c>memory.atomic.wait32</c> or <c>wait64</c>
-    /// uses a unit for every microsecond, counted in slices of 20 ms (a wait notified within the first uses none
-    /// for its time), so a bounded budget also ends a wait with no timeout.
+    /// The work a new store may do, in units: a call and a loop turn are one each, and so is every further hundred
+    /// or so instructions; bulk operations, allocations and calls with many locals, parameters or results cost
+    /// more. Default <see cref="long.MaxValue"/>, which in practice is no bound. A thread that stays blocked in
+    /// <c>memory.atomic.wait32</c> or <c>wait64</c> uses a unit for every microsecond, counted in slices of 20 ms (a
+    /// wait notified within the first uses none for its time), so a bounded budget also ends a wait with no timeout.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 
-    /// <summary>Longest wall-clock time one call from the host may run. Default null, no bound.</summary>
+    /// <summary>
+    /// Longest wall-clock time one call from the host may run, translating the functions it first calls included.
+    /// The clock is read every 1,000 units of work (see <see cref="MaxWork"/>). Compiling a module is not limited by
+    /// it. Default null, no bound.
+    /// </summary>
     public TimeSpan? MaxExecutionTime { get; init; }
 }

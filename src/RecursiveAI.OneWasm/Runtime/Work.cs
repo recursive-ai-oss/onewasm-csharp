@@ -1,7 +1,8 @@
 namespace RecursiveAI.OneWasm.Runtime;
 
 /// <summary>
-/// What work costs, for every way of running code. A call and a loop turn are one unit each. What a single
+/// What work costs, for every way of running code. A call and a loop turn are one unit each, and so is every
+/// further stretch of some hundred instructions (see <see cref="ChargePoints{TSink}"/>). What a single
 /// instruction does in proportion to a number is charged by size on top: a unit for every 64 bytes it
 /// allocates, clears or copies (a table element or a value slot counts as 8), rounded down. The search for an
 /// exception's handler is a unit for each frame, <c>try</c> and clause it looks at. A thread that stays
@@ -10,6 +11,15 @@ namespace RecursiveAI.OneWasm.Runtime;
 /// </summary>
 internal static class Work
 {
+    /// <summary>The length of code, in instructions with slow ones counted more, that costs a unit by itself.</summary>
+    public const int Stretch = 128;
+
+    /// <summary>
+    /// Evaluating a constant expression, of which a module can declare a million: it makes objects of its own and
+    /// takes about as long as this many calls.
+    /// </summary>
+    public const int ConstantExpression = 8;
+
     private const int BytesPerUnit = 64;
 
     // The most a bulk operation does between two looks at the budget.

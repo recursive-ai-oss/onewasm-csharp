@@ -9,7 +9,8 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// Every realm of one engine shares one <see cref="WasmStore"/>, so memories, tables, globals and functions can
 /// move between realms. Code is stopped by the engine's own means: <see cref="ScriptEngine.Terminate"/>,
 /// <see cref="ScriptEngine.Interrupt"/>, cancellation and the wall clock end running WebAssembly with the same
-/// exceptions as they end script, within a bounded amount of work.
+/// exceptions as they end script, within a bounded amount of work, and so they do <c>new WebAssembly.Module</c>
+/// and <c>validate</c> while script waits for them.
 /// </para>
 /// <para>
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their
@@ -21,7 +22,7 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// </remarks>
 public static class WasmJavaScript
 {
-    private static readonly ConditionalWeakTable<ScriptEngine, WasmJavaScriptOptions> FirstOptions = [];
+    private static readonly ConditionalWeakTable<ScriptEngine, EngineSettings> FirstSettings = [];
     private static readonly ConditionalWeakTable<ScriptEngine, EngineState> Engines = [];
     private static readonly ConditionalWeakTable<JsRealm, Installation> Installed = [];
     private static readonly ConditionalWeakTable<JsRealm, RealmBinding> Bindings = [];
@@ -47,7 +48,7 @@ public static class WasmJavaScript
         }
 
         options ??= new WasmJavaScriptOptions();
-        FirstOptions.TryAdd(realm.Engine, options);
+        FirstSettings.TryAdd(realm.Engine, new EngineSettings(options.Limits, options.ExecutionMode));
         JsValue[] intrinsics = RealmBinding.Intrinsics(realm);
         if (options.DeferUntilUsed)
         {
@@ -108,6 +109,10 @@ public static class WasmJavaScript
 
     private sealed record Installation(WasmJavaScriptOptions Options, JsValue[] Intrinsics);
 
+    // What an engine keeps of its first install. Not the options: a host's callbacks usually hold the document of
+    // that realm, which must be free to go while the engine runs on for other realms.
+    private sealed record EngineSettings(WasmLimits Limits, WasmExecutionMode ExecutionMode);
+
     // One binding for each realm, kept when its build is cut off so that the next attempt completes it.
     private static RealmBinding Build(JsRealm realm, WasmJavaScriptOptions options, JsValue[] intrinsics)
     {
@@ -115,7 +120,9 @@ public static class WasmJavaScript
             realm.Engine,
             static e =>
             {
-                WasmJavaScriptOptions first = FirstOptions.TryGetValue(e, out WasmJavaScriptOptions? o) ? o : new WasmJavaScriptOptions();
+                EngineSettings first = FirstSettings.TryGetValue(e, out EngineSettings? s)
+                    ? s
+                    : new EngineSettings(WasmLimits.Default, new WasmJavaScriptOptions().ExecutionMode);
                 return new EngineState(e, first.Limits, first.ExecutionMode);
             });
         RealmBinding binding = Bindings.GetValue(realm, r => new RealmBinding(r, engine, options, intrinsics));

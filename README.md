@@ -1,6 +1,6 @@
 # OneWasm
 
-Under development. Nothing is published yet, and the API can still change.
+An early release: the API can still change before 1.0.
 
 A WebAssembly engine for .NET in pure C#, written from the specification: run modules inside any .NET program,
 with limits on memory, call depth and work. It needs no native library, browser or JavaScript engine, and works
@@ -42,6 +42,9 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 - WebAssembly 1.0 and the additions of 2.0, including 128-bit vectors and relaxed vectors.
 - Exception handling, including the older form that many existing modules use, and tail calls.
 - Garbage-collected objects and typed function references.
+- Several memories in a module, and 64-bit memories and tables.
+- Threads from C#: shared memory and atomic instructions.
+- Compiling a module while its bytes arrive.
 - The binary format and the text format.
 - In OneEcma, the `WebAssembly` object, with exceptions and collected objects that cross between script and
   WebAssembly, the JS string builtins and, if the host switches it on, JavaScript Promise Integration
@@ -51,16 +54,15 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 ## Not there yet
 
 - **Compiling is partial:** functions that use typed references or collected objects, or
-  make tail calls, and very large ones are always interpreted, as are modules with several memories or 64-bit
-  addresses, and everything under NativeAOT. Compute-heavy
-  modules run slower than in an engine that compiles to machine code.
-- **Threads:** no shared memory and no atomic instructions.
+  make tail calls, and very large ones are always interpreted, as are modules with shared memory, several
+  memories or 64-bit addresses, and everything under NativeAOT. Compute-heavy modules run slower than in an
+  engine that compiles to machine code.
+- **Threads in script:** a module that uses shared memory or atomic instructions is refused when script compiles
+  it, and no module can import a shared `WebAssembly.Memory`.
 - **A memory holds less than 2 GiB.**
 - **JavaScript API:** no `import` of a `.wasm` file. `compileStreaming` and `instantiateStreaming` need a host
   that supplies the response's bytes.
 - WASI and the component model are not supported.
-
-A module that uses threads or those memory features is refused when it is compiled.
 
 ## Building
 

@@ -296,7 +296,7 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool Turn(WasmInstance instance, Instruction[] instructions, int start, int fp)
     {
-        if (_fuel < 0 || _interrupt)
+        if (_fuel < 0 || _terminated)
         {
             Refill();
         }
@@ -306,7 +306,7 @@ public sealed partial class WasmStore
 
         // Terminate or the alarm may have set the flag just before it was cleared.
         Interlocked.MemoryBarrier();
-        if (_interrupt)
+        if (_terminated)
         {
             Refill();
         }
@@ -530,7 +530,7 @@ public sealed partial class WasmStore
 
     // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TurnDue() => --_fuel < 0 || _interrupt;
+    private bool TurnDue() => --_fuel < 0 || _terminated;
 
     // Takes back what Enter counted and added to the depth, for a direct method to do again.
     private void UndoEnter(long units)
@@ -548,6 +548,9 @@ public sealed partial class WasmStore
         WasmFunction callee = IndirectCallee(instance, table, (uint)element, type);
         return callee.Instance == instance ? instance.Direct[callee.Index - instance.Module.Data.ImportedFunctionCount] : null;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ChargeStretch() => Count();
 
     private void CallDirect(WasmInstance instance, int function, int fp) => CallSlow(instance.Functions[function], instance, fp);
 

@@ -5,6 +5,7 @@
 - [Memory, globals, tables and linking](#memory-globals-tables-and-linking)
 - [Errors](#errors)
 - [Limits and stopping](#limits-and-stopping)
+- [Running modules you don't trust](#running-modules-you-dont-trust)
 - [The WebAssembly object in OneEcma](#the-webassembly-object-in-oneecma)
 
 ## Modules, stores and instances
@@ -22,7 +23,8 @@ Hot functions and loops are also compiled to IL, on a background thread, where .
 NativeAOT). Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses:
 `Auto` (the default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first
 call and so starts slowly. Functions that use typed references or collected objects, or make tail
-calls, and very large ones are always interpreted. Compiled code has an allowance of its own, an
+calls, and very large ones are always interpreted, as are modules with shared memory, several memories or
+64-bit addresses. Compiled code has an allowance of its own, an
 eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 
@@ -81,6 +83,10 @@ Console.WriteLine(multiply.Invoke(6, 7)[0].AsInt32()); // 42
 The delegate types may be `int`, `long`, `float`, `double`, `Vector128<byte>`, `WasmFunction` (`funcref`) and
 `object` (`externref`).
 
+Values of other reference types, such as a module's typed function references and its structures and arrays,
+are made with `WasmValue.FromReference` and read with `AsReference`, using a `WasmValueType` taken from the
+module's imports or exports. Structures and arrays are opaque to the host.
+
 A host function may call back into the same store. An exception it throws passes through the running
 WebAssembly unchanged; WebAssembly cannot catch it. To raise a WebAssembly exception, which it can catch, throw
 a `WasmThrownException` for a tag of the store.
@@ -90,6 +96,10 @@ a `WasmThrownException` for a tag of the store.
 An instance's exports are reached with `GetFunction`, `GetMemory`, `GetGlobal`, `GetTable` and `GetTag`.
 `WasmMemory.Buffer` is the memory itself, not a copy. Growing a memory replaces the array, so read `Buffer`
 again after any call into WebAssembly.
+
+A memory type with `Shared` set makes a shared memory, for modules with atomic instructions (the threads
+proposal). Give its `WasmMemory.Shared` to another store's `ImportMemory` to use it from another thread. Read it
+through `Span`, as `Buffer` throws for it. `WasmStore.CanWait` says whether a wait may block the thread.
 
 `WasmStore.CreateMemory`, `CreateGlobal`, `CreateTable` and `CreateTag` make objects to import. To link one
 module to another, pass the first instance's exports: `new WasmImports().AddInstance("name", instance)`.
@@ -121,9 +131,9 @@ byte[] bytes = WasmText.ToBinary("""(module (func (export "spin") (loop br 0)))"
 
 WasmLimits limits = WasmLimits.Default with
 {
-    MaxStoreBytes = 64 << 20,                     // memories, tables, stacks and code
+    MaxStoreBytes = 64 << 20,                     // memories, tables, stacks, objects and code
     MaxCallDepth = 2_000,
-    MaxWork = 1_000_000,                          // counted at calls and loop turns
+    MaxWork = 1_000_000,                          // calls, loop turns and long stretches of code
     MaxExecutionTime = TimeSpan.FromSeconds(10),  // for each call from the host
 };
 
@@ -144,6 +154,42 @@ catch (WasmLimitException e)
 `store.Checkpoint` and throw from it.
 
 Limits bound what a module can use; they are no substitute for process isolation where a host needs it.
+
+## Running modules you don't trust
+
+The defaults are meant for programs that trust their modules, or come close to what browsers allow. A module is
+checked, its memory accesses are bounded and a limit ends it with a `WasmLimitException`, but the defaults are
+generous:
+
+| Limit | Default |
+|---|---|
+| `MaxModuleSize` | 256 MiB |
+| `MaxStoreBytes` | 2 GiB, plus an eighth of it for compiled code |
+| `MaxTableElements` | 10,000,000 |
+| `MaxCallDepth` | 20,000 |
+| `MaxWork` | no bound |
+| `MaxExecutionTime` | no bound |
+
+What they do not bound:
+
+- **Time.** An endless loop runs for ever unless you set a limit or call `store.Terminate()`.
+- **Work and time are looked at between steps.** A call and a loop turn count as a unit of work, and so does every
+  further hundred or so instructions; bulk operations, and calls with many locals, parameters or results, count
+  more. The clock is read every 1,000 units, and `Terminate` takes effect at the next unit. One large step, such
+  as growing a memory of a gigabyte or a host function of your own, is not interrupted.
+- **Compiling.** `WasmModule.Compile` is under no store's limit and takes no time limit. A module can keep up to
+  about 50 times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
+  `CancellationToken` to `CompileAsync` to give up on a module.
+- **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, modules a C# host
+  compiles, translation in progress and the address space reserved for shared memories
+  (`MaxSharedMemoryReserve`) come on top, so the process can use several times as much.
+
+For modules from strangers:
+
+- set `MaxExecutionTime`, and call `Terminate` from a timer as a second bound;
+- lower `MaxModuleSize` to what your modules need (a few tens of MiB), and `MaxStoreBytes` (512 MiB, say);
+- run under a memory limit for the process: a container's, or .NET's `DOTNET_GCHeapHardLimit`;
+- in OneEcma, set the engine's wall clock as well, since script has no work or time limit by default either.
 
 ## The WebAssembly object in OneEcma
 
@@ -358,13 +404,15 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 
 ### Good to know
 
-- All realms of one engine share one store, with the limits of the first `Install`.
+- All realms of one engine share one store, with the limits and execution mode of the first `Install`.
 - A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
   `CompileError`.
-- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
+- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, and `new
+  WebAssembly.Module` and `validate` while script waits for them. They are looked at every 500,000 units of work.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.
-- Not there yet: `import` of `.wasm` files and `Memory.prototype.toResizableBuffer`.
+- Not there yet: `import` of `.wasm` files, threads (a module that uses them is refused, and none can import a
+  shared `Memory`) and `Memory.prototype.toResizableBuffer`.
 - Recursion that alternates between script and WebAssembly very deeply can end the run with an error that script
   cannot catch.
