@@ -239,6 +239,67 @@ public class MemoryGrowthTests
         Assert.Equal(-1, atOnce.Grow(1));
     }
 
+    // A watchdog may read the array while code, or a growth, is in the middle of using it.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ReadingTheArrayInCheckpointMovesNothing(WasmExecutionMode mode)
+    {
+        WasmStore store = Store(mode);
+        WasmInstance instance = Wat.Load(
+            """
+            (module (memory (export "m") 16)
+              (func (export "g") (drop (memory.grow (i32.const 1))))
+              (func (export "w") (local $i i32)
+                (loop $l (i32.store8 (local.get $i) (i32.const 1))
+                  (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 100000)))))
+              (func (export "f") (memory.fill (i32.const 0) (i32.const 2) (i32.const 1000000))))
+            """,
+            store: store);
+        WasmMemory memory = GrowWithRoom(instance.GetMemory("m"));
+        store.CheckpointInterval = 1;
+        int reads = 0;
+        store.Checkpoint = () =>
+        {
+            reads++;
+            Assert.Equal(memory.Span.Length, memory.Buffer.Length);
+        };
+        byte[] array = memory.Bytes;
+        instance.Call("w");
+        Assert.Equal(100000, memory.Span.Count((byte)1));
+        instance.Call("f");
+        Assert.Equal(1000000, memory.Span.Count((byte)2));
+        instance.Call("g");
+        Assert.Same(array, memory.Bytes);
+        Assert.Equal(19 * Page, memory.Size);
+        Assert.NotEqual(0, reads);
+    }
+
+    // The first read since a growth, of a large memory, looks for a stop alike with room after the memory and without.
+    [Fact]
+    public void ReadingTheArrayLooksForAStopAlikeWithRoomAndWithout()
+    {
+        var looks = new List<int>();
+        foreach (long limit in (ReadOnlySpan<long>)[2048L * Page, 1002L * Page])
+        {
+            var store = new WasmStore(new WasmLimits { MaxStoreBytes = limit });
+            WasmMemory memory = store.CreateMemory(new WasmMemoryType(1000, null));
+            int calls = 0;
+            store.Checkpoint = () => calls++;
+            memory.Grow(1);
+            memory.Grow(1);
+            Assert.Equal(limit > 1002L * Page, memory.Bytes.Length > memory.Size);
+            calls = 0;
+            _ = memory.Buffer;
+            looks.Add(calls);
+            _ = memory.Buffer;
+            Assert.Equal(looks[^1], calls);
+        }
+
+        Assert.NotEqual(0, looks[0]);
+        Assert.Equal(looks[0], looks[1]);
+    }
+
     [Theory]
     [InlineData("interpreted")]
     [InlineData("compiled")]

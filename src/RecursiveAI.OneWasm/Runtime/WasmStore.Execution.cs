@@ -237,7 +237,29 @@ public sealed partial class WasmStore
     internal void PollPreparing()
     {
         ThrowIfStopped();
-        Checkpoint?.Invoke();
+        Look();
+    }
+
+    // Whether Checkpoint is running. What called it may be in the middle of using a memory's array, which nothing
+    // may replace until it returns: code reads the array again after a call to the host, but not after this one.
+    internal bool Looking { get; private set; }
+
+    // Every call of Checkpoint by running code, and by the growth and reading of memories.
+    internal void Look()
+    {
+        if (Checkpoint is { } checkpoint)
+        {
+            bool outer = Looking;
+            Looking = true;
+            try
+            {
+                checkpoint();
+            }
+            finally
+            {
+                Looking = outer;
+            }
+        }
     }
 
     private void ThrowIfStopped()
@@ -563,7 +585,7 @@ public sealed partial class WasmStore
         if (_sinceCheckpoint > CheckpointInterval)
         {
             _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
-            Checkpoint?.Invoke();
+            Look();
         }
 
         bool timed = Limits.MaxExecutionTime is not null;

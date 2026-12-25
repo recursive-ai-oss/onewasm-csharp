@@ -78,9 +78,12 @@ public sealed class WasmMemory : WasmExtern
     /// The bytes themselves, not a copy; its length is the memory's size. Growing can replace the array, so do not
     /// keep it across a call into WebAssembly or out to a host function.
     /// <para>A growth may leave room to grow into after the memory. The first read after such a growth moves the
-    /// memory to an array of exactly its size, which copies it (calling <see cref="WasmStore.Checkpoint"/> on the
-    /// way, when it is large) and makes a span taken before stale; later growths then leave no such room for a
-    /// while. Use <see cref="Span"/> where a span is enough: it never copies.</para>
+    /// memory to an array of exactly its size, which copies it and makes a span taken before stale; later growths
+    /// then leave no such room for a while. For a large memory, the first read after any growth calls
+    /// <see cref="WasmStore.Checkpoint"/> as such a copy would. Use <see cref="Span"/> where a span is enough: it
+    /// never copies.</para>
+    /// <para>While <see cref="WasmStore.Checkpoint"/> runs the memory is never moved: where there is room after it,
+    /// this is then a copy of the memory, and what is written to the copy is lost.</para>
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// The memory is shared: its array is longer than the memory. Use <see cref="Span"/>.
@@ -95,12 +98,28 @@ public sealed class WasmMemory : WasmExtern
                 throw new InvalidOperationException("A shared memory's array is longer than the memory; use Span.");
             }
 
-            if (Bytes.Length != Size)
+            // While Checkpoint runs, whoever called it holds the array, so it cannot be moved.
+            if (Store.Looking)
             {
-                Trim();
+                return Bytes.Length == Size ? Bytes : Snapshot();
             }
 
-            _quiet = 0;
+            // The first read since a growth looks for a stop as a copy would, whether or not there is one to make:
+            // that depends on the room there was, and a replay has to make the same calls.
+            if (_quiet != 0)
+            {
+                if (Bytes.Length == Size)
+                {
+                    Copy(default, default, Size, running: false);
+                }
+                else
+                {
+                    Trim();
+                }
+
+                _quiet = 0;
+            }
+
             return Bytes;
         }
     }
@@ -254,6 +273,21 @@ public sealed class WasmMemory : WasmExtern
         return (int)Math.Max(0, spare / PageSize * PageSize);
     }
 
+    private byte[] Snapshot()
+    {
+        try
+        {
+            return View.ToArray();
+        }
+        catch (OutOfMemoryException)
+        {
+            throw NoRoomForArray();
+        }
+    }
+
+    private static WasmLimitException NoRoomForArray() =>
+        new(WasmLimitKind.Memory, "There is no memory for an array of the memory's size.");
+
     // To an array of exactly the memory's size, which giving out the array itself needs.
     private void Trim()
     {
@@ -268,7 +302,7 @@ public sealed class WasmMemory : WasmExtern
         }
         catch (OutOfMemoryException)
         {
-            throw new WasmLimitException(WasmLimitKind.Memory, "There is no memory for an array of the memory's size.");
+            throw NoRoomForArray();
         }
     }
 
@@ -286,7 +320,7 @@ public sealed class WasmMemory : WasmExtern
             }
             else if (size > BytesPerLook)
             {
-                Store.Checkpoint?.Invoke();
+                Store.Look();
             }
 
             if (done < source.Length)

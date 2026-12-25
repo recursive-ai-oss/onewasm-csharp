@@ -168,7 +168,7 @@ public sealed partial class WasmStore
     private void CheckWhileBlocked()
     {
         ThrowIfTerminated();
-        Checkpoint?.Invoke();
+        Look();
         if (Limits.MaxExecutionTime is not null && Stopwatch.GetTimestamp() >= _deadline)
         {
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
