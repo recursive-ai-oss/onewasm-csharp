@@ -28,6 +28,7 @@ internal static class TierFuzzer
         int modules = 0;
         int huge = 0;
         int hugeUnoptimised = 0;
+        int hugePast = 0;
         var hugeEnds = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var ends = new SortedDictionary<string, int>(StringComparer.Ordinal);
         // A duration of zero runs the one seed, to reproduce a failure.
@@ -42,11 +43,14 @@ internal static class TierFuzzer
                 if (generator.Huge >= 0)
                 {
                     huge++;
-                    hugeUnoptimised += IsUnoptimised(bytes, generator.Huge) ? 1 : 0;
+                    (bool unoptimised, long il) = Compiled(bytes, generator.Huge);
+                    hugeUnoptimised += unoptimised ? 1 : 0;
+                    // Past this much IL the .NET compiler does not optimise.
+                    hugePast += il > 60_000 ? 1 : 0;
                     foreach (string line in interpreted.Split('\n').Where(l => l.StartsWith($"f{generator.Huge} ", StringComparison.Ordinal)))
                     {
                         string word = line.Split(' ')[1];
-                        string end = word.Length > 0 && char.IsLetter(word[0]) ? word : "returned";
+                        string end = word.Length > 0 && char.IsUpper(word[0]) ? word : "returned";
                         hugeEnds[end] = hugeEnds.GetValueOrDefault(end) + 1;
                     }
                 }
@@ -70,7 +74,8 @@ internal static class TierFuzzer
 
         Console.WriteLine($"tiers from seed {firstSeed}: {modules} modules, no differences; calls ended: "
             + string.Join(", ", ends.Select(e => $"{e.Key} {e.Value}")));
-        Console.WriteLine($"modules with a huge function: {huge}, compiled for unoptimised code {hugeUnoptimised}; its calls: "
+        Console.WriteLine($"modules with a huge function: {huge}, compiled for unoptimised code {hugeUnoptimised}, "
+            + $"of over 60,000 bytes of IL {hugePast}; its calls: "
             + string.Join(", ", hugeEnds.Select(e => $"{e.Key} {e.Value}")));
         return 0;
     }
@@ -83,11 +88,14 @@ internal static class TierFuzzer
         return 1;
     }
 
-    private static bool IsUnoptimised(byte[] bytes, int function)
+    private static (bool Unoptimised, long Il) Compiled(byte[] bytes, int function)
     {
         var data = WasmModule.Compile(bytes).Data;
         int index = data.ImportedFunctionCount + function;
-        return IlCompiler.Compile(data, index, Translator.Translate(data, index), -1) is { Unoptimised: true };
+        CompiledBody? body = IlCompiler.Compile(data, index, Translator.Translate(data, index), -1);
+
+        // The charge for a body is in proportion to its IL.
+        return body is null ? default : (body.Unoptimised, (body.Bytes - CompiledBody.Cost(0)) / (CompiledBody.Cost(1) - CompiledBody.Cost(0)));
     }
 
     private static string Outcome(WasmModule module, int seed, Tier tier, SortedDictionary<string, int>? ends)
