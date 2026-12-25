@@ -27,6 +27,9 @@ internal static class BodyDecoder
         ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink, Action? poll = null)
         where TSink : struct, IBodySink
     {
+        CodeWalker? walker = module.ConstantWalker;
+        walker?.CountExpression();
+
         // Nearly every data segment's offset is one i32.const, and there can be a great many of them: read without
         // the stacks a walker needs.
         if (type == WasmValueType.I32)
@@ -43,6 +46,12 @@ internal static class BodyDecoder
             }
         }
 
-        return new CodeWalker(module).Constant(start, end, type, globals, ref sink, poll);
+        if (walker is null)
+        {
+            walker = new CodeWalker(module);
+            walker.StopWith(poll, default);
+        }
+
+        return walker.Constant(start, end, type, globals, ref sink);
     }
 }

@@ -17,8 +17,12 @@ internal static class ModuleParser
     public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken) =>
         Parse(bytes, limits, WasmFeatures.All, cancellationToken);
 
-    /// <summary>Reads <paramref name="bytes"/>, which the result keeps.</summary>
-    public static ModuleData Parse(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads <paramref name="bytes"/>, which the result keeps. <paramref name="poll"/> is called every so often
+    /// while constant expressions are checked and may throw to stop.
+    /// </summary>
+    public static ModuleData Parse(
+        byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken, Action? poll = null)
     {
         var reader = new Reader(bytes, 0, bytes.Length);
         if (reader.Remaining < 4 || reader.Fixed32() != Magic)
@@ -33,6 +37,9 @@ internal static class ModuleParser
 
         var module = new ModuleData { Bytes = bytes, Limits = limits, Features = features };
         module.Elements = new ElementSegments(module, 0);
+        var constants = new CodeWalker(module);
+        constants.StopWith(poll, cancellationToken);
+        module.ConstantWalker = constants;
         var custom = new List<CustomEntry>();
         int lastOrder = 0;
         int declaredFunctions = 0;
@@ -138,6 +145,7 @@ internal static class ModuleParser
         }
 
         module.CustomSections = [.. custom];
+        module.ConstantWalker = null;
         return module;
     }
 

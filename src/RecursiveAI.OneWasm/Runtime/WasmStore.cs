@@ -62,7 +62,7 @@ public sealed partial class WasmStore
     public long AllocatedBytes => _account.Bytes;
 
     /// <summary>
-    /// Called while code runs, at a call, loop turn or long search for an exception's handler, each time another
+    /// Called while code runs or a module is instantiated, at a call, loop turn or long search for an exception's handler, each time another
     /// <see cref="CheckpointInterval"/> of work is done, and every so often while the functions called for the
     /// first time are made ready to run; default null. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store

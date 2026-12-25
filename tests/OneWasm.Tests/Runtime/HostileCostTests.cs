@@ -95,6 +95,31 @@ public class HostileCostTests
         Assert.InRange(before - store.RemainingWork, 100, 120);
     }
 
+    // A tail call of two bytes compares all of the callee's results, so they count as steps too.
+    [Fact]
+    public void ValidationPollsDuringTailCallsWithManyResults()
+    {
+        byte[] module = WasmText.ToBinary(
+            $"(module (func $f (result{Times(" i32", 1000)}) unreachable {Times("return_call $f ", 5000)}))");
+        int polls = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true);
+        Assert.InRange(polls, 4, 6);
+    }
+
+    // Each expression is too short to reach a poll by itself, so they are counted together.
+    [Theory]
+    [InlineData("global", "(global i32 i32.const 1 i32.const 2 i32.add)")]
+    [InlineData("element", "(elem funcref (ref.null func))")]
+    [InlineData("data", "(data (i32.const 0) \"\")")]
+    public void ValidationPollsAcrossConstantExpressions(string kind, string field)
+    {
+        string memory = kind == "data" ? "(memory 1)" : "";
+        byte[] module = WasmText.ToBinary($"(module {memory}{Times(field, 90_000)})");
+        int polls = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true);
+        Assert.InRange(polls, 2, 5);
+    }
+
     // The calls of the poll are counted in steps, values included, so they are the same every time.
     [Fact]
     public void ValidationPollsAlikeEveryTimeAndCanBeStopped()

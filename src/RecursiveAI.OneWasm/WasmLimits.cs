@@ -73,7 +73,9 @@ public sealed record WasmLimits
     /// <summary>
     /// The work a new store may do, in units: a call and a loop turn are one each, and so is every further hundred
     /// or so instructions; bulk operations, allocations and calls with many locals, parameters or results cost
-    /// more. Default <see cref="long.MaxValue"/>, which in practice is no bound.
+    /// more. Instantiating a module costs work too: 8 units for each initializer and segment offset it evaluates,
+    /// and a unit, and more by size, for each table and element segment. Default <see cref="long.MaxValue"/>, which
+    /// in practice is no bound.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 

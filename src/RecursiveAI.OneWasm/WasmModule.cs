@@ -106,7 +106,7 @@ public sealed class WasmModule
 
     /// <summary><see cref="Compile"/> for bytes nothing else holds: the module keeps the array itself.</summary>
     /// <remarks>
-    /// <paramref name="poll"/> is called every so often while function bodies are validated and may throw to stop;
+    /// <paramref name="poll"/> is called every so often while the module is checked and may throw to stop;
     /// with <paramref name="onThisThread"/> the calls come at the same places for the same bytes.
     /// </remarks>
     internal static WasmModule CompileOwned(
@@ -140,7 +140,7 @@ public sealed class WasmModule
     {
         try
         {
-            ModuleData data = ModuleParser.Parse(bytes, limits, features, cancellationToken);
+            ModuleData data = ModuleParser.Parse(bytes, limits, features, cancellationToken, poll);
             ModuleValidator.Validate(data, cancellationToken, poll, onThisThread);
             return new WasmModule(data);
         }

@@ -55,16 +55,16 @@ Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compil
 ```
 
 OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, `new
-WebAssembly.Module` and `validate`; a few single steps, such as growing a very large memory, are not
-interrupted. The compiling behind `WebAssembly.compile` and `instantiate` with bytes stops only on `Terminate`.
-OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script
-loop runs every 500,000 units of work, which long code uses up faster than its calls and loop turns suggest, and
-while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can end either. To bound WebAssembly,
-set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`.
-`MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at `MaxWork` or
-`MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a `WasmLimitException` (that is
-its `InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or
-collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a
+WebAssembly.Module` and `validate`; a few single steps, such as growing a very large memory, are not interrupted.
+The compiling behind `WebAssembly.compile` and `instantiate` with bytes stops only on `Terminate`. OneEcma's `Fuel`
+is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script loop of 4,096 steps
+runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long code uses up faster than
+its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can
+end either. To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or
+OneEcma's `WallClockMs`. `MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at
+`MaxWork` or `MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a `WasmLimitException`
+(that is its `InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories,
+tables or collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a
 `memory.buffer` larger than the limit ends the run.
 
 `new WebAssembly.Memory({ shared: true })` gives an ordinary, unshared memory. Collected objects reach script as

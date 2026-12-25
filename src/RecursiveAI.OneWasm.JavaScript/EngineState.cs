@@ -11,8 +11,10 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// </summary>
 internal sealed partial class EngineState
 {
-    // The work between two looks at the engine's stop requests. A unit is a call or a loop turn.
-    private const int WorkPerStopCheck = 500_000;
+    // The work between two looks at the engine's stop requests (see Work). A unit of code that keeps missing the
+    // processor's cache can take 10 microseconds, so this bounds what a stop is late by to about a second; each
+    // look itself takes about 10 microseconds.
+    private const int WorkPerStopCheck = 100_000;
 
     public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
     {

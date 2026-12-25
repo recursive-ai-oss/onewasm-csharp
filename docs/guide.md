@@ -307,17 +307,20 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 
 - All realms of one engine share one store, with the limits and execution mode of the first `Install`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, and `new
-  WebAssembly.Module` and `validate`. Running code looks for them every 500,000 units of work, so a run goes past
-  them by as long as that work takes, more on a slow or busy machine; the single steps named under
-  [Running modules you don't trust](#running-modules-you-dont-trust) can take longer.
+  WebAssembly.Module` and `validate`. Running code looks for them every 100,000 units of work, and compiling about
+  every million instructions and values it checks, so a run goes past them by as long as that takes: up to about a
+  second for code that keeps missing the processor's cache, more on a slow or busy machine. The single steps named
+  under [Running modules you don't trust](#running-modules-you-dont-trust) can take longer.
+- A recorded run in which OneEcma's `Terminate` or `Interrupt` stopped running WebAssembly can't be replayed. One
+  that its wall clock stopped there replays only if the script ran under `ScriptEngine.RunWithBudget`.
 - `WebAssembly.compile`, and `instantiate` with bytes, compile on the thread pool. The wall clock and `Interrupt`
   end the host's wait for them, but the compiling goes on and the promise can still settle in a later run. Of
   these, only `Terminate` stops the compiling.
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script
-  loop runs every 500,000 units of work, which long code uses up faster than its calls and loop turns suggest, and
-  while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can end either. To bound WebAssembly,
-  set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`.
-  `MaxExecutionTime` does not limit compiling.
+  loop of 4,096 steps runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long
+  code uses up faster than its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate`
+  compile, so a tight `Fuel` can end either. To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in
+  `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`. `MaxExecutionTime` does not limit compiling.
 - Script cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an
   `OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`).
 - OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or collected objects;
