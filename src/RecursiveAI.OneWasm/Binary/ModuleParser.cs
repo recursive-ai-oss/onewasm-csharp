@@ -392,7 +392,10 @@ internal static class ModuleParser
         byte flags = section.Byte();
         if (flags > 1)
         {
-            throw section.Error("malformed limits flags");
+            // 3 is shared and 4, 5 and 7 are 64-bit: forms of the standard or of the threads proposal.
+            throw section.Error(flags is 3 or 4 or 5 or 7
+                ? "shared and 64-bit memories and 64-bit tables are not supported"
+                : "malformed limits flags");
         }
 
         uint minimum = section.U32();

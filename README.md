@@ -9,7 +9,8 @@ under NativeAOT and trimming. A second package adds the `WebAssembly` JavaScript
 
 It is managed code throughout, so there is nothing native to ship for each platform. It interprets modules, and
 hot functions are compiled to IL where .NET allows it. A work limit you set, counted at calls and loop turns,
-stops a module that would run forever.
+stops a module that would run forever. Compiling is not under the memory limit:
+`MaxModuleSize` is what bounds it (see [Running modules you don't trust](docs/guide.md#running-modules-you-dont-trust)).
 
 ```sh
 dotnet add package RecursiveAI.OneWasm              # the engine
@@ -39,7 +40,7 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 
 ## What it runs
 
-- WebAssembly 1.0 and the additions of 2.0, including 128-bit vectors and relaxed vectors.
+- WebAssembly 1.0 and the additions of 2.0, including 128-bit vectors, and the relaxed vectors of 3.0.
 - Exception handling, including the older form that many existing modules use, and tail calls.
 - Garbage-collected objects and typed function references.
 - The binary format and the text format.

@@ -54,12 +54,19 @@ JsValue result = engine.Evaluate("""
 Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compiling is off
 ```
 
-OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
-`WasmJavaScriptOptions.Limits`. Collected objects reach script as objects without properties, and the compile
-options `builtins: ['js-string']` and `importedStringConstants` are accepted. `compileStreaming`,
-`instantiateStreaming`, promise integration, `import` of `.wasm` files, threads and shared memory, multiple
-memories and 64-bit memories are not supported yet. This is an early release: the API can still change before
-1.0.
+OneEcma's `Fuel` is not a measure of WebAssembly's work, but a long call does use some: a short script loop
+runs every 500,000 calls or loop turns to notice stops, so a tight `Fuel` can end a long WebAssembly call. To
+bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's
+`WallClockMs`. Script cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets
+an `OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`). OneEcma's memory
+limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or collected objects; bound those with
+`MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer` larger than the limit ends the
+run.
+
+Collected objects reach script as objects without properties, and the compile options `builtins: ['js-string']`
+and `importedStringConstants` are accepted. `compileStreaming`, `instantiateStreaming`, promise integration,
+`import` of `.wasm` files, threads and shared memory, multiple memories and 64-bit memories are not supported
+yet. This is an early release: the API can still change before 1.0.
 
 [Guide, source and issues](https://github.com/recursive-ai-oss/onewasm-csharp)
 
