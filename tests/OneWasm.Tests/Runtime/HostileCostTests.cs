@@ -150,7 +150,9 @@ public class HostileCostTests
             store: store);
         long before = store.RemainingWork;
         instance.GetFunction("f").Invoke();
-        Assert.InRange(before - store.RemainingWork, 400, 450);
+
+        // 400 for the values the throw moves and 100 for those the handler takes, and a little for the code.
+        Assert.InRange(before - store.RemainingWork, 500, 550);
     }
 
     // Each element expression is a unit, so that millions of them can be stopped.
