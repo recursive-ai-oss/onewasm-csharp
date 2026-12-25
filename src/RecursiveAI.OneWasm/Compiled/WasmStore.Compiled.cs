@@ -39,12 +39,23 @@ public sealed partial class WasmStore
 
     private int _hostStack;
 
-    // The host stack direct methods may reach before they look again at how much the thread has left.
+    // The host stack. A look at it is TryEnsureSufficientExecutionStack, which finds 128 KB free in a 64-bit process
+    // and 64 KB in a 32-bit one. Two rules keep compiled code inside it, and neither relies on knowing how large a
+    // frame that is not small will be:
+    // - A function whose simple figure is above CompiledBody.SmallFrame looks on every call, from inside its frame.
+    //   Its frame is there before the look: it is small beside a look (see IlCompiler), so it fits in what the look before left, with room for the interpreter to take over,
+    //   for a trap or a limit to be thrown, and for a host function. One without a direct method is looked at just
+    //   before its frame is made instead, in TryInvoke.
+    // - Small frames are never larger than their estimates, and may go without a look while the estimates stay
+    //   below _hostLimit. It is set by a look that finds a further 64 KB free (HasRoomToSpare), so that the fallback
+    //   still finds what it asks for, and lowered by every function that is not small.
+
+    // The estimate direct methods may reach before the next such look.
     private int _hostLimit;
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
-    // stay. A look ensures 192 KB: the window, a frame not yet checked (64 KB at most, see IlCompiler) and 48 KB
-    // for what that calls. An estimate may be larger than the window: such a function looks at each call.
+    // stay. A look finds 192 KB: the window, a frame not yet looked at and as much or more for what that calls.
+    // After a function that is not small, the limit is at most two steps above it.
     private const int HostStackStep = 16 * 1024;
     private const int HostStackWindow = 80 * 1024;
 
@@ -433,6 +444,17 @@ public sealed partial class WasmStore
         if (stack > _hostLimit && !MoreHostStack(stack))
         {
             return false;
+        }
+
+        // The figure is a constant of the method that calls this, so a small one pays nothing for this.
+        if (stackBytes > CompiledBody.SmallFrame)
+        {
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            {
+                return false;
+            }
+
+            _hostLimit = Math.Min(_hostLimit, stack + (2 * HostStackStep));
         }
 
         Count(units);

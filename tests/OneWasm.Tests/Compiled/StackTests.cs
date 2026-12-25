@@ -11,9 +11,11 @@ public class StackTests
     [
         ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 900, 3000),
         ("floats", 350, 1500), ("indirect", 130, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
-        ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500),
+        ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500), ("switches", 2000, 3900),
         ("vector-locals", 32, 70), ("vector-stack", 42, 90), ("vector-loops", 900, 2000), ("vector-moves", 35, 80),
         ("vector-params", 8, 20), ("vector-ops", 145, 300),
+        ("try-calls", 320, 800), ("try-handlers", 192, 500), ("try-rethrows", 312, 1200), ("try-slow", 320, 800),
+        ("try-vectors", 200, 500),
     ];
 
     public static TheoryData<string> Cases()
@@ -32,6 +34,11 @@ public class StackTests
                     }
 
                     cases.Add($"{shape} {count} Eager {kilobytes} direct trap");
+                    if (!shape.EndsWith("returns", StringComparison.Ordinal))
+                    {
+                        cases.Add($"{shape} {count} Auto {kilobytes} direct throw");
+                        cases.Add($"{shape} {count} Eager {kilobytes} direct throw");
+                    }
                 }
             }
 
@@ -40,6 +47,11 @@ public class StackTests
 
         // The shape that once ended the process, then each on a small thread or a common one.
         cases.Add("returns 24 Auto 256 direct return");
+
+        // A large frame reached by calls that once went without a look, from many depths.
+        cases.Add("window 2000 Eager 384 direct return");
+        cases.Add("window 3750 Eager 384 direct return");
+        cases.Add("switches 2000 Eager 384 direct return");
         cases.Add("returns 1 Eager 1536 direct return");
         cases.Add("brtable-returns 0 Eager 256 direct return");
         cases.Add("brtable-moves 15 Eager 256 direct return");
@@ -62,6 +74,13 @@ public class StackTests
         cases.Add("vector-moves 35 Eager 256 direct trap");
         cases.Add("vector-params 8 Eager 256 direct return");
         cases.Add("vector-ops 145 Auto 256 direct return");
+        cases.Add("try-calls 320 Eager 256 direct throw");
+        cases.Add("try-handlers 192 Auto 384 direct throw");
+        cases.Add("try-rethrows 312 Eager 1536 direct throw");
+        cases.Add("try-slow 320 Eager 512 direct throw");
+        cases.Add("try-slow 320 Auto 256 host return");
+        cases.Add("try-vectors 200 Eager 256 direct return");
+        cases.Add("calls 900 Eager 256 direct throw");
 
         return cases;
     }

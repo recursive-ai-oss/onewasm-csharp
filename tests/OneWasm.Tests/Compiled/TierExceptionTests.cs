@@ -452,4 +452,91 @@ public class TierExceptionTests
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000);
         Assert.Equal(50_005_000, results[0].AsInt32());
     }
+
+    // What a throw leaves of the depth shows when the next recursion goes right up to the limit.
+    [Theory]
+    [InlineData("eager")]
+    [InlineData("mixed")]
+    [InlineData("loops")]
+    public void ThrowsThroughDirectCallsLeaveTheDepthAndTheWorkAsTheInterpreterDoes(string mode)
+    {
+        // Recursions that throw at the bottom: by what they return, and one with too many parameters to be called directly.
+        (string Name, string Type, string Keep, string Drop, int More)[] kinds =
+        [
+            ("one", "(result i32)", "(i32.const 1)", "drop", 0),
+            ("none", "", "", "", 0),
+            ("vector", "(result v128)", "(v128.const i64x2 1 2)", "drop", 0),
+            ("two", "(result i32 i64)", "(i32.const 1) (i64.const 2)", "drop drop", 0),
+            ("wide", "(result i32)", "(i32.const 1)", "drop", 13),
+        ];
+        var text = new System.Text.StringBuilder("(module (tag $e (param i32)) "
+            + "(func $climb (param i32) (if (local.get 0) (then (call $climb (i32.sub (local.get 0) (i32.const 1)))))) ");
+        foreach ((string name, string type, string keep, string drop, int more) in kinds)
+        {
+            string parameters = string.Concat(Enumerable.Repeat(" i32", more));
+            string arguments = string.Concat(Enumerable.Repeat(" (i32.const 0)", more));
+            text.Append(System.Globalization.CultureInfo.InvariantCulture, $"""
+                (func ${name} (param i32{parameters}) {type}
+                  (if (i32.eqz (local.get 0)) (then (throw $e (i32.const 7))))
+                  (call ${name} (i32.sub (local.get 0) (i32.const 1)){arguments}))
+                (func (export "{name}") (param $throw i32) (param $climb i32) (result i32) (local $s i32) (local $i i32)
+                  (loop $l
+                    (local.set $s (i32.add (local.get $s)
+                      (block $h (result i32)
+                        (try_table (catch $e $h) (call ${name} (local.get $throw){arguments}) {drop})
+                        (i32.const 0))))
+                    (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 5))))
+                  (call $climb (local.get $climb))
+                  (local.get $s))
+                """);
+        }
+
+        text.Append(')');
+        (WasmInstance expected, WasmStore interpreter) = LoadAlone("interpreter");
+        (WasmInstance actual, WasmStore compiled) = LoadAlone(mode);
+        foreach ((string name, _, _, _, _) in kinds)
+        {
+            foreach (int thrown in (ReadOnlySpan<int>)[0, 1, 5, 100, 297, 298, 299, 300])
+            {
+                foreach (int climbed in (ReadOnlySpan<int>)[0, 297, 298, 299, 300])
+                {
+                    Assert.Equal(Both(expected, interpreter, name, thrown, climbed), Both(actual, compiled, name, thrown, climbed));
+                }
+            }
+
+            // Both ends of the limit are met.
+            string within = Both(expected, interpreter, name, 5, 0);
+            string beyond = Both(expected, interpreter, name, 5, 300);
+            Assert.Contains(": 35,", within, StringComparison.Ordinal);
+            Assert.Contains("limit CallDepth", beyond, StringComparison.Ordinal);
+            Assert.Equal(within, Both(actual, compiled, name, 5, 0));
+            Assert.Equal(beyond, Both(actual, compiled, name, 5, 300));
+        }
+
+        if (mode == "eager")
+        {
+            Assert.All(kinds, kind => Assert.NotNull(actual.GetFunction(kind.Name).Compiled));
+        }
+
+        (WasmInstance, WasmStore) LoadAlone(string how)
+        {
+            (_, WasmStore store) = Load(how, 10_000_000);
+            return (Wat.Load(text.ToString(), store: store), store);
+        }
+
+        static string Both(WasmInstance instance, WasmStore store, string name, int thrown, int climbed)
+        {
+            string outcome;
+            try
+            {
+                outcome = instance.Call(name, thrown, climbed).AsInt32().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            catch (WasmLimitException limit)
+            {
+                outcome = "limit " + limit.Kind;
+            }
+
+            return $"{name}({thrown}, {climbed}): {outcome}, {store.RemainingWork} left";
+        }
+    }
 }
