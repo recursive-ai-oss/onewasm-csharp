@@ -18,7 +18,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
-- On .NET 10 (x64 and Arm64), functions too large for the .NET compiler to optimise are now compiled where their size had kept them interpreted.
+- On .NET 10 (x64 and Arm64), functions too large for the .NET compiler to optimise are now compiled where their size had kept them interpreted, if they call often; ones that mostly work on memory run faster interpreted and stay so.
 
 ### Fixed
 
