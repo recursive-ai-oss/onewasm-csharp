@@ -223,7 +223,14 @@ internal sealed class CompileCharge(CompileBytes engine, JsRealm realm, PendingC
     /// the body it was reading need never end. A released realm's compile that ends by itself is counted until it
     /// has: its bytes are held that long.
     /// </summary>
-    public bool Lost => (!Expected && RealmReleased) || (_completion is not null && !_completion.TryGetTarget(out _));
+    public bool Lost => Stop.IsCancellationRequested || (!Expected && RealmReleased)
+        || (_completion is not null && !_completion.TryGetTarget(out _));
+
+    /// <summary>
+    /// Cancelled by a stop of the engine's, after which the promise is never dealt with. It is asked when room is
+    /// wanted, on the engine's thread, and says so at once.
+    /// </summary>
+    public CancellationToken Stop { get; set; }
 
     public bool RealmReleased => !_realm.TryGetTarget(out JsRealm? owner) || owner.IsReleased;
 

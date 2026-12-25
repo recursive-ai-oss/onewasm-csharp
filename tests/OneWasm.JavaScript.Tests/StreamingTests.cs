@@ -186,7 +186,7 @@ public sealed class StreamingTests
     }
 
     [Fact]
-    public void APieceTheEngineHasNoRoomForRejectsWithThatError()
+    public void APieceTheEngineHasNoRoomForEndsTheRunAndSettlesNothing()
     {
         var host = new Host { Later = true };
         ScriptEngine engine = Engine(host, engineLimits: new EngineLimits { MaxAllocatedBytes = 64 << 20 });
@@ -202,7 +202,10 @@ public sealed class StreamingTests
 
         Assert.Equal(LimitKind.Memory, limit.Kind);
         Assert.Equal(1, host.Cancels);
-        Assert.Equal($"Error: JsLimitException: {limit.Message}", Run(engine, "out"));
+
+        // OneEcma lets script catch no limit, so a task that ends with one settles nothing.
+        engine.RunUntilIdle(TestContext.Current.CancellationToken);
+        Assert.Equal("pending", Run(engine, "out"));
     }
 
     [Fact]

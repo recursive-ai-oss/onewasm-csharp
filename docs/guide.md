@@ -455,9 +455,10 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   limits too: a host with long-running pages should set `MaxAllocatedBytes` and `Fuel` itself.
 - As for script's own objects, what `MaxAllocatedBytes` counts is what was asked for: memory the garbage collector
   takes back is not subtracted. `MaxStoreBytes` bounds what is held at once.
-- A recorded run that a stop ended replays. After an `Interrupt` or a budget's wall clock the engine stays usable,
-  but a later use of `WebAssembly` leaves the recording not replayable if the stop ended running WebAssembly: a
-  replay does not run what was cut short, so it lacks what that code wrote.
+- A recorded run that a stop ended replays. Where a wall clock or a cancellation ran out while the event loop only
+  waited for a compile, the replay ends without the limit. After an `Interrupt` or a budget's wall clock the
+  engine stays usable, but a later use of `WebAssembly` leaves the recording not replayable if the stop ended
+  running WebAssembly: a replay does not run what was cut short, so it lacks what that code wrote.
 - Script cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an
   `OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`).
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.

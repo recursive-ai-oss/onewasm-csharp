@@ -27,11 +27,16 @@ public sealed class StopTests
     // A body whose response is the text "never" sends the header and then nothing.
     private sealed class Never : IWasmStreamingBody
     {
-        public void Read(WasmStreamingSink sink) => sink.Write([0, 97, 115, 109, 1, 0, 0, 0]);
+        public WasmStreamingSink? Sink;
+        public int Cancels;
 
-        public void Cancel()
+        public void Read(WasmStreamingSink sink)
         {
+            Sink = sink;
+            sink.Write([0, 97, 115, 109, 1, 0, 0, 0]);
         }
+
+        public void Cancel() => Cancels++;
     }
 
     // Keeps the tasks of the engine's background compiles, to see them end.
@@ -39,6 +44,7 @@ public sealed class StopTests
     {
         public readonly List<Task<object>> Compiles = [];
         public readonly EngineLimits Limits = new();
+        public readonly Never Body = new();
         public readonly ScriptEngine Engine;
 
         public Page()
@@ -48,7 +54,7 @@ public sealed class StopTests
 
         private void Configure(ScriptEngine engine) => WasmJavaScript.Install(engine.MainRealm, new WasmJavaScriptOptions
         {
-            StreamingSource = (_, _) => new Never(),
+            StreamingSource = (_, _) => Body,
             TaskBridge = (realm, start, complete) =>
             {
                 Task<object> task = start();
@@ -104,7 +110,7 @@ public sealed class StopTests
     {
         var page = new Page();
         page.Run(Watch);
-        page.Bytes("big", Slow(3000));
+        page.Bytes("big", Slow(100_000));
         page.Run(StartAll);
 
         var since = Stopwatch.StartNew();
@@ -119,6 +125,11 @@ public sealed class StopTests
 
         Report($"{way} while idle", Ends(page, since));
         AssertEndedByStop(page);
+
+        // What the stream still brings is refused, and the body cancelled.
+        page.Body.Sink!.Write([0]);
+        page.Body.Sink.Write([0]);
+        Assert.Equal(1, page.Body.Cancels);
     }
 
     [Fact]
@@ -126,7 +137,7 @@ public sealed class StopTests
     {
         var page = new Page();
         page.Run(Watch);
-        page.Bytes("big", Slow(3000));
+        page.Bytes("big", Slow(100_000));
         page.Limits.WallClockMs = 200;
         var since = Stopwatch.StartNew();
         page.Engine.RunWithBudget(() => page.Run(StartAll));
@@ -149,7 +160,7 @@ public sealed class StopTests
     {
         var page = new Page();
         page.Run(Watch);
-        page.Bytes("big", Slow(3000));
+        page.Bytes("big", Slow(100_000));
         using var cancel = new CancellationTokenSource();
         var since = Stopwatch.StartNew();
 
@@ -262,16 +273,34 @@ public sealed class StopTests
           (func (export "one") (result i32) i32.const 1))
         """;
 
+    // Declares a module's bytes in script, as a recording has to hold them. The calls that Slow repeats are written
+    // by a loop, so that the source stays small.
+    private static string Declare(string name, byte[] bytes)
+    {
+        ReadOnlySpan<byte> calls = [0x10, 0, 0x10, 1];
+        int start = bytes.AsSpan().IndexOf(calls), count = 0;
+        while (start >= 0 && bytes.AsSpan(start + (4 * count)).StartsWith(calls))
+        {
+            count++;
+        }
+
+        if (count == 0)
+        {
+            return $"var {name} = new Uint8Array([{string.Join(',', bytes)}]);";
+        }
+
+        return $"var {name} = new Uint8Array({bytes.Length}); {name}.set([{string.Join(',', bytes[..start])}]); "
+            + $"for (let i = 0; i < {count}; i++) {name}.set([16,0,16,1], {start} + 4 * i); "
+            + $"{name}.set([{string.Join(',', bytes[(start + (4 * count))..])}], {start + (4 * count)});";
+    }
+
     // Records a run that is stopped 300 ms after it starts, replays it, and requires the same end.
-    private static void Replays(Way way, string setUp, string script, bool drain, int wallClockMs = 300)
+    private static void Replays(Way way, string setUp, string script, bool drain)
     {
         var limits = new EngineLimits();
         static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
         var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure, Limits = limits });
-        engine.MainRealm.DefineData(
-            engine.MainRealm.Global, "spin", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(WasmText.ToBinary(Spin))));
-        engine.MainRealm.DefineData(
-            engine.MainRealm.Global, "big", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(Slow(1_000_000))));
+        engine.Evaluate(Declare("spin", WasmText.ToBinary(Spin)) + Declare("big", Slow(1_000_000)), cancellationToken: Test);
         engine.Evaluate(setUp, cancellationToken: Test);
 
         using var cancel = new CancellationTokenSource();
@@ -307,7 +336,7 @@ public sealed class StopTests
         {
             if (way == Way.WallClock)
             {
-                limits.WallClockMs = wallClockMs;
+                limits.WallClockMs = 300;
                 engine.RunWithBudget(Run);
             }
             else
@@ -330,7 +359,14 @@ public sealed class StopTests
         limits.WallClockMs = 0;
         ReplayResult replay = ScriptEngine.Replay(engine.RecordLog, new ReplayOptions { Configure = Configure, Trace = false }, Test);
         Assert.Null(replay.Divergence);
-        if (way == Way.Cancel)
+        if (drain && way is Way.WallClock or Way.Cancel)
+        {
+            // The event loop found the stop while it waited, where no script ran and OneEcma records nothing: the
+            // replay ends without the limit, having run all the script that the recording ran.
+            Assert.Null(replay.Limit);
+            Assert.Null(replay.Exception);
+        }
+        else if (way == Way.Cancel)
         {
             Assert.Equal(LimitKind.Cancelled, replay.Limit?.Kind);
         }
@@ -372,6 +408,21 @@ public sealed class StopTests
     public void ARunStoppedWhileACompileWaitsReplays(Way way) => Replays(
         way, "0", "WebAssembly.compile(big).then(() => { globalThis.done = true; }); 0", drain: true);
 
+    // A replay does not run what a stop cut short, so it lacks what that code wrote, and OneEcma says so.
+    [Fact]
+    public void WebAssemblyUsedAfterAStopInItIsNotReplayable()
+    {
+        static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure });
+        engine.Evaluate(Declare("spin", WasmText.ToBinary(Spin)) + MakeSpin, cancellationToken: Test);
+        using var timer = new Timer(_ => engine.Interrupt(), null, 300, Timeout.Infinite);
+        Assert.Throws<JsLimitException>(() => engine.Evaluate("x.spin()", cancellationToken: Test));
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+
+        Assert.Equal("1", engine.ToDisplayString(engine.Evaluate("x.one()", cancellationToken: Test)));
+        Assert.NotNull(engine.RecordLog.NotReplayableReason);
+    }
+
     // The engine's own wall clock, which counts from its creation and needs no budget.
     [Fact]
     public void ARunThatTheEnginesWallClockStoppedInWebAssemblyReplays()
@@ -379,8 +430,7 @@ public sealed class StopTests
         var limits = new EngineLimits { WallClockMs = 3000 };
         static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
         var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure, Limits = limits });
-        engine.MainRealm.DefineData(
-            engine.MainRealm.Global, "spin", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(WasmText.ToBinary(Spin))));
+        engine.Evaluate(Declare("spin", WasmText.ToBinary(Spin)), cancellationToken: Test);
         engine.Evaluate(MakeSpin, cancellationToken: Test);
         Assert.Equal(LimitKind.WallClock, Assert.Throws<JsLimitException>(() => engine.Evaluate("x.spin()", cancellationToken: Test)).Kind);
         Assert.Null(engine.RecordLog.NotReplayableReason);

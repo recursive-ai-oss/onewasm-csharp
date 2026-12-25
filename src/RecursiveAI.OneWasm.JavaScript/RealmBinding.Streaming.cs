@@ -93,9 +93,10 @@ internal sealed partial class RealmBinding
         }
 
         var pending = new PendingCompile(_pending, _engine.Compiles, _realm);
-        ReleaseOnCancel(pending);
         // As for compile: cancelled by whatever stops the engine's run.
         CancellationToken stop = _realm.Engine.StopToken;
+        pending.Charge.Stop = stop;
+        ReleaseOnCancel(pending);
         var compiler = new WasmStreamingCompiler(
             _engine.Limits, ScriptFeatures, abandoned: Abandoned(
                 new WeakReference<ScriptEngine>(_realm.Engine),

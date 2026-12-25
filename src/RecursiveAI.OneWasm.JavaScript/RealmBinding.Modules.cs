@@ -102,6 +102,7 @@ internal sealed partial class RealmBinding
         // Cancelled by whatever stops the engine's run. Asked in the call from script, which has the engine drop
         // what the compile gives once it has fired.
         CancellationToken stop = _realm.Engine.StopToken;
+        pending.Charge.Stop = stop;
 
         // Asked here, on the engine's thread, and not when the work starts.
         byte[]? kept = bytes;

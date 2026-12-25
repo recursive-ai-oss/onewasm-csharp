@@ -231,7 +231,7 @@ public sealed class CompileLimitTests
         Assert.Equal("2,", Read(engine, "[done, failed].join()"));
     }
 
-    // OneEcma takes a completion off its queue before it looks for a stop, so an interrupt loses it.
+    // An interrupt ends what waits to be delivered too: those promises are never settled.
     [Fact]
     public void AnInterruptDoesNotLeaveBytesCounted()
     {
@@ -255,9 +255,11 @@ public sealed class CompileLimitTests
         Until(() =>
         {
             engine.Completions();
-            return Read(engine, "String(done)") == "2";
+            return Read(engine, "String(done)") == "1";
         });
-        Assert.Equal("", Read(engine, "failed"));
+        engine.RunUntilIdle(Test);
+        Assert.Equal("1,", Read(engine, "[done, failed].join()"));
+        Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
         Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
     }
 
