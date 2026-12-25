@@ -22,7 +22,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Fixed
 
 - `WasmLimits.MaxExecutionTime` ends loops with long bodies on time.
-- `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
+- While code runs, `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
 - A `br_table` over labels with many values no longer takes long to validate.
 
 ## [0.1.0] - 2026-12-25

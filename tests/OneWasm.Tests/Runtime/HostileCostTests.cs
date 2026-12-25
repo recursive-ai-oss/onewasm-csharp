@@ -187,6 +187,36 @@ public class HostileCostTests
             onThisThread: true, cancellationToken: source.Token));
     }
 
+    // Declarations of no locals are read before any instruction.
+    [Fact]
+    public void LoadingPollsAcrossGroupsOfLocals()
+    {
+        // Two bodies of 1,500,000 groups, each of no i32.
+        byte[] body = [0xE0, 0xC6, 0x5B, .. Enumerable.Repeat(new byte[] { 0, 0x7F }, 1_500_000).SelectMany(g => g), 0x0B];
+        byte[] code = [2, .. Sized(body), .. Sized(body)];
+        byte[] module =
+        [
+            0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 3, 2, 0, 0, 10, .. Sized(code),
+        ];
+        int polls = 0;
+        WasmModule.CompileOwned(
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true,
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.InRange(polls, 2, 3);
+
+        static byte[] Sized(byte[] content)
+        {
+            var bytes = new List<byte>();
+            uint left = (uint)content.Length;
+            for (; left >= 0x80; left >>= 7)
+            {
+                bytes.Add((byte)(left | 0x80));
+            }
+
+            return [.. bytes, (byte)left, .. content];
+        }
+    }
+
     // Instantiating reads a segment's entries again before any of them is work.
     [Theory]
     [InlineData("(elem func", " $f", 1_500_000)]

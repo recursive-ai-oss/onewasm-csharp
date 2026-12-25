@@ -105,6 +105,9 @@ internal sealed partial class CodeWalker(ModuleData module)
         Unset(0);
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
         _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length) { Features = _module.Features };
+        _cancellation = cancellationToken;
+        _poll = poll;
+        cancellationToken.ThrowIfCancellationRequested();
         ReadLocals(type);
         _count = _slots = _peakSlots = 0;
         _frameCount = 0;
@@ -128,9 +131,6 @@ internal sealed partial class CodeWalker(ModuleData module)
             OperandBase = _operandBase,
         });
 
-        _cancellation = cancellationToken;
-        _poll = poll;
-        cancellationToken.ThrowIfCancellationRequested();
         Spend(ItemSteps);
         while (_frameCount != 0)
         {
@@ -159,6 +159,8 @@ internal sealed partial class CodeWalker(ModuleData module)
 
         for (int groups = _reader.Count(2); groups > 0; groups--)
         {
+            // A group of no locals takes two bytes, so a body can have millions.
+            Spend(1);
             uint number = _reader.U32();
             WasmValueType local = _reader.ValueType(_module.Types);
             _requiresSet |= number != 0 && !local.IsDefaultable;
