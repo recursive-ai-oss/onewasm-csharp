@@ -3,6 +3,8 @@ namespace RecursiveAI.OneWasm.Validation;
 /// <summary>The sink for validating alone.</summary>
 internal struct EmptySink : IBodySink
 {
+    public static bool ReadsLocals => false;
+
     public readonly void BeginBody(in BodyInfo body)
     {
     }

@@ -116,7 +116,9 @@ internal sealed class ModuleData
     /// <summary>The data count section's value, or -1 without one.</summary>
     public int DataCount { get; set; } = -1;
 
-    /// <summary>The walker of all constant expressions, while the module is being read.</summary>
+    /// <summary>
+    /// The walker of all constant expressions while the module is being read, which also counts the sections' items.
+    /// </summary>
     public CodeWalker? ConstantWalker { get; set; }
 
     private bool[]? _declared;
@@ -161,7 +163,8 @@ internal sealed class ElementSegments(ModuleData module, int count)
     // The entries of all passive segments, which an instance keeps.
     public long PassiveEntries { get; private set; }
 
-    public ElementSegment this[int index] => ModuleParser.ReadElement(module, _starts[index], out _);
+    /// <summary>Reads a segment again, counting its entries on <paramref name="walker"/>.</summary>
+    public ElementSegment Read(int index, CodeWalker walker) => ModuleParser.ReadElement(module, _starts[index], walker);
 
     public WasmValueType Type(int index) => _types[index];
 

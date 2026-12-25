@@ -172,7 +172,7 @@ public sealed partial class WasmStore
                 imports[i] = import.Instance is not null || import.Suspends;
             }
 
-            instance.Pauses = PauseAnalysis.Of(instance.Module.Data, imports);
+            instance.Pauses = PauseAnalysis.Of(instance.Module.Data, imports, instance.Store.PollPreparing);
             instance.PausesKnown = true;
         }
 

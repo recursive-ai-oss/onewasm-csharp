@@ -151,8 +151,10 @@ public class StoreTests
         store.Checkpoint = null;
         Assert.Equal(5, instance.Call("down", 5).AsInt32());
 
+        // Long enough that the short call below, with its translation and compiling, cannot reach it.
         WasmInstance timed = Wat.Load(
-            Recursion, store: new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(50) }));
+            Recursion, store: new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromSeconds(5) }));
+        using var backstop = new Timer(_ => timed.Store.Terminate(), null, TimeSpan.FromSeconds(60), Timeout.InfiniteTimeSpan);
         Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => timed.Call("forever")).Kind);
         Assert.Equal(5, timed.Call("down", 5).AsInt32());
     }

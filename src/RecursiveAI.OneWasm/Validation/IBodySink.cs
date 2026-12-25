@@ -22,6 +22,12 @@ namespace RecursiveAI.OneWasm.Validation;
 /// </summary>
 internal interface IBodySink
 {
+    /// <summary>
+    /// Whether <see cref="BodyInfo"/> is to spell out every local. A sink that does not read them gets none, as a
+    /// few bytes can declare very many and spelling them out is not counted towards a look for a stop.
+    /// </summary>
+    static virtual bool ReadsLocals => true;
+
     /// <summary>Called once, first.</summary>
     void BeginBody(in BodyInfo body);
 
