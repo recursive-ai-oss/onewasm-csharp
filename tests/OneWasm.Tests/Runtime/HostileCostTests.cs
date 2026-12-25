@@ -104,12 +104,12 @@ public class HostileCostTests
             $"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {Times("call $make call $take ", 3000)}))");
         int first = 0;
         int second = 0;
-        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => first++, onThisThread: true);
-        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => second++, onThisThread: true);
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => first++, onThisThread: true, TestContext.Current.CancellationToken);
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => second++, onThisThread: true, TestContext.Current.CancellationToken);
         Assert.InRange(first, 4, 8);
         Assert.Equal(first, second);
         Assert.Throws<OperationCanceledException>(() => WasmModule.CompileOwned(
-            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException()));
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException(), cancellationToken: TestContext.Current.CancellationToken));
     }
 
     // Each element expression is a unit, so that millions of them can be stopped.
