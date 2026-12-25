@@ -16,6 +16,13 @@ internal sealed class Account(long limit, bool collects = true)
 
     public long Bytes => Interlocked.Read(ref _bytes);
 
+    /// <summary>
+    /// Told what a <see cref="Charge"/> takes (positive, before the bytes are allocated; it may refuse by throwing)
+    /// and what one gives back by being made smaller (negative). Not told what the collector gives back, so that the
+    /// calls are the same in every run of a program. Null when only this account counts.
+    /// </summary>
+    public Action<long>? Meter { get; set; }
+
     /// <summary>What the limit still allows.</summary>
     public long Room => Limit - Bytes;
 
@@ -80,28 +87,45 @@ internal sealed class Charge(Account account)
 
     ~Charge() => account.Remove(_bytes);
 
-    public bool TryResize(long bytes)
+    /// <param name="bytes">The new size.</param>
+    /// <param name="metered">Whether <see cref="Account.Meter"/> hears of the change.</param>
+    public bool TryResize(long bytes, bool metered = true)
     {
-        if (bytes > _bytes && !account.TryAdd(bytes - _bytes))
+        long more = bytes - _bytes;
+        if (more > 0 && !account.TryAdd(more))
         {
             return false;
         }
 
-        if (bytes < _bytes)
+        if (more < 0)
         {
-            account.Remove(_bytes - bytes);
+            account.Remove(-more);
         }
 
         _bytes = bytes;
+        if (more != 0 && metered && account.Meter is { } meter)
+        {
+            try
+            {
+                meter(more);
+            }
+            catch when (more > 0)
+            {
+                account.Remove(more);
+                _bytes -= more;
+                throw;
+            }
+        }
+
         return true;
     }
 
     /// <summary>Adds to the charge, or with a negative number gives some back; false past the limit.</summary>
     public bool TryGrow(long bytes) => TryResize(_bytes + bytes);
 
-    public void Grow(long bytes)
+    public void Grow(long bytes, bool metered = true)
     {
-        if (!TryResize(_bytes + bytes))
+        if (!TryResize(_bytes + bytes, metered))
         {
             throw new WasmLimitException(WasmLimitKind.Memory, "The store's memory limit is reached.");
         }

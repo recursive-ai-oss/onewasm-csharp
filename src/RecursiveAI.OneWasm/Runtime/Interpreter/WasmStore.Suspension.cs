@@ -25,6 +25,9 @@ public sealed partial class WasmStore
     private object? _awaited;
     private PausedCall? _paused;
 
+    // What resumed calls were charged, for later pauses to use before a meter is told of more.
+    private long _resumedBytes;
+
     /// <summary>Whether the host function now running was called straight from frames that can pause.</summary>
     internal bool CanSuspend => _suspendable;
 
@@ -84,6 +87,7 @@ public sealed partial class WasmStore
 
             RestoreCaught(paused.Caught!);
             _depth += paused.Depth;
+            _resumedBytes += paused.Size;
             paused.Release();
 
             if (thrown is null)
@@ -191,7 +195,14 @@ public sealed partial class WasmStore
         // nothing reaches it any more.
         Count(MoveCost(slots, frameCount, caught));
         var charge = new Charge(_account);
-        charge.Grow(PausedCallBytes + (16L * slots) + (32L * frameCount) + (32L * caught));
+        long size = PausedCallBytes + (16L * slots) + (32L * frameCount) + (32L * caught);
+        charge.Grow(size, metered: false);
+
+        // A meter is told only of what resumed calls have not already paid for: a resume may come under another
+        // budget than its pause, where nothing can be given back.
+        long reused = Math.Min(size, _resumedBytes);
+        _account.Meter?.Invoke(size - reused);
+        _resumedBytes -= reused;
 
         var frames = new Frame[frameCount];
         int extent = slots + FrameLayout.Width(import.FunctionType.Results.AsSpan());
@@ -227,6 +238,7 @@ public sealed partial class WasmStore
             Depth = _depth - _suspendDepth,
             Tail = tail,
             Charge = charge,
+            Size = size,
         };
     }
 
@@ -291,13 +303,15 @@ public sealed partial class WasmStore
 
         internal required Charge Charge { get; init; }
 
+        internal required long Size { get; init; }
+
         internal void Release()
         {
             Frames = null;
             Stack = null;
             References = null;
             Caught = null;
-            Charge.TryResize(0);
+            Charge.TryResize(0, metered: false);
         }
     }
 }

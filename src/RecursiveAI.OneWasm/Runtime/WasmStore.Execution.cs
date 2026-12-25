@@ -173,6 +173,18 @@ public sealed partial class WasmStore
 
     private void EndHostEntry(in HostEntry entry)
     {
+        try
+        {
+            ReportWork();
+        }
+        finally
+        {
+            Leave(in entry);
+        }
+    }
+
+    private void Leave(in HostEntry entry)
+    {
         (_depth, _frameCount, _stackTop, _hostStack, _suspendable, _suspendDepth) = entry;
         if (--_entries == 0)
         {
@@ -364,31 +376,33 @@ public sealed partial class WasmStore
         ModuleData data = instance.Module.Data;
         FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
         int index = function.Index - data.ImportedFunctionCount;
-        FunctionCode? code = Volatile.Read(ref shared[index]);
-        if (code is null)
+        // Charged before it is made, at about its usual size, and settled below: also when another instance has
+        // made it, so that the calls of a meter do not depend on that.
+        long estimate = 64 + (8L * data.Bodies[index].Length);
+        instance.CodeCharge.Grow(estimate);
+        long settled = 0;
+        FunctionCode? code;
+        try
         {
-            // Charged before it is made, at about its usual size, and settled below.
-            long estimate = 64 + (8L * data.Bodies[index].Length);
-            instance.CodeCharge.Grow(estimate);
-            try
+            code = Volatile.Read(ref shared[index]);
+            if (code is null)
             {
                 code = Translator.Translate(data, function.Index);
                 ByInstructions.AddOrUpdate(code.Instructions, code);
-            }
-            catch (OutOfMemoryException)
-            {
-                throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+                Volatile.Write(ref shared[index], code);
             }
 
-            finally
-            {
-                instance.CodeCharge.Grow(-estimate);
-            }
-
-            Volatile.Write(ref shared[index], code);
+            settled = code.Bytes;
+        }
+        catch (OutOfMemoryException)
+        {
+            throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+        }
+        finally
+        {
+            instance.CodeCharge.Grow(settled - estimate);
         }
 
-        instance.CodeCharge.Grow(code.Bytes);
         function.Code = code;
         return code;
     }
@@ -459,6 +473,7 @@ public sealed partial class WasmStore
         _hostValueCount = end;
         try
         {
+            ReportWork();
             function.Host!(new WasmCaller(this, caller), arguments, results);
             if (_awaited is not null)
             {
@@ -566,6 +581,7 @@ public sealed partial class WasmStore
         if (_sinceCheckpoint > CheckpointInterval)
         {
             _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
+            ReportWork();
             Checkpoint?.Invoke();
         }
 
