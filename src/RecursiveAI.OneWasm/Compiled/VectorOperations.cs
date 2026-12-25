@@ -21,7 +21,7 @@ internal static class VectorOperations
     private static int Opaque { get; set; }
 
     [MethodImpl(Inline)]
-    private static Span<byte> At(byte[] memory, int address, uint offset, int size)
+    private static Span<byte> At(in Span<byte> memory, int address, uint offset, int size)
     {
         ulong effective = (ulong)(uint)address + offset;
         if (effective + (uint)size > (ulong)memory.Length)
@@ -29,65 +29,65 @@ internal static class VectorOperations
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
         }
 
-        return memory.AsSpan((int)effective, size);
+        return memory.Slice((int)effective, size);
     }
 
     [MethodImpl(Inline)]
-    private static byte Byte(byte[] memory, int address, uint offset) => (byte)(At(memory, address, offset, 1)[0] + Opaque);
+    private static byte Byte(in Span<byte> memory, int address, uint offset) => (byte)(At(memory, address, offset, 1)[0] + Opaque);
 
     [MethodImpl(Inline)]
-    private static ushort Short(byte[] memory, int address, uint offset) =>
+    private static ushort Short(in Span<byte> memory, int address, uint offset) =>
         (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(At(memory, address, offset, 2)) + Opaque);
 
     // Loads: the bytes read, the rest zero.
     [MethodImpl(Inline)]
-    public static V Load1(byte[] m, int a, uint o) => Vector128.CreateScalar((uint)Byte(m, a, o)).AsByte();
+    public static V Load1(in Span<byte> m, int a, uint o) => Vector128.CreateScalar((uint)Byte(m, a, o)).AsByte();
 
     [MethodImpl(Inline)]
-    public static V Load2(byte[] m, int a, uint o) => Vector128.CreateScalar((uint)Short(m, a, o)).AsByte();
+    public static V Load2(in Span<byte> m, int a, uint o) => Vector128.CreateScalar((uint)Short(m, a, o)).AsByte();
 
     [MethodImpl(Inline)]
-    public static V Load4(byte[] m, int a, uint o) =>
+    public static V Load4(in Span<byte> m, int a, uint o) =>
         Vector128.CreateScalar(BinaryPrimitives.ReadUInt32LittleEndian(At(m, a, o, 4))).AsByte();
 
     [MethodImpl(Inline)]
-    public static V Load8(byte[] m, int a, uint o) =>
+    public static V Load8(in Span<byte> m, int a, uint o) =>
         Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(At(m, a, o, 8))).AsByte();
 
     [MethodImpl(Inline)]
-    public static V Load16(byte[] m, int a, uint o) => Vector128.Create((ReadOnlySpan<byte>)At(m, a, o, 16));
+    public static V Load16(in Span<byte> m, int a, uint o) => Vector128.Create((ReadOnlySpan<byte>)At(m, a, o, 16));
 
     [MethodImpl(Inline)]
-    public static void Store16(byte[] m, int a, uint o, V value) => value.CopyTo(At(m, a, o, 16));
+    public static void Store16(in Span<byte> m, int a, uint o, V value) => value.CopyTo(At(m, a, o, 16));
 
     [MethodImpl(Inline)]
-    public static V LoadLane1(byte[] m, int a, uint o, V value, int lane) => value.WithElement(lane, Byte(m, a, o));
+    public static V LoadLane1(in Span<byte> m, int a, uint o, V value, int lane) => value.WithElement(lane, Byte(m, a, o));
 
     [MethodImpl(Inline)]
-    public static V LoadLane2(byte[] m, int a, uint o, V value, int lane) =>
+    public static V LoadLane2(in Span<byte> m, int a, uint o, V value, int lane) =>
         value.AsUInt16().WithElement(lane, Short(m, a, o)).AsByte();
 
     [MethodImpl(Inline)]
-    public static V LoadLane4(byte[] m, int a, uint o, V value, int lane) =>
+    public static V LoadLane4(in Span<byte> m, int a, uint o, V value, int lane) =>
         value.AsUInt32().WithElement(lane, BinaryPrimitives.ReadUInt32LittleEndian(At(m, a, o, 4))).AsByte();
 
     [MethodImpl(Inline)]
-    public static V LoadLane8(byte[] m, int a, uint o, V value, int lane) =>
+    public static V LoadLane8(in Span<byte> m, int a, uint o, V value, int lane) =>
         value.AsUInt64().WithElement(lane, BinaryPrimitives.ReadUInt64LittleEndian(At(m, a, o, 8))).AsByte();
 
     [MethodImpl(Inline)]
-    public static void StoreLane1(byte[] m, int a, uint o, V value, int lane) => At(m, a, o, 1)[0] = value.GetElement(lane);
+    public static void StoreLane1(in Span<byte> m, int a, uint o, V value, int lane) => At(m, a, o, 1)[0] = value.GetElement(lane);
 
     [MethodImpl(Inline)]
-    public static void StoreLane2(byte[] m, int a, uint o, V value, int lane) =>
+    public static void StoreLane2(in Span<byte> m, int a, uint o, V value, int lane) =>
         BinaryPrimitives.WriteUInt16LittleEndian(At(m, a, o, 2), value.AsUInt16().GetElement(lane));
 
     [MethodImpl(Inline)]
-    public static void StoreLane4(byte[] m, int a, uint o, V value, int lane) =>
+    public static void StoreLane4(in Span<byte> m, int a, uint o, V value, int lane) =>
         BinaryPrimitives.WriteUInt32LittleEndian(At(m, a, o, 4), value.AsUInt32().GetElement(lane));
 
     [MethodImpl(Inline)]
-    public static void StoreLane8(byte[] m, int a, uint o, V value, int lane) =>
+    public static void StoreLane8(in Span<byte> m, int a, uint o, V value, int lane) =>
         BinaryPrimitives.WriteUInt64LittleEndian(At(m, a, o, 8), value.AsUInt64().GetElement(lane));
 
     // A vector from its halves, as slots, globals and constants hold it.

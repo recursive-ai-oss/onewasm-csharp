@@ -494,12 +494,11 @@ public sealed partial class WasmStore
 
     private int Grow(WasmMemory memory, uint delta)
     {
-        long pages = memory.PageCount;
-        if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
+        // A shared memory stays where it is, and only what is added is zeroed. An ordinary one is charged as it
+        // grows, in steps.
+        if (memory.Shared is not null && delta != 0 && memory.PageCount + delta <= WasmMemory.MaxPages)
         {
-            // The new array is zeroed and the old bytes copied: charged before either happens. A shared memory
-            // stays where it is, and only what is added is zeroed.
-            Count(Work.ForBytes((memory.Shared is null ? pages + delta : delta) * WasmMemory.PageSize));
+            Count(Work.ForBytes((long)delta * WasmMemory.PageSize));
         }
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
@@ -509,7 +508,7 @@ public sealed partial class WasmStore
         _stackTop = high;
         try
         {
-            return (int)memory.Grow(delta);
+            return (int)memory.Grow(delta, running: true);
         }
         finally
         {
@@ -521,6 +520,9 @@ public sealed partial class WasmStore
             }
         }
     }
+
+    // Whether the budget still covers so much work.
+    internal bool Affords(long units) => units <= _reserve + _fuel;
 
     // Puts what is left of the slice back, so that the next unit of work asks for a new one.
     private void EndSlice()

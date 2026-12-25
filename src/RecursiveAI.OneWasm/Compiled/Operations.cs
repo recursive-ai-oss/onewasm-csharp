@@ -34,9 +34,18 @@ internal static class Operations
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static double DoubleFromBits(long bits) => BitConverter.Int64BitsToDouble(bits);
 
+    // A compiled function holds this in a local, and takes it again after anything that can grow the memory or run
+    // the host's code. Its length is the memory's size, which the array may be longer than. It is filled and read
+    // by its address: a span passed or returned would be copied to the frame by unoptimised code.
+    [MethodImpl(Inline)]
+    public static void View(WasmMemory memory, out Span<byte> view) => view = memory.View;
+
+    [MethodImpl(Inline)]
+    public static int Pages(in Span<byte> memory) => memory.Length / WasmMemory.PageSize;
+
     // Memory: little-endian, the address and offset added without wrapping.
     [MethodImpl(Inline)]
-    private static Span<byte> At(byte[] memory, int address, uint offset, int size)
+    private static Span<byte> At(in Span<byte> memory, int address, uint offset, int size)
     {
         ulong effective = (ulong)(uint)address + offset;
         if (effective + (uint)size > (ulong)memory.Length)
@@ -44,11 +53,11 @@ internal static class Operations
             Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
         }
 
-        return memory.AsSpan((int)effective, size);
+        return memory.Slice((int)effective, size);
     }
 
     [MethodImpl(Inline)]
-    private static int Index(byte[] memory, int address, uint offset)
+    private static int Index(in Span<byte> memory, int address, uint offset)
     {
         ulong effective = (ulong)(uint)address + offset;
         if (effective >= (ulong)memory.Length)
@@ -59,30 +68,30 @@ internal static class Operations
         return (int)effective;
     }
 
-    [MethodImpl(Inline)] public static int I32Load(byte[] m, int a, uint o) => BinaryPrimitives.ReadInt32LittleEndian(At(m, a, o, 4));
-    [MethodImpl(Inline)] public static long I64Load(byte[] m, int a, uint o) => BinaryPrimitives.ReadInt64LittleEndian(At(m, a, o, 8));
-    [MethodImpl(Inline)] public static float F32Load(byte[] m, int a, uint o) => BinaryPrimitives.ReadSingleLittleEndian(At(m, a, o, 4));
-    [MethodImpl(Inline)] public static double F64Load(byte[] m, int a, uint o) => BinaryPrimitives.ReadDoubleLittleEndian(At(m, a, o, 8));
-    [MethodImpl(Inline)] public static int I32Load8S(byte[] m, int a, uint o) => (sbyte)m[Index(m, a, o)];
-    [MethodImpl(Inline)] public static int I32Load8U(byte[] m, int a, uint o) => m[Index(m, a, o)];
-    [MethodImpl(Inline)] public static int I32Load16S(byte[] m, int a, uint o) => BinaryPrimitives.ReadInt16LittleEndian(At(m, a, o, 2));
-    [MethodImpl(Inline)] public static int I32Load16U(byte[] m, int a, uint o) => BinaryPrimitives.ReadUInt16LittleEndian(At(m, a, o, 2));
-    [MethodImpl(Inline)] public static long I64Load8S(byte[] m, int a, uint o) => (sbyte)m[Index(m, a, o)];
-    [MethodImpl(Inline)] public static long I64Load8U(byte[] m, int a, uint o) => m[Index(m, a, o)];
-    [MethodImpl(Inline)] public static long I64Load16S(byte[] m, int a, uint o) => BinaryPrimitives.ReadInt16LittleEndian(At(m, a, o, 2));
-    [MethodImpl(Inline)] public static long I64Load16U(byte[] m, int a, uint o) => BinaryPrimitives.ReadUInt16LittleEndian(At(m, a, o, 2));
-    [MethodImpl(Inline)] public static long I64Load32S(byte[] m, int a, uint o) => BinaryPrimitives.ReadInt32LittleEndian(At(m, a, o, 4));
-    [MethodImpl(Inline)] public static long I64Load32U(byte[] m, int a, uint o) => BinaryPrimitives.ReadUInt32LittleEndian(At(m, a, o, 4));
+    [MethodImpl(Inline)] public static int I32Load(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadInt32LittleEndian(At(m, a, o, 4));
+    [MethodImpl(Inline)] public static long I64Load(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadInt64LittleEndian(At(m, a, o, 8));
+    [MethodImpl(Inline)] public static float F32Load(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadSingleLittleEndian(At(m, a, o, 4));
+    [MethodImpl(Inline)] public static double F64Load(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadDoubleLittleEndian(At(m, a, o, 8));
+    [MethodImpl(Inline)] public static int I32Load8S(in Span<byte> m, int a, uint o) => (sbyte)m[Index(m, a, o)];
+    [MethodImpl(Inline)] public static int I32Load8U(in Span<byte> m, int a, uint o) => m[Index(m, a, o)];
+    [MethodImpl(Inline)] public static int I32Load16S(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadInt16LittleEndian(At(m, a, o, 2));
+    [MethodImpl(Inline)] public static int I32Load16U(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadUInt16LittleEndian(At(m, a, o, 2));
+    [MethodImpl(Inline)] public static long I64Load8S(in Span<byte> m, int a, uint o) => (sbyte)m[Index(m, a, o)];
+    [MethodImpl(Inline)] public static long I64Load8U(in Span<byte> m, int a, uint o) => m[Index(m, a, o)];
+    [MethodImpl(Inline)] public static long I64Load16S(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadInt16LittleEndian(At(m, a, o, 2));
+    [MethodImpl(Inline)] public static long I64Load16U(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadUInt16LittleEndian(At(m, a, o, 2));
+    [MethodImpl(Inline)] public static long I64Load32S(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadInt32LittleEndian(At(m, a, o, 4));
+    [MethodImpl(Inline)] public static long I64Load32U(in Span<byte> m, int a, uint o) => BinaryPrimitives.ReadUInt32LittleEndian(At(m, a, o, 4));
 
-    [MethodImpl(Inline)] public static void I32Store(byte[] m, int a, uint o, int v) => BinaryPrimitives.WriteInt32LittleEndian(At(m, a, o, 4), v);
-    [MethodImpl(Inline)] public static void I64Store(byte[] m, int a, uint o, long v) => BinaryPrimitives.WriteInt64LittleEndian(At(m, a, o, 8), v);
-    [MethodImpl(Inline)] public static void F32Store(byte[] m, int a, uint o, float v) => BinaryPrimitives.WriteSingleLittleEndian(At(m, a, o, 4), v);
-    [MethodImpl(Inline)] public static void F64Store(byte[] m, int a, uint o, double v) => BinaryPrimitives.WriteDoubleLittleEndian(At(m, a, o, 8), v);
-    [MethodImpl(Inline)] public static void I32Store8(byte[] m, int a, uint o, int v) => m[Index(m, a, o)] = (byte)v;
-    [MethodImpl(Inline)] public static void I32Store16(byte[] m, int a, uint o, int v) => BinaryPrimitives.WriteInt16LittleEndian(At(m, a, o, 2), (short)v);
-    [MethodImpl(Inline)] public static void I64Store8(byte[] m, int a, uint o, long v) => m[Index(m, a, o)] = (byte)v;
-    [MethodImpl(Inline)] public static void I64Store16(byte[] m, int a, uint o, long v) => BinaryPrimitives.WriteInt16LittleEndian(At(m, a, o, 2), (short)v);
-    [MethodImpl(Inline)] public static void I64Store32(byte[] m, int a, uint o, long v) => BinaryPrimitives.WriteInt32LittleEndian(At(m, a, o, 4), (int)v);
+    [MethodImpl(Inline)] public static void I32Store(in Span<byte> m, int a, uint o, int v) => BinaryPrimitives.WriteInt32LittleEndian(At(m, a, o, 4), v);
+    [MethodImpl(Inline)] public static void I64Store(in Span<byte> m, int a, uint o, long v) => BinaryPrimitives.WriteInt64LittleEndian(At(m, a, o, 8), v);
+    [MethodImpl(Inline)] public static void F32Store(in Span<byte> m, int a, uint o, float v) => BinaryPrimitives.WriteSingleLittleEndian(At(m, a, o, 4), v);
+    [MethodImpl(Inline)] public static void F64Store(in Span<byte> m, int a, uint o, double v) => BinaryPrimitives.WriteDoubleLittleEndian(At(m, a, o, 8), v);
+    [MethodImpl(Inline)] public static void I32Store8(in Span<byte> m, int a, uint o, int v) => m[Index(m, a, o)] = (byte)v;
+    [MethodImpl(Inline)] public static void I32Store16(in Span<byte> m, int a, uint o, int v) => BinaryPrimitives.WriteInt16LittleEndian(At(m, a, o, 2), (short)v);
+    [MethodImpl(Inline)] public static void I64Store8(in Span<byte> m, int a, uint o, long v) => m[Index(m, a, o)] = (byte)v;
+    [MethodImpl(Inline)] public static void I64Store16(in Span<byte> m, int a, uint o, long v) => BinaryPrimitives.WriteInt16LittleEndian(At(m, a, o, 2), (short)v);
+    [MethodImpl(Inline)] public static void I64Store32(in Span<byte> m, int a, uint o, long v) => BinaryPrimitives.WriteInt32LittleEndian(At(m, a, o, 4), (int)v);
 
     [MethodImpl(Inline)] public static int I32Clz(int a) => BitOperations.LeadingZeroCount((uint)a);
     [MethodImpl(Inline)] public static int I32Ctz(int a) => BitOperations.TrailingZeroCount((uint)a | 0x1_0000_0000UL);

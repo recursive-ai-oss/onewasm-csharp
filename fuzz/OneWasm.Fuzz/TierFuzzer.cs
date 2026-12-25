@@ -128,6 +128,11 @@ internal static class TierFuzzer
                 {
                     from.GetMemory("m").Grow(1);
                 }
+                else if ((value & 3) == 2 && caller.Instance is { } reader)
+                {
+                    // Which can move the memory to another array without changing its size.
+                    _ = reader.GetMemory("m").Buffer;
+                }
                 else if ((value & 3) == 1 && nested < 3 && instance is not null)
                 {
                     nested++;

@@ -132,7 +132,7 @@ internal sealed class ModuleGenerator(Random random)
             .. Section(2, [1, 1, (byte)'h', 1, (byte)'h', 0, 0]),
             .. Section(3, Vector(_functions.Select(t => (byte[])[(byte)t]))),
             .. Section(4, [1, FuncRef, 1, 8, 16]),
-            .. Section(5, [1, 1, 1, 4]),
+            .. Section(5, [1, 1, 8, 24]),
             // Tag 0 carries an i32, tag 1 nothing.
             .. Section(13, [2, 0, (byte)(Types.Length - 1), 0, 2]),
             .. Section(6, [5, I32, 1, 0x41, 5, 0x0B, I64, 1, 0x42, 9, 0x0B, F32, 1, 0x43, 0, 0, 0x80, 0x3F, 0x0B, F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F, 0x0B, V128, 1, 0xFD, 0x0C, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0xC0, 0x7F, 0x0B]),
@@ -674,9 +674,16 @@ internal sealed class ModuleGenerator(Random random)
         _labels.RemoveAt(_labels.Count - 1);
     }
 
-    // Mostly inside the first page, sometimes anywhere.
+    // Mostly inside the first page, sometimes at the memory's end, sometimes anywhere.
     private void Address(int depth)
     {
+        if (random.Next(8) == 0 && !_tame)
+        {
+            // A few bytes to either side of the last one, which a growth moves.
+            Emit(0x3F, 0, 0x41, 16, 0x74, 0x41, (byte)random.Next(20), 0x6B, 0x41, (byte)random.Next(4), 0x6A);
+            return;
+        }
+
         Value(I32, depth + 1);
         if (random.Next(10) != 0 || _tame)
         {

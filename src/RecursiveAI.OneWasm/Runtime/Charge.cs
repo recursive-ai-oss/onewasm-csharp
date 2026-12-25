@@ -110,6 +110,9 @@ internal sealed class Charge(Account account)
 
     ~Charge() => account.Remove(_bytes);
 
+    /// <summary>What the account's limit still allows.</summary>
+    public long Room => account.Room;
+
     public bool TryResize(long bytes)
     {
         if (bytes > _bytes && !account.TryAdd(bytes - _bytes))

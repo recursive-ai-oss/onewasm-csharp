@@ -92,6 +92,9 @@ public class LimitTests
         for (int i = 0; i < 6; i++)
         {
             Assert.NotEqual(-1, memory.Grow(1));
+
+            // Taken each time, so that each growth makes an array of the new size.
+            _ = Watch(memory);
         }
 
         Assert.False(first.IsAlive);

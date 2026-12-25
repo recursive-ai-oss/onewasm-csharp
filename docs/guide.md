@@ -96,8 +96,10 @@ a `WasmThrownException` for a tag of the store.
 ## Memory, globals, tables and linking
 
 An instance's exports are reached with `GetFunction`, `GetMemory`, `GetGlobal`, `GetTable` and `GetTag`.
-`WasmMemory.Buffer` is the memory itself, not a copy. Growing a memory replaces the array, so read `Buffer`
-again after any call into WebAssembly.
+`WasmMemory.Span` and `Buffer` are the memory itself, not a copy. Growing a memory can replace its array, so take
+them again after any call into WebAssembly. A memory that has grown may be given room to grow into, so that later
+growths need no copy. `Buffer` is an array of exactly the memory's size: reading it after such a growth moves the
+memory to one, which copies it. Use `Span` where a span is enough.
 
 A memory type with `Shared` set makes a shared memory, for modules with atomic instructions (the threads
 proposal). Give its `WasmMemory.Shared` to another store's `ImportMemory` to use it from another thread. Read it
@@ -178,8 +180,8 @@ What they do not bound:
 - **Work and time are looked at between steps.** A call and a loop turn count as a unit of work, and so does every
   further hundred or so instructions; bulk operations, and calls with many locals, parameters or results, count
   more. The clock is read every 1,000 units, and `Terminate` takes effect at the next unit. Some single steps are
-  not interrupted and can run well past a time limit: growing a very large memory, which copies it and can take two
-  seconds or more near 2 GiB, instantiating a module with very many tables, globals or segments, or a host function
+  not interrupted and can run well past a time limit: making the new array for a very large memory, which can take
+  a second or more near 2 GiB, instantiating a module with very many tables, globals or segments, or a host function
   of your own.
 - **Compiling.** `WasmModule.Compile` is under no store's limit: neither `MaxExecutionTime` nor a store's
   `Terminate` stops it. `MaxStoreBytes` does not cover the memory it uses: a 250 MB module of tiny sections took the

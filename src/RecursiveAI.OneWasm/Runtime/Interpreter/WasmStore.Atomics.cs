@@ -61,7 +61,7 @@ public sealed partial class WasmStore
         }
         else if (shared is null)
         {
-            Unshared(memory.Bytes.AsSpan(address, width), kind, width, slots);
+            Unshared(memory.View.Slice(address, width), kind, width, slots);
         }
         else
         {
