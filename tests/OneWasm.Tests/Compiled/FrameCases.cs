@@ -265,6 +265,18 @@ internal static class FrameCases
     /// </summary>
     public static void Run(TextWriter output)
     {
+        if (Environment.GetEnvironmentVariable(Variable) is { } specification && specification.StartsWith(Recursion, StringComparison.Ordinal))
+        {
+            RunRecursion(output, specification.Split(' '));
+            return;
+        }
+
+        if (Environment.GetEnvironmentVariable(Variable) == Huge)
+        {
+            RunHuge(output);
+            return;
+        }
+
         (string Name, string Once, string Before, string After)[] shapes = [.. Shapes()];
         foreach ((string name, string once, string before, string after) in shapes)
         {
@@ -354,12 +366,109 @@ internal static class FrameCases
         }
     }
 
+    /// <summary>The value of <see cref="Variable"/> that asks for the functions too large to be optimised.</summary>
+    public const string Huge = "huge";
+
+    // Loads whose results are dropped: enough to take a function past what the .NET compiler optimises, and its frame
+    // past the bound for optimised code, so that the one for unoptimised code decides.
+    private static readonly string Padding = Times("(drop (i32.load (local.get 1))) ", 3000);
+
+    // What makes temporaries, stacks values, branches or calls, many times over, in a function too large to be
+    // optimised. Of the plain computations a few stand for all: they are alike to what the frame is bounded by.
+    private static void RunHuge(TextWriter output)
+    {
+        string[] kinds =
+        [
+            "call", "br_", "block ", "loop ", "if ", "switch", "memory.", "table.", "elem.", "data.", "throw", "try",
+            "rethrow", "delegate", "global ", "select ", "ref", "nan", "unreachable", "i32.load", "i64.store",
+            "f64.load", "i32.div_u", "i64.rotl", "f32.reinterpret", "vector operands", "v128.", "i8x16.shuffle",
+            "i8x16.splat", "f64x2.extract_lane", "f32x4.replace_lane", "i32x4.trunc_sat_f64x2_s_zero",
+        ];
+        foreach ((string name, string once, string before, string after) in Shapes()
+            .Where(s => kinds.Any(k => s.Name.StartsWith(k, StringComparison.Ordinal))))
+        {
+            // Fewer, until both the body and the frame are within their limits.
+            foreach (int count in (int[])[1000, 200, 40])
+            {
+                // What only pushes is dropped again.
+                string repeated = name.EndsWith("operands", StringComparison.Ordinal)
+                    ? Times(once, count) + Times("drop ", count)
+                    : before + Times(once, count) + after;
+                string text = Module(name, Padding + repeated);
+                if (Compile(output, $"{name} x{count}", text, loop: -1))
+                {
+                    if (name.StartsWith("loop", StringComparison.Ordinal))
+                    {
+                        Compile(output, $"{name} x{count} from a loop", text, loop: 0);
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        // Every kind of value stacked deep, then switches: many locals and many temporaries at once.
+        string deep = string.Concat(Types.Select(t => Times(Get(t), 30) + Times("drop ", 30)));
+        Compile(output, "deep x800", Module("deep", Padding + deep + Times("(block (br_table 0 (local.get 1))) ", 800)), loop: -1);
+    }
+
+    /// <summary>
+    /// The start of a value of <see cref="Variable"/> that asks for deep recursion through a huge function:
+    /// then "wasm" or "host", by what the function calls to come back, the vector computations in it, the tier and the
+    /// thread's stack in KB.
+    /// </summary>
+    public const string Recursion = "recursion";
+
+    private static void RunRecursion(TextWriter output, string[] parts)
+    {
+        bool host = parts[1] == "host";
+        int vectors = int.Parse(parts[2], CultureInfo.InvariantCulture);
+        var mode = Enum.Parse<WasmExecutionMode>(parts[3]);
+        int kilobytes = int.Parse(parts[4], CultureInfo.InvariantCulture);
+        string vector = Times("(local.set 2 (f32x4.add (local.get 2) (local.get 2))) ", vectors);
+        string text = $"""
+            (module
+              (import "h" "again" (func $again (param i32) (result i32)))
+              (global $never (mut i32) (i32.const 0))
+              (memory 1)
+              (func $r (export "r") (param i32) (result i32) (local i32 v128)
+                (if (global.get $never) (then {Padding}{vector}))
+                (if (result i32) (local.get 0)
+                  (then (i32.add (call {(host ? "$again" : "$r")} (i32.sub (local.get 0) (i32.const 1))) (i32.const 1)))
+                  (else (i32.const 7)))))
+            """;
+        var thread = new Thread(() => output.Write(Recurse()), kilobytes * 1024);
+        thread.Start();
+        thread.Join();
+
+        string Recurse()
+        {
+            var store = new WasmStore { ExecutionMode = mode };
+            WasmInstance? instance = null;
+            var imports = new WasmImports().Add("h", "again", store.CreateFunction(
+                (int n) => instance!.GetFunction("r").Invoke(n)[0].AsInt32()));
+            try
+            {
+                instance = store.Instantiate(WasmModule.Compile(WasmText.ToBinary(text)), imports);
+                int result = instance.GetFunction("r").Invoke(host ? 100 : 20000)[0].AsInt32();
+                var compiled = instance.Functions[^1].Compiled;
+                return $"{result} {(compiled is null ? "interpreted" : compiled.Unoptimised ? "unoptimised" : "optimised")}";
+            }
+            catch (WasmLimitException error)
+            {
+                return $"limit {error.Kind}";
+            }
+        }
+    }
+
     private static bool Compile(TextWriter output, string name, string text, int loop)
     {
         WasmModule module = WasmModule.Compile(WasmText.ToBinary(text));
         int function = module.Data.FunctionTypes.Length - 1;
         CompiledBody? body = IlCompiler.Compile(module.Data, function, Translator.Translate(module.Data, function), loop);
-        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{body?.SimpleFigure ?? 0}\t{body?.FrameBound ?? 0}\t{name}"));
+        string mode = body is { Unoptimised: true } ? "unoptimised" : "optimised";
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture, $"{body?.SimpleFigure ?? 0}\t{body?.FrameBound ?? 0}\t{name}\t{mode}"));
         return body is not null;
     }
 }

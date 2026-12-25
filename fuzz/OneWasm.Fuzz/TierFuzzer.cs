@@ -21,6 +21,7 @@ internal static class TierFuzzer
     public static int Run(TimeSpan duration, int firstSeed)
     {
         WasmStore.ThrowOnCompileFailure = true;
+        IlCompiler.EmitAllAsUnoptimised = Environment.GetEnvironmentVariable("ONEWASM_UNOPTIMISED") == "1";
         var clock = Stopwatch.StartNew();
         int modules = 0;
         var ends = new SortedDictionary<string, int>(StringComparer.Ordinal);

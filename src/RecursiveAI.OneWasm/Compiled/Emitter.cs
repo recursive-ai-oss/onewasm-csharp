@@ -14,8 +14,10 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// and is closer; it only says which functions are compiled at all, with much room between that limit and what a
 /// look finds free, and every function it decides for is looked at on every call. A test reads real frames from
 /// the .NET compiler and holds them to both.
+/// <para>A method the .NET compiler is certain not to optimise has a third figure in place of the bound: see
+/// Emitter.Unoptimised.cs.</para>
 /// </summary>
-internal sealed class Emitter(DynamicMethod method)
+internal sealed partial class Emitter
 {
     // Bytes of the simple figure for each instruction, local and target of a switch: several times what the
     // costliest of them has been seen to take, spread over the instructions that make it up.
@@ -36,12 +38,27 @@ internal sealed class Emitter(DynamicMethod method)
     private const int VectorLocalUnits = 4;
     private const int VectorCallUnits = 2;
 
-    private readonly ILGenerator _il = method.GetILGenerator();
+    private readonly ILGenerator _il;
     private int _locals;
     private int _calls;
     private int _accesses;
     private int _moves;
     private int _items;
+
+    /// <param name="method">The method to emit into.</param>
+    /// <param name="unoptimised">
+    /// The method's parameter types, to emit for the .NET compiler's unoptimised mode; null otherwise.
+    /// </param>
+    public Emitter(DynamicMethod method, Type[]? unoptimised = null)
+    {
+        _il = method.GetILGenerator();
+        if (unoptimised is not null)
+        {
+            _parameters = unoptimised;
+            _result = method.ReturnType;
+            _stack = [];
+        }
+    }
 
     public int ILOffset => _il.ILOffset;
 
@@ -52,9 +69,10 @@ internal sealed class Emitter(DynamicMethod method)
     public long SimpleFigure => Base + ((long)PerItem * _items);
 
     /// <summary>What the frame of the method so far may come to, once compiled, weighed by kind.</summary>
-    public long FrameBound =>
-        Base + ((long)PerLocal * _locals) + ((long)PerCall * _calls) + ((long)PerAccess * _accesses)
-        + (_moves / InstructionsPerByte);
+    public long FrameBound => _stack is not null
+        ? UnoptimisedFrameBound
+        : Base + ((long)PerLocal * _locals) + ((long)PerCall * _calls) + ((long)PerAccess * _accesses)
+          + (_moves / InstructionsPerByte);
 
     public LocalBuilder DeclareLocal(Type type)
     {
@@ -68,48 +86,60 @@ internal sealed class Emitter(DynamicMethod method)
 
     public Label DefineLabel() => _il.DefineLabel();
 
-    public void MarkLabel(Label label) => _il.MarkLabel(label);
+    public void MarkLabel(Label label)
+    {
+        // Nothing may fall into a block with a value on the stack.
+        _lost |= _stack is { Count: > 0 };
+        _il.MarkLabel(label);
+    }
 
     public void Emit(OpCode code)
     {
         Weigh(code);
         _il.Emit(code);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, short value)
     {
         Weigh(code);
         _il.Emit(code, value);
+        Follow(code, value);
     }
 
     public void Emit(OpCode code, int value)
     {
         Weigh(code);
         _il.Emit(code, value);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, long value)
     {
         Weigh(code);
         _il.Emit(code, value);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, float value)
     {
         Weigh(code);
         _il.Emit(code, value);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, double value)
     {
         Weigh(code);
         _il.Emit(code, value);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, Label label)
     {
         Weigh(code);
         _il.Emit(code, label);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, Label[] labels)
@@ -117,18 +147,21 @@ internal sealed class Emitter(DynamicMethod method)
         Weigh(code);
         _items += labels.Length;
         _il.Emit(code, labels);
+        Follow(code, null);
     }
 
     public void Emit(OpCode code, LocalBuilder local)
     {
         Weigh(code);
         _il.Emit(code, local);
+        Follow(code, local);
     }
 
     public void Emit(OpCode code, FieldInfo field)
     {
         Weigh(code);
         _il.Emit(code, field);
+        Follow(code, field);
     }
 
     public void Emit(OpCode code, MethodInfo method)
@@ -141,19 +174,21 @@ internal sealed class Emitter(DynamicMethod method)
         }
 
         UsesVectors |= method.DeclaringType == typeof(VectorOperations);
-
         _il.Emit(code, method);
+        Follow(code, method);
     }
 
     public void Emit(OpCode code, Type type)
     {
         Weigh(code);
         _il.Emit(code, type);
+        Follow(code, type);
     }
 
     private void Weigh(OpCode code)
     {
         _items++;
+        Tally(code);
         if (code == OpCodes.Ldfld || code == OpCodes.Stfld || code == OpCodes.Ldlen || code == OpCodes.Isinst
             || code == OpCodes.Ldelem_I8 || code == OpCodes.Ldelem_Ref
             || code == OpCodes.Stelem_I8 || code == OpCodes.Stelem_Ref)
