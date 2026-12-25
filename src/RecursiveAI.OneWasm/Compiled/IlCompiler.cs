@@ -1143,6 +1143,73 @@ internal sealed partial class IlCompiler
         }
 
         _il.MarkLabel(slow);
+        if (type.Parameters.Length <= WasmStore.MaxCallHelperParameters && type.Results.Length <= 1)
+        {
+            CallByHelper(type, argumentSlot, instruction);
+        }
+        else
+        {
+            CallInLine(type, argumentSlot, instruction);
+        }
+
+        _il.MarkLabel(done);
+        ReloadMemory();
+        CheckRaised();
+
+        // A direct method with several results leaves them in its frame, as the others do.
+        if (!single)
+        {
+            for (int i = 0, at = argumentSlot; i < type.Results.Length; at += FrameLayout.Width(type.Results[i++]))
+            {
+                ReadSlot(at, type.Results[i]);
+                Push(at, type.Results[i]);
+            }
+        }
+    }
+
+    // The call through the store, by the helper for the signature: the store, the instance, the table (-1 for a
+    // call of a function), the element, the function or type, the callee's frame and the arguments.
+    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "The helpers ask nothing of their type arguments.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The helpers are named here and kept.")]
+    private void CallByHelper(WasmFunctionType type, int argumentSlot, in InstructionInfo instruction)
+    {
+        bool indirect = instruction.Opcode == Opcode.CallIndirect;
+        bool single = type.Results.Length == 1;
+        LoadStore();
+        LoadInstance();
+        Int(indirect ? instruction.Index2 : -1);
+        if (indirect)
+        {
+            Load(instruction.Top - 1, WasmValueType.I32);
+        }
+        else
+        {
+            Int(0);
+        }
+
+        Int(instruction.Index);
+        LoadFrame();
+        Int(argumentSlot);
+        _il.Emit(OpCodes.Add);
+        for (int i = 0, at = argumentSlot; i < type.Parameters.Length; at += FrameLayout.Width(type.Parameters[i++]))
+        {
+            Load(at, type.Parameters[i]);
+        }
+
+        MethodInfo helper = Method(typeof(WasmStore), (single ? "CallForResult" : "CallForNothing") + type.Parameters.Length);
+        Type[] types = [.. type.Parameters.Select(ClrType), .. type.Results.Select(ClrType)];
+        EmitCall(types.Length == 0 ? helper : helper.MakeGenericMethod(types));
+        if (single)
+        {
+            Push(argumentSlot, type.Results[0]);
+        }
+    }
+
+    // The same with everything in line, for the signatures there is no helper for.
+    private void CallInLine(WasmFunctionType type, int argumentSlot, in InstructionInfo instruction)
+    {
+        bool indirect = instruction.Opcode == Opcode.CallIndirect;
+        bool single = type.Results.Length == 1;
         for (int i = 0, at = argumentSlot; i < type.Parameters.Length; at += FrameLayout.Width(type.Parameters[i++]))
         {
             WriteSlot(at, type.Parameters[i], Operand(at, type.Parameters[i]));
@@ -1165,20 +1232,6 @@ internal sealed partial class IlCompiler
         {
             ReadSlot(argumentSlot, type.Results[0]);
             Push(argumentSlot, type.Results[0]);
-        }
-
-        _il.MarkLabel(done);
-        ReloadMemory();
-        CheckRaised();
-
-        // A direct method with several results leaves them in its frame, as the others do.
-        if (!single)
-        {
-            for (int i = 0, at = argumentSlot; i < type.Results.Length; at += FrameLayout.Width(type.Results[i++]))
-            {
-                ReadSlot(at, type.Results[i]);
-                Push(at, type.Results[i]);
-            }
         }
     }
 
