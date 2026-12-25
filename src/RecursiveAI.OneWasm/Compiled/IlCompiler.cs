@@ -109,6 +109,19 @@ internal sealed partial class IlCompiler
     /// </summary>
     internal static bool EmitAllAsUnoptimised { get; set; }
 
+    /// <summary>
+    /// For tests of the frames of unoptimised code: compile for it whatever the function mostly does.
+    /// </summary>
+    internal static bool UnoptimisedWithoutCalls { get; set; }
+
+    // Unoptimised code calls a method for every load and store, where optimised code inlines it, so a function that
+    // mostly works on memory runs slower compiled so than interpreted. What it gains by is its calls, so it is
+    // compiled where at least one instruction in this many is one.
+    private const int InstructionsPerCall = 64;
+
+    // Whether a frame past the bound for optimised code is not the end of the function.
+    private readonly bool _mayBeUnoptimised;
+
     // Emitting for the .NET compiler's unoptimised mode, with a bound of its own on the frame.
     private readonly bool _unoptimised;
 
@@ -116,6 +129,8 @@ internal sealed partial class IlCompiler
         ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes, bool unoptimised)
     {
         _unoptimised = unoptimised;
+        _mayBeUnoptimised = Emitter.KnowsUnoptimisedFrames
+            && (EmitAllAsUnoptimised || UnoptimisedWithoutCalls || CallsOften(code));
         _stackBytes = stackBytes;
         _module = module;
         _functionIndex = functionIndex;
@@ -217,7 +232,7 @@ internal sealed partial class IlCompiler
 
         // A function refused for its frame whose IL alone puts it past what the .NET compiler will optimise is
         // emitted for that mode, where the frame can be bounded closely.
-        bool unoptimised = compiler is not null && Emitter.KnowsUnoptimisedFrames
+        bool unoptimised = compiler is { _mayBeUnoptimised: true }
             && (EmitAllAsUnoptimised
                 || (compiler._il.FrameBound > MaxFrameBytes && compiler._il.CertainlyUnoptimised));
         if (unoptimised)
@@ -234,6 +249,20 @@ internal sealed partial class IlCompiler
         }
 
         return compiler?.Finish();
+    }
+
+    private static bool CallsOften(FunctionCode code)
+    {
+        int calls = 0;
+        foreach (Instruction instruction in code.Instructions)
+        {
+            if (instruction.Op is Op.Call or Op.CallIndirect or Op.CallIndirectTable)
+            {
+                calls++;
+            }
+        }
+
+        return (long)calls * InstructionsPerCall >= code.Instructions.Length;
     }
 
     private static IlCompiler? Emit(
@@ -331,8 +360,8 @@ internal sealed partial class IlCompiler
 
     private void CheckSize()
     {
-        // The frame is judged at the end: a method past the bound may yet be one for unoptimised code.
-        if (_il.ILOffset > _maxIl)
+        // A method past the bound on its frame may yet be one for unoptimised code, and is then judged at the end.
+        if (_il.ILOffset > _maxIl || (!_mayBeUnoptimised && _il.FrameBound > MaxFrameBytes))
         {
             throw new LeftInterpretedException();
         }

@@ -265,6 +265,9 @@ internal static class FrameCases
     /// </summary>
     public static void Run(TextWriter output)
     {
+        // The huge functions here are mostly loads, which alone would be left interpreted.
+        IlCompiler.UnoptimisedWithoutCalls = true;
+
         if (Environment.GetEnvironmentVariable(Variable) is { } specification && specification.StartsWith(Recursion, StringComparison.Ordinal))
         {
             RunRecursion(output, specification.Split(' '));

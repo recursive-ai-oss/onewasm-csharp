@@ -4,7 +4,7 @@ using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.Tests.Compiled;
 
-public class HugeChargeTests
+public class HugeFunctionTests
 {
     // Code for unoptimised methods can come to more than a store pays ahead of compiling, and is then paid in full.
     [Fact]
@@ -30,5 +30,26 @@ public class HugeChargeTests
         int length = module.Data.Bodies[1].Length;
         int ahead = CompiledBody.Cost(CompiledBody.MaxIl(length, Translator.Translate(module.Data, 1).FrameSlots));
         Assert.True(huge.Bytes > ahead, $"{huge.Bytes} bytes of code, {ahead} paid ahead");
+    }
+
+    // A function that mostly works on memory would run slower unoptimised than interpreted.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(200, true)]
+    public void AHugeFunctionIsCompiledOnlyIfItCallsOften(int calls, bool compiled)
+    {
+        Assert.SkipUnless(Emitter.KnowsUnoptimisedFrames, "No bound of its own for this runtime.");
+        static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text + " ", count));
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module
+              (memory 1)
+              (func $g)
+              (func (param i32) {Repeat("(drop (i32.load (local.get 0)))", 3000)} {Repeat("(call $g)", calls)}))
+            """));
+
+        CompiledBody? body = IlCompiler.Compile(module.Data, 1, Translator.Translate(module.Data, 1), -1);
+
+        Assert.Equal(compiled, body is { Unoptimised: true });
+        Assert.Equal(compiled, body is not null);
     }
 }
