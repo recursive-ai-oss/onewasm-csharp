@@ -1,5 +1,8 @@
+#pragma warning disable xUnit1051
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
@@ -71,6 +74,16 @@ public class RetentionTests
     [InlineData(true, "new WebAssembly.Memory({ initial: 1 }).buffer; new WebAssembly.Tag({ parameters: [] })", false)]
     public void AReleasedFirstRealmLeavesNothingOfItsOptions(bool deferred, string script, bool hostBridge)
     {
+        var hold = new ManualResetEventSlim();
+        for (int i = 0; script == Unfinished && i <= Validation.CompileScheduler.Limit; i++)
+        {
+            _ = WasmStreamingCompiler.CompileOwnedAsync(
+                [0, 97, 115, 109, 1, 0, 0, 0], WasmLimits.Default, WasmFeatures.All, default,
+                () => { hold.Wait(); return false; }, new Validation.CompileOwner());
+        }
+
+        Thread.Sleep(500);
+        _ = Task.Delay(3000).ContinueWith(_ => hold.Set());
         var engine = new ScriptEngine();
         JsRealm second = engine.CreateRealm();
         (WeakReference document, WeakReference cancellation) = UseAndRelease(engine, second, deferred, script, hostBridge);
@@ -85,15 +98,22 @@ public class RetentionTests
         {
             engine.Idle();
         }
-        for (int i = 0; i < 20 && (document.IsAlive || cancellation.IsAlive); i++)
+        // A compile still waiting for a thread holds its cancellation token, and nothing of the realm, until it has had
+        // its turn: for a stream that never ends there is nothing else to wait for.
+        var waited = Stopwatch.StartNew();
+        while ((document.IsAlive || cancellation.IsAlive) && waited.Elapsed < TimeSpan.FromSeconds(60))
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
             Thread.Sleep(10);
         }
 
-        Assert.False(document.IsAlive);
-        Assert.False(cancellation.IsAlive);
+        // What outlasts the wait is either still to have a thread, which these say, or is held for good.
+        CompileOwner owner = WasmJavaScript.CompilesOf(engine)!.Owner;
+        string queued = $"after {waited.Elapsed.TotalSeconds:F1} s: {CompileScheduler.Waiting(owner)} turns waiting, "
+            + $"{CompileScheduler.Running(owner)} running, {CompileScheduler.Workers} threads";
+        Assert.False(document.IsAlive, "The realm's options are alive " + queued);
+        Assert.False(cancellation.IsAlive, "The cancellation source is alive " + queued);
         Assert.Equal("true,true,1", engine.ToDisplayString(second.Evaluate(
             """
             const tag = WebAssembly.JSTag;
