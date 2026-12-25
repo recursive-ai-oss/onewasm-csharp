@@ -145,6 +145,8 @@ internal static class PauseAnalysis
     // Notes what a body calls.
     private struct CallSink : IBodySink
     {
+        public static bool ReadsLocals => false;
+
         public List<int> Callees;
 
         // It calls through a table or a reference, which can lead anywhere.

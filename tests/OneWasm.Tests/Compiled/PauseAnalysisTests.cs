@@ -48,6 +48,30 @@ public class PauseAnalysisTests
         Assert.Null(PauseAnalysis.Of(one.Data, [false, false, true], Unstopped));
     }
 
+    // A few bytes declare 50,000 locals, and spelling them out for every function took minutes that no look for a
+    // stop counted.
+    [Fact]
+    public void LocalsAreNotSpelledOut()
+    {
+        const int Functions = 100;
+
+        // One group of 50,000 i32 locals and the end.
+        byte[] body = [6, 1, .. Unsigned(50_000), 0x7F, 0x0B];
+        byte[] code = [Functions, .. Enumerable.Repeat(body, Functions).SelectMany(b => b)];
+        byte[] module =
+        [
+            0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, Functions + 1, Functions, .. new byte[Functions],
+            10, .. Unsigned(code.Length), .. code,
+        ];
+        WasmModule compiled = WasmModule.Compile(module);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.NotNull(PauseAnalysis.Of(compiled.Data, [], Unstopped));
+
+        // Spelled out, they would be some 60 MB.
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 4 << 20);
+    }
+
     [Theory]
     [InlineData(0, true)]
     [InlineData(1, false)]

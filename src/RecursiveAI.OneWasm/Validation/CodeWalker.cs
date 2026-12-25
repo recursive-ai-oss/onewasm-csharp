@@ -114,10 +114,9 @@ internal sealed partial class CodeWalker(ModuleData module)
         _settled = default;
         PushFrame(LabelKind.Function, [], type.Results, true);
 
-        // Only a sink that builds something needs every local spelled out.
         WasmValueType[] locals = [];
         int[] localSlots = [];
-        if (typeof(TSink) != typeof(EmptySink))
+        if (TSink.ReadsLocals)
         {
             (locals, localSlots) = ExpandLocals();
         }
