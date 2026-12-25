@@ -55,9 +55,11 @@ Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compil
 ```
 
 OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, `new
-WebAssembly.Module`, `validate` and background compiles; a few single steps, such as growing a very large memory,
-are not interrupted. The promises of stopped background compiles are never settled, and neither are those of a page
-whose `WasmJavaScriptOptions.CompileCancellation` the host cancels.
+WebAssembly.Module` and `validate`; a few single steps, such as growing a very large memory, are not interrupted.
+The compiling behind `WebAssembly.compile`, `instantiate` with bytes and the streaming functions stops only on
+`Terminate`, or when the host cancels `WasmJavaScriptOptions.CompileCancellation`, and its promises are then never
+settled. After an `Interrupt`, a cancelled run, the wall clock or a spent budget they settle when the engine runs
+again.
 
 WebAssembly and script share one budget. A unit of work (a call, a loop turn, 64 bytes cleared or copied) is a step
 of OneEcma's `Fuel`, and memories, tables, collected objects and code are charged to `MaxAllocatedBytes`; past

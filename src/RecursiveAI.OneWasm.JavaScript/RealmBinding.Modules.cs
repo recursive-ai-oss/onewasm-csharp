@@ -99,11 +99,6 @@ internal sealed partial class RealmBinding
         JsPromise result = _realm.NewPromise();
         var pending = new PendingCompile(_pending, _engine.Compiles, _realm);
 
-        // Cancelled by whatever stops the engine's run. Asked in the call from script, which has the engine drop
-        // what the compile gives once it has fired.
-        CancellationToken stop = _realm.Engine.StopToken;
-        pending.Charge.Stop = stop;
-
         // Asked here, on the engine's thread, and not when the work starts.
         byte[]? kept = bytes;
         if (!pending.Charge.TryAdd(bytes.Length))
@@ -122,9 +117,8 @@ internal sealed partial class RealmBinding
         {
             pending.Release();
 
-            // A released realm hears nothing, whether or not its compile was still going when it was released. Nor
-            // does a stopped run, for a host whose bridge brings the outcome all the same.
-            if (_compileCancellation.IsCancellationRequested || stop.IsCancellationRequested || _realm.IsReleased)
+            // A released realm hears nothing, whether or not its compile was still going when it was released.
+            if (_compileCancellation.IsCancellationRequested || _realm.IsReleased)
             {
                 return JsValue.Undefined;
             }
@@ -144,7 +138,7 @@ internal sealed partial class RealmBinding
                 _realm,
                 StartCompile(
                     kept, _engine.Limits, pending.Outcome, _engine.Compiles.Owner,
-                    new WeakReference<ScriptEngine>(_realm.Engine), pending.Charge, _compileCancellation, stop),
+                    new WeakReference<ScriptEngine>(_realm.Engine), pending.Charge, _compileCancellation),
                 complete);
             React(compiled, static _ => { }, error =>
             {
@@ -180,17 +174,16 @@ internal sealed partial class RealmBinding
     private WasmModule CompileNow(byte[] bytes) =>
         WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures, _engine.Store.Checkpoint, onThisThread: true);
 
-    // Nothing waits for the module of an engine that was stopped or dropped, or of a released realm. A stream that
-    // has not ended is otherwise left until it is collected with its realm: ending it would queue a completion that
-    // holds the realm until the engine takes it.
-    // Nor for one whose outcome was collected: its stream's body was dropped with its realm. The stop token is asked
-    // as well as listened to: it says it is cancelled at once, and its callbacks run a little later.
+    // Nothing waits for the module of an engine that was terminated or dropped, or of a released realm. A stream that
+    // has not ended is left until it is collected with its realm: ending it would queue a completion that holds the
+    // realm until the engine takes it. Its wall clock, its Interrupt and
+    // cancellation end a run of script and leave the engine usable, and the host cannot ask about them from
+    // another thread.
+    // Nor for one whose outcome was collected: its stream's body was dropped with its realm.
     private static Func<bool> Abandoned(
-        WeakReference<ScriptEngine> engine, WeakReference<TaskCompletionSource<object>> outcome, CompileCharge charge,
-        CancellationToken stop) =>
-        () => stop.IsCancellationRequested
-            || !engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated
-            || (charge.Expected && charge.RealmReleased) || !outcome.TryGetTarget(out _);
+        WeakReference<ScriptEngine> engine, WeakReference<TaskCompletionSource<object>> outcome, CompileCharge charge) =>
+        () => !engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated || (charge.Expected && charge.RealmReleased)
+            || !outcome.TryGetTarget(out _);
 
     // Settling a promise runs what the page hung on it, which a page that is gone must not have run.
     private void RejectCompile(JsPromise result, JsValue reason)
@@ -208,18 +201,14 @@ internal sealed partial class RealmBinding
     // let all of it go. A lambda beside one that uses this object would share its captures, and with them this object.
     private static Func<Task<object>> StartCompile(
         byte[]? bytes, WasmLimits limits, TaskCompletionSource<object> outcome, CompileOwner owner,
-        WeakReference<ScriptEngine> engine, CompileCharge charge, CancellationToken cancellation, CancellationToken stop)
+        WeakReference<ScriptEngine> engine, CompileCharge charge, CancellationToken cancellation)
     {
         // Emptied by whichever comes first, the start or the cancellation.
         var waiting = new StrongBox<byte[]?>(bytes);
         return () =>
         {
             var weak = new WeakReference<TaskCompletionSource<object>>(outcome);
-            // The page going away or a stop of the engine's. Disposed when the compile has ended, so that the
-            // engine's token does not gather one of these for every compile.
-            var either = CancellationTokenSource.CreateLinkedTokenSource(cancellation, stop);
-            CancellationToken ends = either.Token;
-            CancellationTokenRegistration registration = ends.UnsafeRegister(
+            CancellationTokenRegistration registration = cancellation.UnsafeRegister(
                 _ =>
                 {
                     Interlocked.Exchange(ref waiting.Value, null);
@@ -232,13 +221,12 @@ internal sealed partial class RealmBinding
             if (Interlocked.Exchange(ref waiting.Value, null) is { } taken)
             {
                 Task<WasmModule> compiled = WasmStreamingCompiler.CompileOwnedAsync(
-                    taken, limits, ScriptFeatures, ends, Abandoned(engine, weak, charge, stop), owner);
-                Forward(compiled, weak, registration, either, stop);
+                    taken, limits, ScriptFeatures, cancellation, Abandoned(engine, weak, charge), owner);
+                Forward(compiled, weak, registration, cancellation);
             }
             else
             {
                 registration.Dispose();
-                either.Dispose();
             }
 
             return outcome.Task;
@@ -248,12 +236,10 @@ internal sealed partial class RealmBinding
     // Not ContinueWith, which would take the caller's execution context to the pool, and the engine may be in it.
     private static void Forward(
         Task<WasmModule> compiled, WeakReference<TaskCompletionSource<object>> weak,
-        CancellationTokenRegistration registration, CancellationTokenSource either, CancellationToken stop) =>
+        CancellationTokenRegistration registration, CancellationToken cancellation) =>
         compiled.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
         {
-            bool cancelled = either.IsCancellationRequested || stop.IsCancellationRequested;
             registration.Dispose();
-            either.Dispose();
             if (!weak.TryGetTarget(out TaskCompletionSource<object>? outcome))
             {
                 return;
@@ -266,7 +252,7 @@ internal sealed partial class RealmBinding
             else if (compiled.IsCanceled)
             {
                 // The CompileError has to be made on the engine's thread.
-                outcome.TrySetResult(cancelled
+                outcome.TrySetResult(cancellation.IsCancellationRequested
                     ? Cancelled
                     : new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated."));
             }

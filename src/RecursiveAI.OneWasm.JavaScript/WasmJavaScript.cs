@@ -11,8 +11,9 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// <c>MaxAllocatedBytes</c>. Code is stopped by the engine's own means: <see cref="ScriptEngine.Terminate"/>,
 /// <see cref="ScriptEngine.Interrupt"/>, cancellation and the wall clock end running WebAssembly with the same
 /// exceptions as they end script, within a bounded amount of work, and so they do <c>new WebAssembly.Module</c>
-/// and <c>validate</c> while script waits for them. They end background compiles too, also while the engine is idle,
-/// and the promises of those compiles are never settled.
+/// and <c>validate</c> while script waits for them. Of these only <see cref="ScriptEngine.Terminate"/> ends
+/// background compiles, whose promises are then never settled; after the others they settle when the engine runs
+/// again.
 /// </para>
 /// <para>
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their

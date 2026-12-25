@@ -231,7 +231,7 @@ public sealed class CompileLimitTests
         Assert.Equal("2,", Read(engine, "[done, failed].join()"));
     }
 
-    // An interrupt ends what waits to be delivered too: those promises are never settled.
+    // What waits to be delivered when an interrupt comes is delivered afterwards.
     [Fact]
     public void AnInterruptDoesNotLeaveBytesCounted()
     {
@@ -251,15 +251,16 @@ public sealed class CompileLimitTests
         Assert.ThrowsAny<JsLimitException>(() => engine.Completions());
         engine.ClearInterrupt();
 
-        Run(engine, "go()");
         Until(() =>
         {
             engine.Completions();
-            return Read(engine, "String(done)") == "1";
+            return Read(engine, "String(done)") == "2";
         });
-        engine.RunUntilIdle(Test);
-        Assert.Equal("1,", Read(engine, "[done, failed].join()"));
         Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
+
+        Run(engine, "go()");
+        engine.Idle();
+        Assert.Equal("3,", Read(engine, "[done, failed].join()"));
         Assert.Equal(0, WasmJavaScript.CompilesOf(engine)!.Bytes.Held);
     }
 

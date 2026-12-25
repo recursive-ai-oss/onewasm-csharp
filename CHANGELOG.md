@@ -18,8 +18,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Background compiles of the whole process share at most five threads, four for any one engine, and the bytes an engine has waiting to be compiled are limited.
 - In OneEcma, WebAssembly's work and memory count against the script's own budget (`Fuel` and `MaxAllocatedBytes`),
   and reaching either ends the run. Needs OneEcma 1.7.0.
-- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock end background compiles too, and a recorded run
-  that one of them stopped in WebAssembly replays.
+- A run that OneEcma's `Terminate`, `Interrupt`, cancellation or wall clock stops in WebAssembly replays. Of these
+  only `Terminate` ends background compiles; after the others their promises settle when the engine runs again.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.

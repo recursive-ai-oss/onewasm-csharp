@@ -196,7 +196,7 @@ What they do not bound:
 - **Bytes waiting to be compiled.** Those of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or
   `MaxStoreBytes` where that is less. A call that would pass the limit is refused with a `CompileError`; a single
   module is never refused for it. Each engine, a worker's too, has its own limit, and C# callers have none.
-- **What ends a background compile.** For script's: OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock,
+- **What ends a background compile.** For script's: OneEcma's `Terminate`,
   `WasmJavaScriptOptions.CompileCancellation`, and dropping the engine, once .NET has collected it. In C#, the
   cancellation token or `WasmStreamingCompiler.Cancel`.
 - **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, modules a C# host
@@ -433,16 +433,15 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 - A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
   `CompileError`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, `new
-  WebAssembly.Module` and `validate`, and background compiles. Running code notices within 100,000 units of work,
+  WebAssembly.Module` and `validate`. Running code notices within 100,000 units of work,
   and compiling about every million instructions and values it checks, so a run goes past them by as long as that
   takes: up to about a second for code that keeps missing the processor's cache, more on a slow or busy machine.
   The single steps named under [Running modules you don't trust](#running-modules-you-dont-trust) can take longer.
 - `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool, within the bounds
-  under [Running modules you don't trust](#running-modules-you-dont-trust). A stop ends them at once, also while the
-  engine is idle, and their promises are never settled. That includes an `Interrupt` with nothing running, even one
-  the host withdraws with `ClearInterrupt`; cancelling the token of a `RunUntilIdle`, which is a stop like any
-  other; and the wall clock of a `ScriptEngine.RunWithBudget` they were started in, also after it has returned.
-  A streamed body is cancelled at its next `Write`.
+  under [Running modules you don't trust](#running-modules-you-dont-trust). `Terminate` ends them, also while the
+  engine is idle, and their promises are never settled; a streamed body is cancelled then or at its next `Write`.
+  A stop that ends only the current run leaves them alone: an `Interrupt`, a cancelled `RunUntilIdle` or evaluation,
+  the wall clock, or a spent budget. Their promises settle when the engine runs again.
 - When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`: its
   background compiles stop, and their promises are never settled.
 - WebAssembly counts against the budget of the script that runs it. A unit of work (a call, a loop turn, 64 bytes

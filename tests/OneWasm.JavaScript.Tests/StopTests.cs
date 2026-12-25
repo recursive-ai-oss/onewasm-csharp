@@ -6,8 +6,9 @@ using RecursiveAI.OneWasm.Text;
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
 /// <summary>
-/// Every way OneEcma stops a run (<c>Terminate</c>, <c>Interrupt</c>, the wall clock, a cancellation) also ends
-/// compiles and running code, and a recording of the run replays.
+/// Every way OneEcma stops a run (<c>Terminate</c>, <c>Interrupt</c>, the wall clock, a cancellation) ends running
+/// code, and a recording of the run replays. Only <c>Terminate</c> ends background compiles: after the others the
+/// engine runs on, and their promises settle.
 /// </summary>
 public sealed class StopTests
 {
@@ -45,6 +46,9 @@ public sealed class StopTests
         public readonly List<Task<object>> Compiles = [];
         public readonly EngineLimits Limits = new();
         public readonly Never Body = new();
+
+        // Set to keep a finished compile from the engine until it is completed.
+        public TaskCompletionSource? Hold;
         public readonly ScriptEngine Engine;
 
         public Page()
@@ -58,6 +62,11 @@ public sealed class StopTests
             TaskBridge = (realm, start, complete) =>
             {
                 Task<object> task = start();
+                if (Hold is { } hold)
+                {
+                    task = After(hold.Task, task);
+                }
+
                 Compiles.Add(task);
                 return JsMarshal.FromTask(realm, "compile", () => task, (_, result) => complete(result));
             },
@@ -69,6 +78,12 @@ public sealed class StopTests
 
         public void Bytes(string name, byte[] bytes) => Engine.MainRealm.DefineData(
             Engine.MainRealm.Global, name, JsValue.FromObject(Engine.MainRealm.NewArrayBuffer(bytes)));
+    }
+
+    private static async Task<object> After(Task first, Task<object> then)
+    {
+        await first;
+        return await then;
     }
 
     // Millions of values to check in a few thousand bytes, or with more calls, billions.
@@ -103,10 +118,8 @@ public sealed class StopTests
         Assert.False(page.Compiles[^1].Result is WasmModule);
     }
 
-    [Theory]
-    [InlineData(Way.Interrupt)]
-    [InlineData(Way.Terminate)]
-    public void AStopWhileTheEngineIsIdleEndsItsCompiles(Way way)
+    [Fact]
+    public void TerminateWhileTheEngineIsIdleEndsItsCompiles()
     {
         var page = new Page();
         page.Run(Watch);
@@ -114,16 +127,8 @@ public sealed class StopTests
         page.Run(StartAll);
 
         var since = Stopwatch.StartNew();
-        if (way == Way.Interrupt)
-        {
-            page.Engine.Interrupt();
-        }
-        else
-        {
-            page.Engine.Terminate();
-        }
-
-        Report($"{way} while idle", Ends(page, since));
+        page.Engine.Terminate();
+        Report("Terminate while idle", Ends(page, since));
         AssertEndedByStop(page);
 
         // What the stream still brings is refused, and the body cancelled.
@@ -132,59 +137,113 @@ public sealed class StopTests
         Assert.Equal(1, page.Body.Cancels);
     }
 
-    [Fact]
-    public void TheWallClockEndsCompilesWhileTheEngineIsIdle()
-    {
-        var page = new Page();
-        page.Run(Watch);
-        page.Bytes("big", Slow(100_000));
-        page.Limits.WallClockMs = 200;
-        var since = Stopwatch.StartNew();
-        page.Engine.RunWithBudget(() => page.Run(StartAll));
-        Report("wall clock of a budget while idle", Ends(page, since));
-        AssertEndedByStop(page);
-        page.Engine.RunUntilIdle(Test);
-        Assert.Equal("", page.Text("ran"));
-    }
-
     [Theory]
-    [InlineData(Way.Interrupt, false)]
-    [InlineData(Way.Terminate, false)]
-    [InlineData(Way.WallClock, false)]
-    [InlineData(Way.Cancel, false)]
-    [InlineData(Way.Interrupt, true)]
-    [InlineData(Way.Terminate, true)]
-    [InlineData(Way.WallClock, true)]
-    [InlineData(Way.Cancel, true)]
-    public async Task AStopEndsTheWaitForCompiles(Way way, bool async)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminateEndsTheWaitForCompiles(bool async)
     {
         var page = new Page();
         page.Run(Watch);
         page.Bytes("big", Slow(100_000));
-        using var cancel = new CancellationTokenSource();
         var since = Stopwatch.StartNew();
 
         async Task Pump()
         {
             page.Run(StartAll);
             since.Restart();
-            using Timer? timer = way == Way.WallClock ? null : new Timer(
-                _ =>
+            using var timer = new Timer(_ => page.Engine.Terminate(), null, 100, Timeout.Infinite);
+            if (async)
+            {
+                await page.Engine.RunUntilIdleAsync(Test);
+            }
+            else
+            {
+                page.Engine.RunUntilIdle(Test);
+            }
+        }
+
+        // Not on the test's own thread, so that a wait without an end fails the test.
+        JsLimitException thrown = await Assert.ThrowsAsync<JsLimitException>(() => Task.Run(Pump, Test).WaitAsync(Promptly, Test));
+        Assert.Equal(LimitKind.Terminated, thrown.Kind);
+        Report($"Terminate while {(async ? "awaiting" : "waiting")}", since.Elapsed);
+        Ends(page, since);
+        AssertEndedByStop(page);
+    }
+
+    // The compile is held back until the stop is over, so that it is pending when the stop comes; a stream is, too,
+    // until its end arrives.
+    [Theory]
+    [InlineData(Way.Interrupt)]
+    [InlineData(Way.WallClock)]
+    [InlineData(Way.Cancel)]
+    public void AStopOfASlowScriptLeavesCompilesToSettle(Way way)
+    {
+        var page = new Page { Hold = new TaskCompletionSource() };
+        page.Run(Watch);
+        page.Bytes("big", Slow(10));
+        const string Start = "watch(WebAssembly.compile(big)); watch(WebAssembly.compileStreaming('never')); ";
+
+        using var cancel = new CancellationTokenSource();
+        using Timer? timer = way == Way.WallClock ? null : new Timer(
+            _ =>
+            {
+                if (way == Way.Interrupt)
                 {
-                    switch (way)
-                    {
-                        case Way.Interrupt:
-                            page.Engine.Interrupt();
-                            break;
-                        case Way.Terminate:
-                            page.Engine.Terminate();
-                            break;
-                        default:
-                            cancel.Cancel();
-                            break;
-                    }
-                },
-                null, 100, Timeout.Infinite);
+                    page.Engine.Interrupt();
+                }
+                else
+                {
+                    cancel.Cancel();
+                }
+            },
+            null, 100, Timeout.Infinite);
+        page.Run(Start + "0");
+        void Spin() => page.Engine.Evaluate("for (;;) {}", cancellationToken: cancel.Token);
+        Exception thrown = Assert.ThrowsAny<Exception>(() =>
+        {
+            if (way == Way.WallClock)
+            {
+                page.Limits.WallClockMs = 100;
+                page.Engine.RunWithBudget(Spin);
+            }
+            else
+            {
+                Spin();
+            }
+        });
+        Assert.True(thrown is JsLimitException or OperationCanceledException, thrown.ToString());
+        page.Limits.WallClockMs = 0;
+
+        AssertSettlesAfterwards(page);
+    }
+
+    // A host that pumps its loop for a while and then goes to other work.
+    [Theory]
+    [InlineData(Way.Interrupt, false)]
+    [InlineData(Way.WallClock, false)]
+    [InlineData(Way.Cancel, false)]
+    [InlineData(Way.Interrupt, true)]
+    [InlineData(Way.Cancel, true)]
+    public async Task AStoppedPumpLeavesCompilesToSettle(Way way, bool async)
+    {
+        var page = new Page { Hold = new TaskCompletionSource() };
+        page.Run(Watch);
+        page.Bytes("big", Slow(10));
+        page.Run("watch(WebAssembly.compile(big)); watch(WebAssembly.compileStreaming('never')); 0");
+
+        using var cancel = new CancellationTokenSource();
+        if (way == Way.Interrupt)
+        {
+            page.Engine.Interrupt();
+        }
+
+        async Task Pump()
+        {
+            if (way == Way.Cancel)
+            {
+                cancel.CancelAfter(100);
+            }
+
             if (async)
             {
                 await page.Engine.RunUntilIdleAsync(cancel.Token);
@@ -198,42 +257,52 @@ public sealed class StopTests
         Func<Task> run = Pump;
         if (way == Way.WallClock)
         {
-            page.Limits.WallClockMs = 300;
+            page.Limits.WallClockMs = 100;
             run = () => page.Engine.RunWithBudgetAsync(Pump);
         }
 
-        Exception? thrown = null;
-        try
-        {
-            // Not on the test's own thread, so that a wait without an end fails the test.
-            await Task.Run(run, Test).WaitAsync(Promptly, Test);
-        }
-        catch (Exception e) when (e is JsLimitException or OperationCanceledException)
-        {
-            thrown = e;
-        }
+        // An awaiting host hears of an interrupt when something arrives for the engine: here the finished compile,
+        // which stays queued.
+        using var arrival = new Timer(
+            _ => page.Hold.TrySetResult(), null, async && way == Way.Interrupt ? 100 : Timeout.Infinite, Timeout.Infinite);
 
-        Report($"{way} while {(async ? "awaiting" : "waiting")}", since.Elapsed);
-        Ends(page, since);
-        AssertEndedByStop(page);
+        Exception thrown = await Assert.ThrowsAnyAsync<Exception>(() => Task.Run(run, Test).WaitAsync(Promptly, Test));
+        Assert.True(thrown is JsLimitException or OperationCanceledException, thrown.ToString());
+        page.Limits.WallClockMs = 0;
 
-        // A host that awaits learns of a stop when a compile has ended for it.
-        if (way == Way.Cancel)
-        {
-            Assert.IsAssignableFrom<OperationCanceledException>(thrown);
-        }
-        else
-        {
-            LimitKind kind = way == Way.WallClock ? LimitKind.WallClock : LimitKind.Terminated;
-            Assert.Equal(kind, Assert.IsType<JsLimitException>(thrown).Kind);
-        }
+        AssertSettlesAfterwards(page);
+    }
 
-        if (way is Way.Interrupt or Way.Cancel)
-        {
-            // The engine goes on, and what had not been delivered never is.
-            page.Engine.RunUntilIdle(Test);
-            Assert.Equal("", page.Text("ran").Replace("f", "", StringComparison.Ordinal));
-        }
+    // The stream takes bytes while no script runs, and both promises are fulfilled once the engine runs again.
+    private static void AssertSettlesAfterwards(Page page)
+    {
+        Assert.Equal("", page.Text("ran"));
+        page.Body.Sink!.Write([0, 2, 1, 0x61]);
+        page.Body.Sink.Complete();
+        page.Hold!.TrySetResult();
+        page.Engine.RunUntilIdle(new CancellationTokenSource(Promptly).Token);
+        Assert.Equal("ff", page.Text("ran"));
+        Assert.Equal(0, page.Body.Cancels);
+        Assert.Equal(0, WasmJavaScript.CompilesOf(page.Engine)!.Bytes.Held);
+    }
+
+    [Fact]
+    public void ARunThatLeftCompilesPendingReplays()
+    {
+        static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
+        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = Configure });
+        engine.Evaluate(Declare("big", Slow(100_000)) + "var done = 0; 0", cancellationToken: Test);
+        using var timer = new Timer(_ => engine.Interrupt(), null, 100, Timeout.Infinite);
+        Assert.Throws<JsLimitException>(() => engine.Evaluate(
+            "WebAssembly.compile(big).then(() => { done++; }); for (;;) {}", cancellationToken: Test));
+        engine.ClearInterrupt();
+        engine.RunUntilIdle(Test);
+        Assert.Equal(1, engine.Evaluate("done", cancellationToken: Test).AsNumber);
+
+        Assert.Null(engine.RecordLog.NotReplayableReason);
+        ReplayResult replay = ScriptEngine.Replay(engine.RecordLog, new ReplayOptions { Configure = Configure, Trace = false }, Test);
+        Assert.Null(replay.Divergence);
+        Assert.Equal(1, replay.Value.AsNumber);
     }
 
     [Fact]
@@ -359,6 +428,9 @@ public sealed class StopTests
         limits.WallClockMs = 0;
         ReplayResult replay = ScriptEngine.Replay(engine.RecordLog, new ReplayOptions { Configure = Configure, Trace = false }, Test);
         Assert.Null(replay.Divergence);
+
+        // A compile may still be under way.
+        engine.Terminate();
         if (drain && way is Way.WallClock or Way.Cancel)
         {
             // The event loop found the stop while it waited, where no script ran and OneEcma records nothing: the
