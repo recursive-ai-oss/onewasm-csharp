@@ -160,17 +160,7 @@ internal sealed class IlCompiler
 
     private void LoadFrame() => LoadArgument(_first + 2);
 
-    private void LoadArgument(int index)
-    {
-        switch (index)
-        {
-            case 0: _il.Emit(OpCodes.Ldarg_0); break;
-            case 1: _il.Emit(OpCodes.Ldarg_1); break;
-            case 2: _il.Emit(OpCodes.Ldarg_2); break;
-            case 3: _il.Emit(OpCodes.Ldarg_3); break;
-            default: _il.Emit(OpCodes.Ldarg_S, (byte)index); break;
-        }
-    }
+    private void LoadArgument(int index) => _il.Emit(OpCodes.Ldarg, (short)index);
 
     // Returns with a zero, where the method returns a value and nothing will look at it.
     private void ReturnNothing()
@@ -543,17 +533,7 @@ internal sealed class IlCompiler
         }
     }
 
-    private void Int(int value)
-    {
-        if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
-        {
-            _il.Emit(OpCodes.Ldc_I4_S, (sbyte)value);
-        }
-        else
-        {
-            _il.Emit(OpCodes.Ldc_I4, value);
-        }
-    }
+    private void Int(int value) => _il.Emit(OpCodes.Ldc_I4, value);
 
     private static readonly FieldInfo Stack = typeof(WasmStore).GetField("_stack", Members)!;
     private static readonly FieldInfo References = typeof(WasmStore).GetField("_references", Members)!;
