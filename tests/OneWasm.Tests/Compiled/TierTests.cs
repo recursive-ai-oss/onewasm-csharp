@@ -238,7 +238,9 @@ public class TierTests
     {
         var store = new WasmStore { ExecutionMode = WasmExecutionMode.Auto, CallThreshold = 2 };
         WasmInstance instance = Wat.Load(Loops, store: store);
-        for (int i = 0; i < 1000 && instance.GetFunction("down").Compiled is null; i++)
+        // The wait is bounded only against a compiler that never delivers: a busy machine may take long.
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (instance.GetFunction("down").Compiled is null && waited.Elapsed < TimeSpan.FromMinutes(1))
         {
             Assert.Equal(3, instance.Call("down", 3).AsInt32());
             Thread.Sleep(1);
