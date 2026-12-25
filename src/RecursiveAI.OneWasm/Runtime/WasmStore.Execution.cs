@@ -16,6 +16,10 @@ public sealed partial class WasmStore
     // The interpreter's frames hold instructions; this gives the function they are of.
     private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
 
+    private const int PreparedBytesPerPoll = 64 << 10;
+
+    private long _preparedBytes;
+
     private readonly Account _account;
     private readonly int _maxCallDepth;
     private readonly Charge _stackCharge;
@@ -199,6 +203,22 @@ public sealed partial class WasmStore
         }
     }
 
+    // For work that is not counted, because another store may have done it already: translating a function.
+    private void PollPreparing()
+    {
+        ThrowIfStopped();
+        Checkpoint?.Invoke();
+    }
+
+    private void ThrowIfStopped()
+    {
+        ThrowIfTerminated();
+        if (Limits.MaxExecutionTime is not null && Stopwatch.GetTimestamp() >= _deadline)
+        {
+            Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
+        }
+    }
+
     private static void EnsureHostStack()
     {
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
@@ -267,7 +287,7 @@ public sealed partial class WasmStore
     {
         FunctionCode code = function.Code ?? Prepare(function, instance);
         int locals = code.LocalsEnd - code.ParameterSlots;
-        Count(1 + Work.ForSlots(locals));
+        Count(code.CallUnits);
         if (_depth >= _maxCallDepth)
         {
             Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
@@ -293,6 +313,7 @@ public sealed partial class WasmStore
         FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
         int index = function.Index - data.ImportedFunctionCount;
         FunctionCode? code = Volatile.Read(ref shared[index]);
+        WasmStore store = instance.Store;
         if (code is null)
         {
             // Charged before it is made, and settled below. The estimate is an instruction of 16 bytes for each byte
@@ -301,7 +322,13 @@ public sealed partial class WasmStore
             instance.CodeCharge.Grow(estimate);
             try
             {
-                code = Translator.Translate(data, function.Index);
+                int polls = 0;
+                code = Translator.Translate(data, function.Index, () =>
+                {
+                    polls++;
+                    store.PollPreparing();
+                });
+                code.Polls = polls;
                 ByInstructions.AddOrUpdate(code.Instructions, code);
             }
             catch (OutOfMemoryException)
@@ -315,6 +342,24 @@ public sealed partial class WasmStore
             }
 
             Volatile.Write(ref shared[index], code);
+        }
+        else
+        {
+            // Another function or store translated it: the same calls of Checkpoint are made here, so that they
+            // do not depend on what is cached.
+            for (int i = 0; i < code.Polls; i++)
+            {
+                store.PollPreparing();
+            }
+        }
+
+        // A module can have thousands of functions to translate, and to compile when first called, between two
+        // checkpoints of the work they do.
+        store._preparedBytes += data.Bodies[index].Length;
+        if (store._preparedBytes >= PreparedBytesPerPoll)
+        {
+            store._preparedBytes = 0;
+            store.PollPreparing();
         }
 
         instance.CodeCharge.Grow(code.Bytes);
@@ -356,10 +401,10 @@ public sealed partial class WasmStore
     private void CallHost(WasmFunction function, int fp, WasmInstance? caller)
     {
         EnsureHostStack();
-        Count();
         WasmFunctionType type = function.FunctionType;
         int parameterCount = type.Parameters.Length;
         int resultCount = type.Results.Length;
+        Count(1 + Work.ForSlots(parameterCount + resultCount));
         int start = _hostValueCount;
         int end = start + parameterCount + resultCount;
         if (end > _hostValues.Length)
@@ -449,9 +494,11 @@ public sealed partial class WasmStore
         _slice = 0;
     }
 
+    internal void CountOne() => Count();
+
     // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Count(long units = 1)
+    internal void Count(long units = 1)
     {
         if ((_fuel -= units) < 0 || _terminated)
         {
@@ -461,15 +508,24 @@ public sealed partial class WasmStore
 
     private void Refill()
     {
+        ThrowIfTerminated();
+
         // The units the last slice did not cover.
         long owed = Math.Max(0, -_fuel);
+        bool spent = owed > _reserve;
+
+        // What a charge asks for past the budget is not done, and how much that is depends on how the tier
+        // groups its charges, so it does not count towards a checkpoint.
+        _sinceCheckpoint += _slice + (spent ? _reserve : owed);
         _fuel = 0;
-        ThrowIfTerminated();
-        _sinceCheckpoint += _slice;
         _slice = 0;
-        if (_sinceCheckpoint >= CheckpointInterval)
+        _reserve = spent ? 0 : _reserve - owed;
+
+        // A checkpoint is due with the unit that goes past a multiple of the interval, however the work was cut
+        // into slices: the same calls in every execution mode. One call for all the multiples one charge passes.
+        if (_sinceCheckpoint > CheckpointInterval)
         {
-            _sinceCheckpoint = 0;
+            _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
             Checkpoint?.Invoke();
         }
 
@@ -479,13 +535,13 @@ public sealed partial class WasmStore
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
         }
 
-        if (_reserve <= 0 || owed > _reserve)
+        if (spent)
         {
-            _reserve = 0;
             Traps.Limit(WasmLimitKind.Work, "The work budget ran out.");
         }
 
-        long slice = Math.Max(1, CheckpointInterval - _sinceCheckpoint);
+        // Never past the next checkpoint.
+        long slice = Math.Max(0, CheckpointInterval - _sinceCheckpoint);
         if (timed)
         {
             slice = Math.Min(slice, 1000);
@@ -498,10 +554,10 @@ public sealed partial class WasmStore
             _attention = true;
         }
 
-        slice = Math.Min(_reserve, Math.Max(owed, slice));
+        slice = Math.Min(_reserve, slice);
         _slice = slice;
         _reserve -= slice;
-        _fuel = slice - owed;
+        _fuel = slice;
     }
 
     // Fields, so that using them in the interpreter's loop needs no inlining.

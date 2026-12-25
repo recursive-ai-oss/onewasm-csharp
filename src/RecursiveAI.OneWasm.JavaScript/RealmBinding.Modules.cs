@@ -18,7 +18,7 @@ internal sealed partial class RealmBinding
         WasmModule module;
         try
         {
-            module = WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures);
+            module = CompileNow(bytes);
         }
         catch (WasmException error) when (error is WasmCompileException or WasmLimitException)
         {
@@ -54,20 +54,33 @@ internal sealed partial class RealmBinding
     {
         return _bridge(
             _realm,
-            StartCompile(bytes, _engine.Limits),
+            StartCompile(bytes, _engine.Limits, new WeakReference<ScriptEngine>(_realm.Engine)),
             result => result is WasmModule module
                 ? JsValue.FromObject(NewModule(module, options))
                 : throw CompileError(((WasmException)result).Message));
     }
 
+    // Compiling while script waits. It can be stopped as running code can: the same looks, at the same places for
+    // the same bytes, so that a replay makes them too.
+    private WasmModule CompileNow(byte[] bytes) =>
+        WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures, _engine.Store.Checkpoint, onThisThread: true);
+
     // Static, so that the work on the pool thread cannot hold the realm: a host that abandons a page while a
     // compile runs must be able to let all of it go. A lambda beside one that uses this object would share its
     // captures, and with them this object.
-    private static Func<Task<object>> StartCompile(byte[] bytes, WasmLimits limits) => () => Task.Run<object>(() =>
+    private static Func<Task<object>> StartCompile(
+        byte[] bytes, WasmLimits limits, WeakReference<ScriptEngine> engine) => () => Task.Run<object>(() =>
     {
         try
         {
-            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures);
+            // Nothing waits for the module of an engine that was terminated or dropped.
+            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures, () =>
+            {
+                if (!engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated)
+                {
+                    throw new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated.");
+                }
+            });
         }
         catch (WasmException error)
         {
@@ -128,7 +141,7 @@ internal sealed partial class RealmBinding
             WasmModule compiled;
             try
             {
-                compiled = WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures);
+                compiled = CompileNow(bytes);
             }
             catch (WasmException error)
             {
@@ -142,7 +155,11 @@ internal sealed partial class RealmBinding
         {
             Require(args, 1, "WebAssembly.Module.exports");
             WasmModule m = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Module.exports", "Module").Module;
-            return Array(m.Exports.Select(e => Record(("name", e.Name), ("kind", Kind(e.Type)))));
+            return Array(m.Exports.Select(e =>
+            {
+                _engine.Passing(1);
+                return Record(("name", e.Name), ("kind", Kind(e.Type)));
+            }));
         });
         module.StaticOperation("imports", 1, (_, args) =>
         {
@@ -150,15 +167,25 @@ internal sealed partial class RealmBinding
             ModuleBox box = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Module.imports", "Module");
 
             // What the options supply is no import of the module as far as script can tell.
-            return Array(box.Module.Imports.Where(i => !box.Options.Supplies(i.Module, i.Name)).Select(i => Record(("module", i.Module), ("name", i.Name), ("kind", Kind(i.Type)))));
+            return Array(box.Module.Imports.Where(i => !box.Options.Supplies(i.Module, i.Name)).Select(i =>
+            {
+                _engine.Passing(1);
+                return Record(("module", i.Module), ("name", i.Name), ("kind", Kind(i.Type)));
+            }));
         });
         module.StaticOperation("customSections", 2, (_, args) =>
         {
             Require(args, 2, "WebAssembly.Module.customSections");
             WasmModule m = RequirePlatform<ModuleBox>(args[0], "WebAssembly.Module.customSections", "Module").Module;
             string name = ToStringValue(args[1]);
+            _engine.Passing(m.CustomSections.Count);
             return Array(m.CustomSections.Where(s => s.Name == name)
-                .Select(s => JsValue.FromObject(_realm.NewArrayBuffer(s.Data.Span))));
+                .Select(s =>
+                {
+                    // A buffer is far more work than a name passed over.
+                    _engine.Passing(16);
+                    return JsValue.FromObject(_realm.NewArrayBuffer(s.Data.Span));
+                }));
         });
         return module;
     }
@@ -214,6 +241,7 @@ internal sealed partial class RealmBinding
         JsObject exports = _realm.NewObject(null);
         foreach (WasmExport export in instance.Exports)
         {
+            _engine.Passing(1);
             _realm.DefineData(exports, export.Name, JsValue.FromObject(Wrap(export.Value)));
         }
 
@@ -236,6 +264,8 @@ internal sealed partial class RealmBinding
         int functions = 0;
         foreach ((string moduleName, string name, WasmExternType type) in descriptors)
         {
+            _engine.Passing(1);
+
             // A string constant is its own name; a builtin is a new function for each instance.
             if (moduleName == options.StringModule)
             {

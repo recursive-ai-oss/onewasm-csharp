@@ -371,6 +371,9 @@ public sealed partial class WasmStore
 
     // What follows is called by compiled code.
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ChargeStretch() => Count();
+
     private void CallDirect(WasmInstance instance, int function, int fp) => Dispatch(instance.Functions[function], instance, fp);
 
     private void CallTable(WasmInstance instance, int table, int element, int type, int fp) =>

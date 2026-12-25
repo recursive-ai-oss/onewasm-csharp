@@ -15,8 +15,12 @@ internal struct ConstantEvaluator : IBodySink
     {
         var evaluator = new ConstantEvaluator { _instance = instance, _slots = new ulong[4], _references = new object?[4] };
         ModuleData data = instance.Module.Data;
+        // A module can have millions of these, and one can be as long as the module.
+        WasmStore store = instance.Store;
+        store.Count(Work.ConstantExpression);
         BodyDecoder.ReadConstant(
-            data, expression.Offset, expression.Offset + expression.Length, type, data.Globals.Length, ref evaluator);
+            data, expression.Offset, expression.Offset + expression.Length, type, data.Globals.Length, ref evaluator,
+            store.CountOne);
         return WasmValue.FromRaw(type, evaluator._slots[0], evaluator._slots[1], evaluator._references[0]);
     }
 

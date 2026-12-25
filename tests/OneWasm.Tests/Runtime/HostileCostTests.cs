@@ -1,0 +1,219 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using RecursiveAI.OneWasm.Text;
+
+namespace RecursiveAI.OneWasm.Tests.Runtime;
+
+public class HostileCostTests
+{
+    private const string Divide = "local.get 0 local.get 0 i64.div_u local.set 0 ";
+
+    private static WasmInstance Straight(string body, WasmStore store) =>
+        Wat.Load($"(module (func (export \"f\") (local i64) i64.const 1 local.set 0 {body}))", store: store);
+
+    private static string Times(string text, int n) => new StringBuilder(text.Length * n).Insert(0, text, n).ToString();
+
+    // Work, not time, says how far code runs between two looks at the clock: a unit for every hundred or so
+    // instructions, in a straight line, around forward branches and across blocks.
+    [Theory]
+    [InlineData("{0}", 4)]
+    [InlineData("(block {0} br 0)", 4)]
+    [InlineData("(block {0} (br_if 0 (i32.const 0)))", 4)]
+    [InlineData("(if (i32.const 1) (then {0}) (else {0}))", 4)]
+    public void LongCodeIsChargedByItsLength(string shape, int perInstruction)
+    {
+        // 100 blocks of 40 instructions, 10 of them divisions.
+        string body = Times(string.Format(CultureInfo.InvariantCulture, shape, Times(Divide, 10)), 100);
+        foreach (WasmExecutionMode mode in new[] { WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager })
+        {
+            var store = new WasmStore { ExecutionMode = mode };
+            WasmInstance instance = Straight(body, store);
+            long before = store.RemainingWork;
+            instance.GetFunction("f").Invoke();
+            long spent = before - store.RemainingWork;
+            Assert.InRange(spent, 100 * 10 * (3 + perInstruction) / 200, 100);
+        }
+    }
+
+    // A turn that skips forward over most of its text runs little of it, and a switch pays for its case alone.
+    [Fact]
+    public void ALargeSwitchCostsATurnAUnit()
+    {
+        string labels = string.Join(' ', Enumerable.Range(0, 200));
+        var store = new WasmStore();
+        WasmInstance instance = Wat.Load(
+            $"(module (func (export \"f\") (local i32) (block $out (loop $l {Times("block ", 200)} (br_if $out (i32.ge_u (local.tee 0 (i32.add (local.get 0) (i32.const 1))) (i32.const 1000))) (br_table {labels} (i32.rem_u (local.get 0) (i32.const 200))) {Times("end nop nop br $l ", 200)}))))",
+            store: store);
+        long before = store.RemainingWork;
+        instance.GetFunction("f").Invoke();
+        Assert.InRange(before - store.RemainingWork, 1000, 1010);
+    }
+
+    // A turn of a million divisions: the clock used to be read after a thousand turns. The bound is far above
+    // what a slow machine needs and far below what that took.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void TheTimeLimitDoesNotWaitForLongLoopTurns(WasmExecutionMode mode)
+    {
+        var store = new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(200) }) { ExecutionMode = mode };
+        WasmInstance instance = Straight($"(loop {Times(Divide, 1_000_000)} br 0)", store);
+
+        for (int i = 0; i < 2; i++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => instance.GetFunction("f").Invoke()).Kind);
+            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(20));
+        }
+    }
+
+    // Translating at the first call is not counted as work, and still stops.
+    [Fact]
+    public void TranslationStopsForTerminateAndTheTimeLimit()
+    {
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"(module (func (export \"f\") {Times("nop ", 2_000_000)}))"));
+        var limited = new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromTicks(1) });
+        WasmFunction late = limited.Instantiate(module).GetFunction("f");
+        Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => late.Invoke()).Kind);
+        Assert.Null(late.Code);
+
+        var store = new WasmStore();
+        store.Instantiate(module).GetFunction("f").Invoke();
+    }
+
+    // Two bytes of a call can move a thousand values, which counts for the call as well.
+    [Fact]
+    public void CallsThatMoveManyValuesCostMore()
+    {
+        string values = Times(" i64", 800);
+        var store = new WasmStore();
+        WasmInstance instance = Wat.Load(
+            $"(module (func $take (param{values})) (func (export \"f\") {Times("i64.const 0 ", 800)} call $take))", store: store);
+        long before = store.RemainingWork;
+        instance.GetFunction("f").Invoke();
+        Assert.InRange(before - store.RemainingWork, 100, 120);
+    }
+
+    // The calls of the poll are counted in steps, values included, so they are the same every time.
+    [Fact]
+    public void ValidationPollsAlikeEveryTimeAndCanBeStopped()
+    {
+        string values = Times(" i32", 1000);
+        byte[] module = WasmText.ToBinary(
+            $"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {Times("call $make call $take ", 3000)}))");
+        int first = 0;
+        int second = 0;
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => first++, onThisThread: true);
+        WasmModule.CompileOwned([.. module], WasmLimits.Default, WasmFeatures.All, () => second++, onThisThread: true);
+        Assert.InRange(first, 4, 8);
+        Assert.Equal(first, second);
+        Assert.Throws<OperationCanceledException>(() => WasmModule.CompileOwned(
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException()));
+    }
+
+    // Each element expression is a unit, so that millions of them can be stopped.
+    [Fact]
+    public void ElementExpressionsAreCounted()
+    {
+        var store = new WasmStore(new WasmLimits { MaxWork = 1000 });
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"(module (elem funcref {Times("(ref.null func) ", 2000)}))"));
+        Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => store.Instantiate(module)).Kind);
+    }
+
+    // br_if over a long label skips the values it has just checked, but not what has changed since.
+    [Fact]
+    public void BranchesOverLongLabelsAreStillChecked()
+    {
+        string types = Times(" i32", 20);
+        string values = Times("i32.const 7 ", 20);
+        const string Again = "(br_if 0 (i32.const 0)) ";
+        string Module(string between) =>
+            $"(module (func (result{types}) {values} {Again} {between} {Again}))";
+
+        WasmModule.Compile(WasmText.ToBinary(Module("")));
+        WasmModule.Compile(WasmText.ToBinary(Module("drop i32.const 1")));
+        Assert.Throws<WasmCompileException>(() => WasmModule.Compile(WasmText.ToBinary(Module("drop i64.const 1"))));
+        Assert.Throws<WasmCompileException>(() => WasmModule.Compile(WasmText.ToBinary(Module("(block (br_if 1 (i32.const 0)))"))));
+    }
+
+    // Work of every size: calls, loop turns, a br_table, growth and long fills, several checkpoints apart and
+    // within one.
+    private const string Mixed = """
+        (module
+          (memory 1)
+          (func $leaf (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+          (func $turns (param i32) (local i32)
+            (loop $l (local.set 1 (call $leaf (local.get 1))) (br_if $l (i32.lt_u (local.get 1) (local.get 0)))))
+          (func $table (param i32)
+            (loop $l
+              (block $out
+                (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+                (br_table $out $l (i32.ne (local.get 0) (i32.const 0))))))
+          (func (export "f")
+            (local i32)
+            (loop $again
+              (call $turns (i32.const 777))
+              (drop (memory.grow (i32.const 200)))
+              (call $table (i32.const 1234))
+              (memory.fill (i32.const 0) (i32.const 0) (i32.const 3000000))
+              (call $turns (i32.const 20000))
+              (br_if $again (i32.lt_u (local.tee 0 (i32.add (local.get 0) (i32.const 1))) (i32.const 6))))))
+        """;
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    [InlineData(9973)]
+    [InlineData(500_000)]
+    public void EveryModeMakesTheSameCheckpoints(int interval)
+    {
+        List<long> expected = Checkpoints(WasmExecutionMode.InterpreterOnly, interval);
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, Checkpoints(WasmExecutionMode.Eager, interval));
+        Assert.Equal(expected, Checkpoints(WasmExecutionMode.Auto, interval));
+    }
+
+    // The work left at each checkpoint and at the end.
+    private static List<long> Checkpoints(WasmExecutionMode mode, int interval)
+    {
+        const long Budget = 1L << 40;
+        var store = new WasmStore { ExecutionMode = mode, CheckpointInterval = interval };
+        WasmInstance instance = Wat.Load(Mixed, store: store);
+        var seen = new List<long>();
+        store.RemainingWork = Budget;
+        store.Checkpoint = () => seen.Add(Budget - store.RemainingWork);
+        for (int i = 0; i < 3; i++)
+        {
+            instance.GetFunction("f").Invoke();
+        }
+
+        seen.Add(Budget - store.RemainingWork);
+        return seen;
+    }
+
+    // 200,000 labels of 1,000 values each: 200 million comparisons, if each label is looked at again.
+    [Fact]
+    public void ABranchTableOverLongLabelsIsQuickToCheck()
+    {
+        const int Values = 1000;
+        string results = string.Concat(Enumerable.Repeat(" i32", Values));
+        string constants = string.Concat(Enumerable.Repeat("i32.const 7 ", Values));
+        string labels = string.Concat(Enumerable.Repeat("0 ", 200_000));
+        byte[] module = WasmText.ToBinary($"(module (func (export \"f\") (result{results}) {constants} i32.const 0 br_table {labels}))");
+        WasmModule.Compile(WasmText.ToBinary("(module)"));
+
+        long start = Stopwatch.GetTimestamp();
+        WasmModule compiled = WasmModule.Compile(module);
+        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+
+        // The translation at the first call walks the same labels.
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
+        WasmFunction function = store.Instantiate(compiled).GetFunction("f");
+
+        start = Stopwatch.GetTimestamp();
+        WasmValue[] returned = function.Invoke();
+        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(3));
+        Assert.All(returned, value => Assert.Equal(7, value.AsInt32()));
+    }
+}

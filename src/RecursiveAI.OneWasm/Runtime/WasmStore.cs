@@ -41,7 +41,7 @@ public sealed partial class WasmStore
     internal int HostNesting => Math.Max(1, _entries);
 
     /// <summary>
-    /// The work still allowed, counted at calls and loop turns; starts at <see cref="WasmLimits.MaxWork"/>.
+    /// The work still allowed, in the units of <see cref="WasmLimits.MaxWork"/>, where it starts.
     /// Set it to give a new budget. When it runs out a <see cref="WasmLimitException"/> is thrown.
     /// </summary>
     public long RemainingWork
@@ -63,7 +63,8 @@ public sealed partial class WasmStore
 
     /// <summary>
     /// Called while code runs, at a call, loop turn or long search for an exception's handler, each time another
-    /// <see cref="CheckpointInterval"/> of work is done; default null. For a watchdog that stops code: an exception it
+    /// <see cref="CheckpointInterval"/> of work is done, and every so often while the functions called for the
+    /// first time are made ready to run; default null. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
     /// or change anything in it.
     /// </summary>
@@ -85,7 +86,7 @@ public sealed partial class WasmStore
     public bool IsTerminated => _terminated;
 
     /// <summary>
-    /// Stops running code at its next call or loop turn with a <see cref="WasmLimitException"/>, and refuses
+    /// Stops running code at its next unit of work with a <see cref="WasmLimitException"/>, and refuses
     /// later calls. May be called from any thread; it cannot be undone.
     /// </summary>
     public void Terminate()

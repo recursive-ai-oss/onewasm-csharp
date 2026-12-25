@@ -27,6 +27,12 @@ internal sealed class FunctionCode
 
     public required bool HasReferenceLocals { get; init; }
 
+    /// <summary>The work of a call: a unit, and more for many locals, parameters and results.</summary>
+    public required long CallUnits { get; init; }
+
+    /// <summary>How often translating it polled, which every store that uses it does again.</summary>
+    public int Polls { get; set; }
+
     /// <summary>Its index in the module's function index space.</summary>
     public required int FunctionIndex { get; init; }
 
@@ -163,6 +169,9 @@ internal enum Op
 
     /// <summary>As <see cref="CallIndirect"/>; the next instruction's A names the table.</summary>
     ReturnCallIndirect,
+
+    /// <summary>A unit of work, inside a long stretch of code.</summary>
+    Charge,
 
     RefNull,
     RefIsNull,

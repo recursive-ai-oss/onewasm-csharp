@@ -9,7 +9,8 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// Every realm of one engine shares one <see cref="WasmStore"/>, so memories, tables, globals and functions can
 /// move between realms. Code is stopped by the engine's own means: <see cref="ScriptEngine.Terminate"/>,
 /// <see cref="ScriptEngine.Interrupt"/>, cancellation and the wall clock end running WebAssembly with the same
-/// exceptions as they end script, within a bounded amount of work.
+/// exceptions as they end script, within a bounded amount of work, and so they do <c>new WebAssembly.Module</c>
+/// and <c>validate</c> while script waits for them.
 /// </para>
 /// <para>
 /// <c>WebAssembly.compile</c> and the form of <c>instantiate</c> that takes bytes compile on the thread pool. Their

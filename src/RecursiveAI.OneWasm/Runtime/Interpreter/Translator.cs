@@ -10,7 +10,7 @@ namespace RecursiveAI.OneWasm.Runtime.Interpreter;
 /// the local or takes the constant directly. Pending operands are written to their slots before anything that
 /// needs the frame as <see cref="FrameLayout"/> describes it (blocks, branches and calls).
 /// </summary>
-internal partial struct Translator : IBodySink
+internal partial struct Translator : IChargedSink
 {
     // Bounds the pending operands, so that every scan of them is short whatever the module does.
     private const int MaxPending = 16;
@@ -39,6 +39,7 @@ internal partial struct Translator : IBodySink
     private int _tableTargets;
 
     private int _parameterSlots;
+    private int _resultSlots;
     private int _operandBase;
     private int _frameSlots;
     private bool _hasReferenceLocals;
@@ -48,17 +49,18 @@ internal partial struct Translator : IBodySink
     private int _region;
 
     /// <summary>Translates a defined function.</summary>
-    public static FunctionCode Translate(ModuleData module, int functionIndex)
+    public static FunctionCode Translate(ModuleData module, int functionIndex, Action? poll = null)
     {
-        var translator = new Translator
+        var charged = new ChargePoints<Translator>(new Translator
         {
             _module = module,
             _code = s_spare ?? new Instruction[32],
             _pending = new Pending[MaxPending],
             _labels = new Label[8],
-        };
+        });
         s_spare = null;
-        BodyDecoder.Decode(module, functionIndex, ref translator);
+        BodyDecoder.Decode(module, functionIndex, ref charged, poll);
+        Translator translator = charged.Sink;
         Instruction[] instructions = translator._code.AsSpan(0, translator._count).ToArray();
         s_spare = translator._code.Length <= MaxKeptInstructions ? translator._code : null;
         HandlerTable? handlers = translator._handlers?.ToTable();
@@ -75,6 +77,7 @@ internal partial struct Translator : IBodySink
             ParameterSlots = translator._parameterSlots,
             LocalsEnd = translator._operandBase,
             HasReferenceLocals = translator._hasReferenceLocals,
+            CallUnits = 1 + Work.ForSlots((long)translator._operandBase + translator._resultSlots),
             FunctionIndex = functionIndex,
             LoopStarts = translator._loopStarts?.ToArray() ?? [],
         };
@@ -83,6 +86,7 @@ internal partial struct Translator : IBodySink
     public void BeginBody(in BodyInfo body)
     {
         _parameterSlots = FrameLayout.Width(body.Type.Parameters.AsSpan());
+        _resultSlots = FrameLayout.Width(body.Type.Results.AsSpan());
         _operandBase = body.OperandBase;
         for (int i = body.Type.Parameters.Length; i < body.Locals.Length; i++)
         {
@@ -92,6 +96,8 @@ internal partial struct Translator : IBodySink
         _labels[0] = new Label { PatchHead = -1, IfJump = -1, Region = -1 };
         _region = -1;
     }
+
+    public void Charge() => Emit(Op.Charge, 0, 0, 0);
 
     public void EndBody(int frameSlots) =>
         _frameSlots = Math.Max(frameSlots, _operandBase);
@@ -920,7 +926,15 @@ internal partial struct Translator : IBodySink
             }
         }
 
-        _stubs.Clear();
+        // Clearing a dictionary costs its capacity, which every later table would pay.
+        if (_stubs.Count > 16)
+        {
+            _stubs = null;
+        }
+        else
+        {
+            _stubs.Clear();
+        }
     }
 
     private void PushLabel(int depth, Label label)

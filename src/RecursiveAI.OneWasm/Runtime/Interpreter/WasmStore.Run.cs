@@ -432,6 +432,7 @@ public sealed partial class WasmStore
                     resume = Raise(instance, code, pc, fp, baseFrames, null);
                     goto Resume;
 
+                case Op.Charge: Count(); continue;
                 case Op.Unreachable: Traps.Throw(WasmTrapKind.Unreachable); continue;
                 case Op.RefNull: refs[fp + i.A] = null; continue;
                 case Op.RefIsNull: f[i.A] = refs[fp + i.B] is null ? 1UL : 0; continue;

@@ -123,7 +123,7 @@ WasmLimits limits = WasmLimits.Default with
 {
     MaxStoreBytes = 64 << 20,                     // memories, tables, stacks, objects and code
     MaxCallDepth = 2_000,
-    MaxWork = 1_000_000,                          // counted at calls and loop turns
+    MaxWork = 1_000_000,                          // calls, loop turns and long stretches of code
     MaxExecutionTime = TimeSpan.FromSeconds(10),  // for each call from the host
 };
 
@@ -163,9 +163,10 @@ generous:
 What they do not bound:
 
 - **Time.** An endless loop runs for ever unless you set a limit or call `store.Terminate()`.
-- **Work and time are looked at between steps.** A call and a loop turn count as one unit of work however long
-  they are, and the clock is read every 1,000 units. A loop whose turn is very long can run several seconds past
-  `MaxExecutionTime`. `Terminate` takes effect at the next call or loop turn.
+- **Work and time are looked at between steps.** A call and a loop turn count as a unit of work, and so does every
+  further hundred or so instructions; bulk operations, and calls with many locals, parameters or results, count
+  more. The clock is read every 1,000 units, and `Terminate` takes effect at the next unit. One large step, such
+  as growing a memory of a gigabyte or a host function of your own, is not interrupted.
 - **Compiling.** `WasmModule.Compile` is under no store's limit and takes no time limit. `MaxStoreBytes` does not
   cover the memory it uses: a 250 MB module of tiny sections took the process past 5 GB with that limit at
   64 MiB. `MaxModuleSize` is what bounds it. A module can keep up to about 50 times its size in memory, and some
@@ -303,7 +304,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 ### Good to know
 
 - All realms of one engine share one store, with the limits and execution mode of the first `Install`.
-- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
+- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, and `new
+  WebAssembly.Module` and `validate` while script waits for them. They are looked at every 500,000 units of work.
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but a long call does use some: a short script loop
   runs every 500,000 calls or loop turns to notice stops, so a tight `Fuel` can end a long WebAssembly call.
   To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's
