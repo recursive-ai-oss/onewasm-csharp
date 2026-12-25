@@ -8,9 +8,10 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 // shares no subexpression, so what a frame holds is the method's locals and the temporaries the compiler makes while
 // it reads the IL and lowers it. Those are bounded here by construction, not by a sample of frames:
 //
-// - Every value an instruction makes is stored at once to a local that is loaded in its place, so the IL stack only
-//   ever holds arguments, locals and constants. No statement leaves anything under it, or takes anything, that the
-//   compiler would have to put in a temporary of its own (.NET 10.0: impSpillSideEffects, impSpillLclRefs,
+// - Every value an instruction makes is at once stored: by the next instruction, where that takes it alone and ends
+//   the statement (a store to a local, or a branch), and otherwise to a local that is loaded in its place. So under
+//   anything the IL stack only ever holds arguments, locals and constants. No statement leaves anything under it,
+//   or takes anything, that the compiler would have to put in a temporary of its own (.NET 10.0: impSpillSideEffects, impSpillLclRefs,
 //   impSpillStackEnsure and fgMorphArgs make temporaries for trees with effects, never for unaliased locals and
 //   constants).
 // - No block starts with a value on the stack (.NET 10.0: impGetSpillTmpBase makes temporaries only for those).
@@ -56,6 +57,9 @@ internal sealed partial class Emitter
     private readonly List<Type>? _stack;
     private readonly Dictionary<(int Depth, Type Type), LocalBuilder> _kept = [];
     private int _temporaries;
+
+    // The type of a value just made and still on the stack; what comes next says whether it needs a local.
+    private Type? _made;
     private bool _lost;
 
     private int _instructions;
@@ -233,25 +237,42 @@ internal sealed partial class Emitter
         _stack.RemoveRange(_stack.Count - count, count);
     }
 
-    // An instruction that took some values and made one: that one goes to the local for its depth and type, which
-    // nothing under it refers to, and the local is loaded in its place.
+    // An instruction that took some values and made one.
     private void Make(int taken, Type made)
     {
         Take(taken, leavesNothing: false);
-        if (_lost)
+        if (!_lost)
+        {
+            _stack!.Add(made);
+            _made = made;
+        }
+    }
+
+    // Before an instruction: a value just made goes to the local for its depth and type, which nothing under it refers
+    // to, and the local is loaded in its place. Not when the instruction stores or tests it with nothing under it,
+    // which is a statement of its own as it is.
+    private void Keep(OpCode next)
+    {
+        if (_made is not { } made)
         {
             return;
         }
 
-        if (!_kept.TryGetValue((_stack!.Count, made), out LocalBuilder? local))
+        _made = null;
+        int depth = _stack!.Count - 1;
+        if (depth == 0 && (next == OpCodes.Stloc || next == OpCodes.Brtrue || next == OpCodes.Brfalse))
         {
-            _kept.Add((_stack.Count, made), local = DeclareLocal(made));
+            return;
+        }
+
+        if (!_kept.TryGetValue((depth, made), out LocalBuilder? local))
+        {
+            _kept.Add((depth, made), local = DeclareLocal(made));
         }
 
         Weigh(OpCodes.Stloc);
         _il.Emit(OpCodes.Stloc, local);
         Weigh(OpCodes.Ldloc);
         _il.Emit(OpCodes.Ldloc, local);
-        _stack.Add(made);
     }
 }

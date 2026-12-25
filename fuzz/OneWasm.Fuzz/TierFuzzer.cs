@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Intrinsics;
 using System.Text;
+using RecursiveAI.OneWasm.Runtime.Compiled;
 
 namespace RecursiveAI.OneWasm.Fuzz;
 

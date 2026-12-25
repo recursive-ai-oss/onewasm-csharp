@@ -187,6 +187,7 @@ internal sealed partial class Emitter
 
     private void Weigh(OpCode code)
     {
+        Keep(code);
         _items++;
         Tally(code);
         if (code == OpCodes.Ldfld || code == OpCodes.Stfld || code == OpCodes.Ldlen || code == OpCodes.Isinst
