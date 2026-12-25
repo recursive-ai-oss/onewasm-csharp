@@ -158,7 +158,7 @@ public sealed partial class WasmStore
         if (clause.PushesException || kept)
         {
             thrown ??= Materialize(tag, source);
-            thrown.Retain(this);
+            thrown.Keep(this);
         }
 
         if (width != 0)
@@ -215,7 +215,8 @@ public sealed partial class WasmStore
         if (_caughtCount == _caught.Length)
         {
             int size = Math.Max(4, _caughtCount * 2);
-            (_caughtCharge ??= new Charge(_account)).Grow((size - _caughtCount) * 24L);
+            // Not for a meter: only the interpreter need keep this list.
+            (_caughtCharge ??= new Charge(_account)).Grow((size - _caughtCount) * 24L, metered: false);
             Array.Resize(ref _caught, size);
         }
 

@@ -21,7 +21,10 @@ public delegate JsValue WasmTaskBridge(JsRealm realm, Func<Task<object>> start, 
 /// <summary>Settings of <see cref="WasmJavaScript.Install"/>.</summary>
 public sealed record WasmJavaScriptOptions
 {
-    /// <summary>Bounds on modules and on what they use while running. Default <see cref="WasmLimits.Default"/>.</summary>
+    /// <summary>
+    /// Bounds on modules and on what they use while running. Default <see cref="WasmLimits.Default"/>. What running
+    /// them does and takes also counts against the engine's own <c>Fuel</c> and <c>MaxAllocatedBytes</c>.
+    /// </summary>
     public WasmLimits Limits { get; init; } = WasmLimits.Default;
 
     /// <summary>

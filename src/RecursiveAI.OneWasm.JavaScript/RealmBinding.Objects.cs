@@ -173,7 +173,11 @@ internal sealed partial class RealmBinding
             WasmMemory grown = ((MemoryBox)self.Target).Memory;
             bool wide = ((WasmMemoryType)grown.Type).Is64;
             ulong delta = AddressValue(args[0], wide, member);
-            long before = Create(() => grown.Grow((long)Math.Min(delta, long.MaxValue)));
+            long before = Create(() =>
+            {
+                _engine.Store.ChargeHostGrowth(grown, delta);
+                return grown.Grow((long)Math.Min(delta, long.MaxValue));
+            });
             return before < 0
                 ? throw RangeError($"{member}: the memory cannot grow by {delta} pages.")
                 : ToAddressValue(before, wide);

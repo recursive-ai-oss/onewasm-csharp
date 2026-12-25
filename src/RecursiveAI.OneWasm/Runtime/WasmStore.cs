@@ -37,6 +37,38 @@ public sealed partial class WasmStore
     /// <summary>The store's bounds.</summary>
     public WasmLimits Limits { get; }
 
+    private Action<long>? _workMeter;
+
+    // RemainingWork when the meter was last told.
+    private long _metered;
+
+    /// <summary>
+    /// Counts this store's work and memory against a budget of the host's as well, which refuses by throwing.
+    /// <paramref name="work"/> is told the units done: when code returns or throws to the host, before it calls a
+    /// host function, and at each checkpoint. <paramref name="memory"/> is <see cref="Account.Meter"/>.
+    /// </summary>
+    internal void SetMeter(Action<long> work, Action<long> memory)
+    {
+        _workMeter = work;
+        _metered = RemainingWork;
+        _account.Meter = memory;
+    }
+
+    private void ReportWork()
+    {
+        if (_workMeter is { } meter)
+        {
+            long left = RemainingWork;
+            long done = _metered - left;
+            if (done > 0)
+            {
+                // Noted first, so that work is never told twice, nor carried past a refusal.
+                _metered = left;
+                meter(done);
+            }
+        }
+    }
+
     internal Account Account => _account;
 
     // How deep the calls from the host are, at least one.
@@ -52,8 +84,10 @@ public sealed partial class WasmStore
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ReportWork();
             EndSlice();
             _reserve = value;
+            _metered = value;
         }
     }
 

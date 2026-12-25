@@ -21,7 +21,8 @@ public sealed partial class WasmStore
         }
 
         var charge = new Charge(_account);
-        charge.Grow(SizeOf(module.Data));
+        // Not for a meter: whoever hands a module over has counted its bytes there already.
+        charge.Grow(SizeOf(module.Data), metered: false);
         _modules.Add(module, charge);
     }
 

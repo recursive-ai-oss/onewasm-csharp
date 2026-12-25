@@ -42,6 +42,11 @@ internal sealed class ObjectHeap
         }
     }
 
+    private const long MeterStep = 64 << 10;
+
+    // What the account's meter has been told of and no object has used yet.
+    private long _metered;
+
     /// <summary>Charges an object about to be made.</summary>
     /// <exception cref="WasmLimitException">The store's memory limit is reached.</exception>
     public void Charge(long bytes)
@@ -49,6 +54,19 @@ internal sealed class ObjectHeap
         if (bytes > _unused)
         {
             Refill(bytes);
+        }
+
+        if (_account.Meter is { } meter)
+        {
+            // In steps, and by what is asked for alone: what the collector gives back must not change the calls.
+            if (bytes > _metered)
+            {
+                long step = Math.Max(bytes - _metered, MeterStep);
+                meter(step);
+                _metered += step;
+            }
+
+            _metered -= bytes;
         }
 
         _unused -= bytes;

@@ -11,9 +11,8 @@ namespace RecursiveAI.OneWasm.JavaScript;
 /// </summary>
 internal sealed partial class EngineState
 {
-    // The work between two looks at the engine's stop requests (see Work). A unit of code that keeps missing the
-    // processor's cache can take 10 microseconds, so this bounds what a stop is late by to about a second; each
-    // look itself takes about 10 microseconds.
+    // The work between two charges to the engine, and two looks at its stop requests, while code runs without
+    // calling out (see Work).
     private const int WorkPerStopCheck = 100_000;
 
     public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
@@ -22,10 +21,36 @@ internal sealed partial class EngineState
         Compiles = new EngineCompiles(limits);
         Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck, ExecutionMode = executionMode };
 
-        // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
-        // chunk of 4,096 steps, so running that many steps makes it look now. The call is made every time, not
-        // only when a stop is pending: a replay must make the same calls as the recording. The function lives in
-        // the main realm, which is never released, so the store does not keep another realm alive.
+        // WebAssembly's work and memory count against the budget of the script that runs it: a unit of work is a
+        // step. A limit reached there ends the run as it does in script. What the engine calls here it records, so
+        // that a replay stops at the same place.
+        // Weakly: what the store has charged can outlive it for a while, and must not keep the engine alive.
+        var weak = new WeakReference<ScriptEngine>(engine);
+        Store.SetMeter(
+            units =>
+            {
+                if (weak.TryGetTarget(out ScriptEngine? target))
+                {
+                    target.ChargeSteps(units);
+                }
+            },
+            bytes =>
+            {
+                if (!weak.TryGetTarget(out ScriptEngine? target))
+                {
+                    return;
+                }
+
+                if (bytes > 0)
+                {
+                    target.ChargeMemory(bytes);
+                }
+                else
+                {
+                    target.ReleaseMemory(-bytes);
+                }
+            });
+
         JsRealm realm = engine.MainRealm;
         JsValue lookForStop = realm.Evaluate("(() => { for (let i = 0; i < 4096; i++) {} })", "webassembly");
         Store.Checkpoint = () => realm.Call(lookForStop, JsValue.Undefined);
@@ -141,14 +166,8 @@ internal sealed class MemoryBox
             // engine that does not check the key leaves the memory itself untouched.
             if (_buffer is null || JsRealm.IsDetached(_buffer))
             {
-                // The bytes are the memory's, which the store charges against WasmLimits.MaxStoreBytes. The engine
-                // would charge them again for every new buffer and never give that back, so the adoption is billed to
-                // a budget of its own. Nothing but that call may run inside: script there would get fresh limits.
-                // One buffer must still fit in MaxAllocatedBytes, else the run ends as for new ArrayBuffer(n).
-                byte[] bytes = Memory.Buffer;
-                JsObject? made = null;
-                _realm.Engine.RunWithBudget(() => made = _realm.NewArrayBuffer(bytes), freshAllocation: true);
-                _buffer = made!;
+                // The bytes are the memory's, which the engine was charged for when the memory was made or grew.
+                _buffer = _realm.NewArrayBuffer(Memory.Buffer, charge: false);
                 JsRealm.SetDetachKey(_buffer, DetachKey);
             }
 

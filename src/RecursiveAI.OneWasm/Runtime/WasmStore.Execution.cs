@@ -151,6 +151,11 @@ public sealed partial class WasmStore
 
             return TakeResults(function, top, results);
         }
+        catch (WasmThrownException thrown) when (thrown.Tag.Store == this)
+        {
+            thrown.Keep(this);
+            throw;
+        }
         finally
         {
             EndHostEntry(in entry);
@@ -180,6 +185,18 @@ public sealed partial class WasmStore
     }
 
     private void EndHostEntry(in HostEntry entry)
+    {
+        try
+        {
+            ReportWork();
+        }
+        finally
+        {
+            Leave(in entry);
+        }
+    }
+
+    private void Leave(in HostEntry entry)
     {
         (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
             (_raisedTag, _raised, _raisedSource, _raisedSteps)) = entry;
@@ -342,15 +359,18 @@ public sealed partial class WasmStore
         ModuleData data = instance.Module.Data;
         FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
         int index = function.Index - data.ImportedFunctionCount;
-        FunctionCode? code = Volatile.Read(ref shared[index]);
+        // Charged before it is made, and settled below: also when another instance has made it, so that the calls of
+        // a meter do not depend on that. The estimate is an instruction of 16 bytes for each byte of the body, which
+        // is what a body of one-byte instructions takes.
+        long estimate = 64 + (16L * data.Bodies[index].Length);
+        instance.CodeCharge.Grow(estimate);
+        long settled = 0;
+        FunctionCode? code;
         WasmStore store = instance.Store;
-        if (code is null)
+        try
         {
-            // Charged before it is made, and settled below. The estimate is an instruction of 16 bytes for each byte
-            // of the body, which is what a body of one-byte instructions takes.
-            long estimate = 64 + (16L * data.Bodies[index].Length);
-            instance.CodeCharge.Grow(estimate);
-            try
+            code = Volatile.Read(ref shared[index]);
+            if (code is null)
             {
                 int polls = 0;
                 code = Translator.Translate(data, function.Index, () =>
@@ -360,27 +380,27 @@ public sealed partial class WasmStore
                 });
                 code.Polls = polls;
                 ByInstructions.AddOrUpdate(code.Instructions, code);
+                Volatile.Write(ref shared[index], code);
             }
-            catch (OutOfMemoryException)
+            else
             {
-                throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+                // Another function or store translated it: the same calls of Checkpoint are made here, so that they
+                // do not depend on what is cached.
+                for (int i = 0; i < code.Polls; i++)
+                {
+                    store.PollPreparing();
+                }
             }
 
-            finally
-            {
-                instance.CodeCharge.Grow(-estimate);
-            }
-
-            Volatile.Write(ref shared[index], code);
+            settled = code.Bytes;
         }
-        else
+        catch (OutOfMemoryException)
         {
-            // Another function or store translated it: the same calls of Checkpoint are made here, so that they
-            // do not depend on what is cached.
-            for (int i = 0; i < code.Polls; i++)
-            {
-                store.PollPreparing();
-            }
+            throw new WasmLimitException(WasmLimitKind.Memory, "A function could not be translated.");
+        }
+        finally
+        {
+            instance.CodeCharge.Grow(settled - estimate);
         }
 
         // A module can have thousands of functions to translate, and to compile when first called, between two
@@ -392,7 +412,6 @@ public sealed partial class WasmStore
             store.PollPreparing();
         }
 
-        instance.CodeCharge.Grow(code.Bytes);
         function.Code = code;
         return code;
     }
@@ -463,6 +482,7 @@ public sealed partial class WasmStore
         _hostValueCount = end;
         try
         {
+            ReportWork();
             function.Host!(new WasmCaller(this, caller), arguments, results);
             if (_awaited is not null)
             {
@@ -492,15 +512,27 @@ public sealed partial class WasmStore
 
     private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
 
-    private int Grow(WasmMemory memory, uint delta)
+    // The work of growing a memory, counted before it is done: the new array is zeroed and the old bytes copied.
+    // A shared memory stays where it is, and only what is added is zeroed.
+    private void CountGrowth(WasmMemory memory, ulong delta)
     {
         long pages = memory.PageCount;
-        if (delta != 0 && pages + delta <= WasmMemory.MaxPages)
+        if (delta != 0 && delta <= (ulong)(WasmMemory.MaxPages - pages))
         {
-            // The new array is zeroed and the old bytes copied: charged before either happens. A shared memory
-            // stays where it is, and only what is added is zeroed.
-            Count(Work.ForBytes((memory.Shared is null ? pages + delta : delta) * WasmMemory.PageSize));
+            Count(Work.ForBytes((memory.Shared is null ? pages + (long)delta : (long)delta) * WasmMemory.PageSize));
         }
+    }
+
+    // For a growth the host is about to make for a program. A meter is told at once.
+    internal void ChargeHostGrowth(WasmMemory memory, ulong delta)
+    {
+        CountGrowth(memory, delta);
+        ReportWork();
+    }
+
+    private int Grow(WasmMemory memory, uint delta)
+    {
+        CountGrowth(memory, delta);
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
         // released afterwards, or each growth would start higher than the one before.
@@ -561,6 +593,7 @@ public sealed partial class WasmStore
         if (_sinceCheckpoint > CheckpointInterval)
         {
             _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
+            ReportWork();
             Checkpoint?.Invoke();
         }
 
