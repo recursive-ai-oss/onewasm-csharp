@@ -56,6 +56,12 @@ jobs:
         run: dotnet restore OneWasm.slnx
       - name: Build
         run: dotnet build --no-restore -c Release OneWasm.slnx
+      # Packing compares the public API with the last published version.
+      - name: Pack and validate
+        shell: bash
+        run: |
+          dotnet pack src/RecursiveAI.OneWasm -c Release --no-build -o "$RUNNER_TEMP/packages"
+          dotnet pack src/RecursiveAI.OneWasm.JavaScript -c Release --no-build -o "$RUNNER_TEMP/packages"
       - name: Test
         run: dotnet test --no-build -c Release --solution OneWasm.slnx
       # Warnings are errors, so any trim or AOT warning fails this step.

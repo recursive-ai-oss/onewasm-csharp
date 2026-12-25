@@ -24,6 +24,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
 - Functions that use vector instructions or exception handling are compiled to IL too, instead of always being interpreted.
+- Compiled functions call each other directly, and compiled loops keep their values in registers.
 - A module may have at most 1,000,000 custom sections.
 - On .NET 10 (x64 and Arm64), functions too large for the .NET compiler to optimise are now compiled where their size had kept them interpreted, if they call often; ones that mostly work on memory run faster interpreted and stay so.
 

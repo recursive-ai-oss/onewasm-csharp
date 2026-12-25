@@ -98,9 +98,14 @@ public sealed partial class WasmStore
 
     internal static bool DefaultCompileInBackground { get; set; } = true;
 
-    private bool Compiling =>
-        RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
-        && ExecutionMode != WasmExecutionMode.InterpreterOnly;
+    // Asked at every call the interpreter makes. Its loop is a method so large that the .NET compiler stops inlining
+    // on its own before it gets there, and would leave this a call.
+    private bool Compiling
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => RuntimeFeature.IsDynamicCodeSupported && RuntimeFeature.IsDynamicCodeCompiled
+            && ExecutionMode != WasmExecutionMode.InterpreterOnly;
+    }
 
     // A call whose arguments are at fp, from compiled code.
     private void Dispatch(WasmFunction callee, WasmInstance caller, int fp)

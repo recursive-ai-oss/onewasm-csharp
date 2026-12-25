@@ -449,7 +449,9 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   cleared or copied) is a step of `Fuel`, and memories, tables, collected objects and code are charged to
   `MaxAllocatedBytes`. Past either, the run ends as it does for script, and script cannot catch it. Every look for
   a stop costs 4,096 steps more: one every 100,000 units of work, and about every million instructions and values
-  that compiling checks. `WasmJavaScriptOptions.Limits` bounds WebAssembly as well. `MaxExecutionTime` does not
+  that compiling checks. A small `Fuel` budget has to allow for this: running code gets about 4% less work out of
+  it, and a look ends the run when fewer than 4,096 steps are left, so leave some thousands of steps over what the
+  work needs. `WasmJavaScriptOptions.Limits` bounds WebAssembly as well. `MaxExecutionTime` does not
   limit compiling.
 - With OneEcma's default limits, what WebAssembly allocates and does therefore counts towards the engine's lifetime
   limits too: a host with long-running pages should set `MaxAllocatedBytes` and `Fuel` itself.

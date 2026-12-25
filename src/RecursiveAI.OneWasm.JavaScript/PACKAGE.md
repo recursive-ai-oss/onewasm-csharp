@@ -55,25 +55,22 @@ Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compil
 ```
 
 OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, `new
-WebAssembly.Module` and `validate`; a few single steps, such as growing a very large memory, are not interrupted.
-The compiling behind `WebAssembly.compile`, `instantiate` with bytes and the streaming functions stops only on
-`Terminate`, or when the host cancels `WasmJavaScriptOptions.CompileCancellation`. OneEcma's `Fuel` is not a measure
-of WebAssembly's work, but long calls and compiles do use some. A short script loop of 4,096 steps runs every
-100,000 units of work (some 41,000 units of `Fuel` for each million), which long code uses up faster than its calls
-and loop turns suggest, and while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can end either.
-To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's
-`WallClockMs`, which counts from the engine's creation (for one call, use `MaxExecutionTime` or a budget).
-`MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at `MaxWork` or
-`MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a `WasmLimitException` (that is its
-`InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or
-collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer`
-larger than the limit ends the run.
+WebAssembly.Module`, `validate` and background compiles; a few single steps, such as growing a very large memory,
+are not interrupted. The promises of stopped background compiles are never settled, and neither are those of a page
+whose `WasmJavaScriptOptions.CompileCancellation` the host cancels.
+
+WebAssembly and script share one budget. A unit of work (a call, a loop turn, 64 bytes cleared or copied) is a step
+of OneEcma's `Fuel`, and memories, tables, collected objects and code are charged to `MaxAllocatedBytes`; past
+either, the run ends as it does for script. To bound WebAssembly on its own, set `MaxWork`, `MaxExecutionTime` or
+`MaxStoreBytes` in `WasmJavaScriptOptions.Limits`. `MaxExecutionTime` does not limit compiling. Script cannot catch
+the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a
+`WasmLimitException` (that is its `InnerException`).
 
 The background compiles of one engine use at most four threads of the thread pool (one fewer than the processors
-where that is less), and those of the whole process one more than that, with engines taking turns, and the bytes an engine has waiting to be compiled are limited to
-twice `MaxModuleSize`, or `MaxStoreBytes` where that is less. OneEcma's wall clock and `Interrupt` don't end these
-compiles; `Terminate` and `CompileCancellation` do, and so does dropping the engine, once .NET has collected it. A
-host can also refuse compiles with `RefuseCompile` or lower `MaxModuleSize`.
+where that is less), and those of the whole process one more than that, with engines taking turns, and the bytes an
+engine has waiting to be compiled are limited to twice `MaxModuleSize`, or `MaxStoreBytes` where that is less.
+Dropping an engine ends its compiles too, once .NET has collected it. A host can also refuse compiles with
+`RefuseCompile` or lower `MaxModuleSize`.
 
 Collected objects reach script as objects without properties, and the compile options `builtins: ['js-string']` and
 `importedStringConstants` are accepted. A host with a web platform gets `compileStreaming` and
