@@ -48,6 +48,19 @@ internal sealed class ModuleGenerator(Random random)
     // Whether the function being written may use exceptions and tail calls.
     private bool _exotic;
 
+    // A module with a huge function is tame: nothing in it traps or leaves early by chance, so that execution gets
+    // through all of that function. Loops count, branches go only forward, and throws are caught.
+    private bool _tame;
+    private int _function;
+    private int _tries;
+    private int _loops;
+
+    // Loops nest no deeper than this, and each depth has a counter of its own.
+    private const int LoopDepths = 8;
+
+    /// <summary>The index among the module's functions of the huge one, past what is optimised, or -1.</summary>
+    public int Huge { get; private set; } = -1;
+
     public static long Interesting(Random random) => random.Next(8) switch
     {
         0 => 0,
@@ -90,9 +103,20 @@ internal sealed class ModuleGenerator(Random random)
     public byte[] Module()
     {
         _functions = [.. Enumerable.Range(0, 2 + random.Next(4)).Select(_ => 1 + random.Next(Types.Length - 1))];
+        _tame = random.Next(8) == 0;
+        Huge = _tame ? _functions.Length : -1;
         var bodies = new List<byte[]>();
         foreach (int type in _functions)
         {
+            bodies.Add(Body(type));
+            _function++;
+        }
+
+        if (_tame)
+        {
+            // Last, so that its calls go to functions before it and nothing recurses.
+            int type = 1 + random.Next(Types.Length - 1);
+            _functions = [.. _functions, type];
             bodies.Add(Body(type));
         }
 
@@ -213,7 +237,7 @@ internal sealed class ModuleGenerator(Random random)
         (byte[] parameters, byte[] results) = Types[type];
         byte[] declared =
         [
-            .. Enumerable.Range(0, 1 + random.Next(8))
+            .. Enumerable.Range(0, 1 + random.Next(_function == Huge ? 80 : 8))
                 .Select(i => i < 5 ? Numbers[random.Next(Numbers.Length)] : Numbers[i % Numbers.Length]),
         ];
         _locals = [.. parameters, .. declared];
@@ -224,13 +248,23 @@ internal sealed class ModuleGenerator(Random random)
         _results = results;
         _exotic = random.Next(3) == 0;
         Statements(0);
+        if (_function == Huge)
+        {
+            for (int size = 12_000 + random.Next(14_000); _code.Count < size;)
+            {
+                _budget = 60 + random.Next(200);
+                Statements(0);
+            }
+        }
+
         foreach (byte result in results)
         {
             Value(result, 0);
         }
 
         _code.Add(0x0B);
-        return [.. Vector(declared.Select(t => (byte[])[1, t])), .. _code];
+        // The loop counters come after the locals anything else picks from.
+        return [.. Vector([.. declared.Select(t => (byte[])[1, t]), [LoopDepths, I32]]), .. _code];
     }
 
     private void Emit(params ReadOnlySpan<byte> bytes) => _code.AddRange(bytes);
@@ -310,6 +344,11 @@ internal sealed class ModuleGenerator(Random random)
             {
                 // br_if to any label; the values it carries stay when not taken and are dropped here.
                 int label = random.Next(_labels.Count);
+                if (_tame && (label == 0 || _labels[label].Loop))
+                {
+                    return true;
+                }
+
                 byte[] carried = _labels[label].Carried;
                 foreach (byte value in carried)
                 {
@@ -345,13 +384,13 @@ internal sealed class ModuleGenerator(Random random)
                         break;
                     case 3:
                         Address(depth);
-                        Emit(0x41, (byte)random.Next(4), 0x41, (byte)random.Next(3), 0xFC, 8, 0, 0);
+                        Emit(0x41, (byte)random.Next(_tame ? 2 : 4), 0x41, (byte)random.Next(3), 0xFC, 8, 0, 0);
                         break;
                     default:
                         // Table: move an element, or grow.
                         if (random.Next(2) == 0)
                         {
-                            Emit(0x41, (byte)random.Next(10), 0x41, (byte)random.Next(9), 0x25, 0, 0x26, 0);
+                            Emit(0x41, (byte)random.Next(_tame ? 8 : 10), 0x41, (byte)random.Next(_tame ? 8 : 9), 0x25, 0, 0x26, 0);
                         }
                         else
                         {
@@ -367,7 +406,7 @@ internal sealed class ModuleGenerator(Random random)
             case 6:
                 Call(depth, null);
                 return true;
-            case 7 when random.Next(6) == 0:
+            case 7 when !_tame && random.Next(6) == 0:
             {
                 int label = random.Next(_labels.Count);
                 foreach (byte value in _labels[label].Carried)
@@ -391,11 +430,22 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(0x02, 0x40);
                 Nested([], false, depth);
                 return true;
-            case 11 or 12 or 13:
+            case 11 or 12 or 13 when !_tame || _loops < LoopDepths:
                 Emit(0x03, 0x40);
                 _labels.Add(([], true));
+                int counter = _locals.Length + _loops++;
                 Statements(depth + 1);
-                Value(I32, depth + 1);
+                if (_tame)
+                {
+                    // Again until the counter is a multiple of four.
+                    Emit(0x20, (byte)counter, 0x41, 1, 0x6A, 0x22, (byte)counter, 0x41, 3, 0x71);
+                }
+                else
+                {
+                    Value(I32, depth + 1);
+                }
+
+                _loops--;
                 Emit(0x0D, 0, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
@@ -416,9 +466,15 @@ internal sealed class ModuleGenerator(Random random)
             case 16 or 17:
             {
                 // br_table: the targets must carry what the default does.
-                int fallback = random.Next(_labels.Count);
+                int[] targetable = [.. Enumerable.Range(0, _labels.Count).Where(i => !_tame || (i > 0 && !_labels[i].Loop))];
+                if (targetable.Length == 0)
+                {
+                    return true;
+                }
+
+                int fallback = targetable[random.Next(targetable.Length)];
                 byte[] carried = _labels[fallback].Carried;
-                int[] alike = [.. Enumerable.Range(0, _labels.Count).Where(i => _labels[i].Carried.SequenceEqual(carried))];
+                int[] alike = [.. targetable.Where(i => _labels[i].Carried.SequenceEqual(carried))];
                 Emit(0x02, 0x40);
                 _labels.Add(([], false));
                 if (carried.Length == 0)
@@ -458,7 +514,15 @@ internal sealed class ModuleGenerator(Random random)
     // A throw, a catch or a tail call; false when what follows cannot be reached.
     private bool Exotic(int depth)
     {
-        switch (random.Next(depth < 4 ? 6 : 2))
+        int form = random.Next(depth < 4 ? 6 : 2);
+
+        // Tail calls leave a function interpreted, and a throw with no handler around it ends the call.
+        if (_tame && (form == 1 || (form == 0 && _tries == 0)))
+        {
+            return true;
+        }
+
+        switch (form)
         {
             case 0:
                 // Throws one time in a few.
@@ -517,7 +581,7 @@ internal sealed class ModuleGenerator(Random random)
                 _labels.Add(([], false));
                 _labels.Add(([I32], false));
                 Emit(0x1F, 0x40, 3, 0, 0, 0, 0, 1, 1, 2, 1);
-                Nested([], false, depth);
+                Try(depth);
                 Emit(0x0C, 2, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 Emit(0x24, (byte)Array.IndexOf(Numbers, I32), 0x0B);
@@ -530,7 +594,9 @@ internal sealed class ModuleGenerator(Random random)
                 // The older form: a handler for each tag and one for the rest, any of which may rethrow.
                 Emit(0x06, 0x40);
                 _labels.Add(([], false));
+                _tries++;
                 Statements(depth + 1);
+                _tries--;
                 Emit(0x07, 0, 0x24, (byte)Array.IndexOf(Numbers, I32));
                 Handler(depth);
                 Emit(0x07, 1);
@@ -552,7 +618,11 @@ internal sealed class ModuleGenerator(Random random)
                 int target = random.Next(_labels.Count);
                 Emit(0x06, 0x40);
                 _labels.Add(([], false));
+                // Handing on may pass by the handler around it.
+                int tries = _tries;
+                _tries = 0;
                 Statements(depth + 1);
+                _tries = tries;
                 Emit(0x18, (byte)target);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
@@ -564,10 +634,10 @@ internal sealed class ModuleGenerator(Random random)
                 _labels.Add(([], false));
                 _labels.Add(([ExnRef], false));
                 Emit(0x1F, 0x40, 1, 3, 0);
-                Nested([], false, depth);
+                Try(depth);
                 Emit(0x0C, 1, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
-                Emit(random.Next(2) == 0 ? (byte)0x0A : (byte)0x1A, 0x0B);
+                Emit(!_tame && random.Next(2) == 0 ? (byte)0x0A : (byte)0x1A, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
         }
@@ -576,11 +646,19 @@ internal sealed class ModuleGenerator(Random random)
     private void Handler(int depth)
     {
         Statements(depth + 1);
-        if (random.Next(3) == 0)
+        if (!_tame && random.Next(3) == 0)
         {
             Value(I32, depth + 1);
             Emit(0x04, 0x40, 0x09, 1, 0x0B);
         }
+    }
+
+    // The body of a try_table, where a throw is caught.
+    private void Try(int depth)
+    {
+        _tries++;
+        Nested([], false, depth);
+        _tries--;
     }
 
     private void Nested(byte[] carried, bool loop, int depth)
@@ -600,7 +678,7 @@ internal sealed class ModuleGenerator(Random random)
     private void Address(int depth)
     {
         Value(I32, depth + 1);
-        if (random.Next(10) != 0)
+        if (random.Next(10) != 0 || _tame)
         {
             Emit(0x41, 0xFF, 0x3F, 0x71);
         }
@@ -609,10 +687,10 @@ internal sealed class ModuleGenerator(Random random)
     // A call of a function whose results end with the wanted type (any function when null); the rest is dropped.
     private bool Call(int depth, byte? wanted)
     {
-        bool indirect = random.Next(3) == 0;
+        bool indirect = !_tame && random.Next(3) == 0;
         int[] candidates =
         [
-            .. Enumerable.Range(0, _functions.Length + 1).Where(i =>
+            .. Enumerable.Range(0, (_tame ? _function : _functions.Length) + 1).Where(i =>
                 wanted is null || Types[i == 0 ? 0 : _functions[i - 1]].Results is [.., var last] && last == wanted),
         ];
         if (candidates.Length == 0 || _budget <= 0 || depth > 6)
@@ -626,6 +704,12 @@ internal sealed class ModuleGenerator(Random random)
         foreach (byte parameter in Types[type].Parameters)
         {
             Value(parameter, depth + 1);
+        }
+
+        // The host throws for an argument whose low bits are 110.
+        if (_tame && function == 0)
+        {
+            Emit(0x41, 0x7D, 0x71);
         }
 
         if (indirect)
@@ -732,11 +816,23 @@ internal sealed class ModuleGenerator(Random random)
         {
             case 0 or 1 or 2 or 3 or 4:
             {
-                var matching = Operators.Where(o => o.Result == type).ToArray();
+                // Truncation that traps is left out of a tame module; its divisors are made odd.
+                var matching = Operators
+                    .Where(o => o.Result == type && !(_tame && o.Opcode is (>= 0xA8 and <= 0xAB) or (>= 0xAE and <= 0xB1)))
+                    .ToArray();
                 (int opcode, byte[] operands, _) = matching[random.Next(matching.Length)];
                 foreach (byte operand in operands)
                 {
                     Value(operand, depth + 1);
+                }
+
+                if (_tame && opcode is >= 0x6D and <= 0x70)
+                {
+                    Emit(0x41, 1, 0x72);
+                }
+                else if (_tame && opcode is >= 0x7F and <= 0x82)
+                {
+                    Emit(0x42, 1, 0x84);
                 }
 
                 if (opcode >= 0x100)
@@ -829,7 +925,7 @@ internal sealed class ModuleGenerator(Random random)
                 }
                 else
                 {
-                    Emit(0x41, (byte)random.Next(9), 0x25, 0, 0xD1);
+                    Emit(0x41, (byte)random.Next(_tame ? 8 : 9), 0x25, 0, 0xD1);
                 }
 
                 return;

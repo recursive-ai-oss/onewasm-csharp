@@ -281,9 +281,14 @@ public sealed partial class WasmStore
             }
         }
 
-        if (body.Bytes < charged)
+        // Code for unoptimised methods can come to more than was paid ahead. The rest is paid before it is used.
+        if (body.Bytes != charged)
         {
-            charge.TryGrow(body.Bytes - charged);
+            if (!charge.TryGrow(body.Bytes - charged))
+            {
+                return null;
+            }
+
             paid[unit] = body.Bytes;
         }
 
