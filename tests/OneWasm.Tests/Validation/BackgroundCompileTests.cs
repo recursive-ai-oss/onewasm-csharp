@@ -3,7 +3,11 @@ using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Tests.Validation;
 
-/// <summary>No module, and no owner of many, keeps every other background compile waiting.</summary>
+/// <summary>
+/// No module, and no owner of many, keeps every other background compile waiting. What must not come first is held
+/// at a gate until what must has happened, so that a wrong order stops the test and the speed of the machine does not
+/// matter. Nothing a compile waits at is disposed: it may still be on its way there when a test fails.
+/// </summary>
 public sealed class BackgroundCompileTests
 {
     private static CancellationToken Test => TestContext.Current.CancellationToken;
@@ -15,7 +19,7 @@ public sealed class BackgroundCompileTests
     [Fact]
     public async Task StepsThatDoNotEndLeaveAThreadForAnotherOwner()
     {
-        using var release = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
         var stuck = new CompileOwner();
         Task<WasmModule>[] compiles = [.. Enumerable.Range(0, 2 * CompileScheduler.Limit).Select(_ => Compile(stuck, () =>
         {
@@ -49,33 +53,67 @@ public sealed class BackgroundCompileTests
     private static Task<WasmModule> Compile(CompileOwner owner, byte[] bytes, Func<bool>? abandoned = null) =>
         WasmStreamingCompiler.CompileOwnedAsync(bytes, WasmLimits.Default, WasmFeatures.All, Test, abandoned, owner);
 
+    private sealed class Gate
+    {
+        private volatile bool _open;
+        private volatile bool _stuck;
+
+        /// <summary>Whether something held here was never let go by what it waited for.</summary>
+        public bool Stuck => _stuck;
+
+        public void Open() => _open = true;
+
+        /// <summary>Holds a compile until all are queued.</summary>
+        public bool Queued()
+        {
+            Until(() => _open);
+            return false;
+        }
+
+        /// <summary>Holds the caller until the condition is true; a minute means that it never will be.</summary>
+        public void Until(Func<bool> condition)
+        {
+            if (!_stuck && !SpinWait.SpinUntil(condition, TimeSpan.FromSeconds(60)))
+            {
+                _stuck = true;
+            }
+        }
+
+        /// <summary>Lets a compile have its first turn, and holds it at its next until the condition is true.</summary>
+        public Func<bool> AfterOneTurn(Func<bool> condition)
+        {
+            int calls = 0;
+            return () =>
+            {
+                Queued();
+                if (Interlocked.Increment(ref calls) > 1)
+                {
+                    Until(condition);
+                }
+
+                return false;
+            };
+        }
+    }
+
     [Fact]
     public async Task AnOwnersCompilesFinishOneAfterAnother()
     {
         var owner = new CompileOwner();
         byte[] module = Large();
-        using var queued = new ManualResetEventSlim();
+        var gate = new Gate();
         var compiles = new Task<WasmModule>[8 * CompileScheduler.Limit];
-        bool? firstWasDone = null;
-        for (int i = 0; i < compiles.Length; i++)
-        {
-            bool last = i == compiles.Length - 1;
-            compiles[i] = Compile(owner, module, () =>
-            {
-                // Nothing moves until all are queued.
-                queued.Wait(Test);
-                if (last)
-                {
-                    firstWasDone ??= compiles[0].IsCompleted;
-                }
+        compiles[0] = Compile(owner, module, gate.Queued);
 
-                return false;
-            });
+        // The later ones go no further until the first is done, which it must get to with them waiting.
+        for (int i = 1; i < compiles.Length; i++)
+        {
+            compiles[i] = Compile(owner, module, gate.AfterOneTurn(() => compiles[0].IsCompleted));
         }
 
-        queued.Set();
+        gate.Open();
         await Task.WhenAll(compiles);
-        Assert.True(firstWasDone);
+        Assert.False(gate.Stuck);
     }
 
     [Fact]
@@ -83,22 +121,15 @@ public sealed class BackgroundCompileTests
     {
         var owner = new CompileOwner();
         byte[] module = Large();
-        using var queued = new ManualResetEventSlim();
-        bool Held()
-        {
-            queued.Wait(Test);
-            return false;
-        }
-
-        Task<WasmModule>[] large = [.. Enumerable.Range(0, 8 * CompileScheduler.Limit).Select(_ => Compile(owner, module, Held))];
-        Task<WasmModule> small = Compile(owner);
-        bool? lastWasDone = null;
-        Task seen = small.ContinueWith(
-            _ => lastWasDone = large[^1].IsCompleted, Test, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        queued.Set();
-        await seen;
-        Assert.False(lastWasDone);
+        var gate = new Gate();
+        Task<WasmModule>? small = null;
+        Task<WasmModule>[] large = [.. Enumerable.Range(0, 8 * CompileScheduler.Limit)
+            .Select(_ => Compile(owner, module, gate.AfterOneTurn(() => small!.IsCompleted)))];
+        small = Compile(owner);
+        gate.Open();
+        await small;
         await Task.WhenAll(large);
+        Assert.False(gate.Stuck);
     }
 
     [Fact]
@@ -117,29 +148,31 @@ public sealed class BackgroundCompileTests
     public async Task ALargeCompileHasItsTurnThoughSmallOnesKeepComing()
     {
         var owner = new CompileOwner();
-        Task<WasmModule>? large = null;
-        int made = 0;
-        using var queued = new ManualResetEventSlim();
-        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new Gate();
+        Task<WasmModule> large = Compile(owner, Large(), gate.Queued);
         var smalls = new ConcurrentQueue<Task<WasmModule>>();
+        int made = 0;
 
-        // Each small compile asks for the next as it starts, until the large one is done or far too many were made.
+        // Each small compile asks for the next as it starts, until the large one is done. Far past its head start
+        // they wait for the large one, which must therefore get its turns.
         void Small()
         {
+            int number = Interlocked.Increment(ref made);
             bool first = true;
             smalls.Enqueue(Compile(owner, () =>
             {
-                queued.Wait(Test);
+                gate.Queued();
                 if (first)
                 {
                     first = false;
-                    if (!large!.IsCompleted && Interlocked.Increment(ref made) < 20_000)
+                    if (number > 4 * WasmStreamingCompiler.HeadStart)
+                    {
+                        gate.Until(() => large.IsCompleted);
+                    }
+
+                    if (!large.IsCompleted && !gate.Stuck)
                     {
                         Small();
-                    }
-                    else
-                    {
-                        last.TrySetResult();
                     }
                 }
 
@@ -147,33 +180,31 @@ public sealed class BackgroundCompileTests
             }));
         }
 
-        large = Compile(owner, Large(), () =>
-        {
-            queued.Wait(Test);
-            return false;
-        });
         for (int i = 0; i < 4 * CompileScheduler.Limit; i++)
         {
             Small();
         }
 
-        queued.Set();
-        await last.Task.WaitAsync(TimeSpan.FromSeconds(60), Test);
-        Assert.InRange(made, 1, 10_000);
+        gate.Open();
         await large;
 
-        // Each asks for the next before it ends, so none is left once all there are have ended.
-        while (smalls.Any(compile => !compile.IsCompleted))
+        // Each asks for the next before it ends, so none is left once all have ended and no more were added.
+        int count;
+        do
         {
+            count = smalls.Count;
             await Task.WhenAll(smalls);
         }
+        while (smalls.Count != count);
+
+        Assert.False(gate.Stuck);
     }
 
     [Fact]
     public async Task CompilesGivenUpWhileTheyWaitLeaveTheQueue()
     {
         var owner = new CompileOwner();
-        using var release = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
         var wanted = new List<Task<WasmModule>>();
 
         // These hold all of the owner's threads, so that what follows only waits.
