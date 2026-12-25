@@ -16,6 +16,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Changed
 
 - Compiled code runs faster where it calls deeply or is entered often: looking for spare stack no longer clears it.
+- An engine's background compiles finish one after another, oldest first, with a small module going ahead of the large ones asked for shortly before it.
 - Background compiles of the whole process share at most five threads, four for any one engine, and the bytes an engine has waiting to be compiled are limited.
 - Calls that alternate between compiled and interpreted functions more than 8 deep no longer leave everything further in interpreted. Programs such as Python, whose main loop is too large to compile, start much faster.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
