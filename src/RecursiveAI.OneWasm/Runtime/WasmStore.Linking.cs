@@ -30,6 +30,7 @@ public sealed partial class WasmStore
 
         int functions = 0;
         int tables = 0;
+        int memories = 0;
         int globals = 0;
         int tags = 0;
         for (int i = 0; i < data.Imports.Length; i++)
@@ -57,7 +58,7 @@ public sealed partial class WasmStore
                     instance.Tables[tables++] = table;
                     break;
                 case WasmMemory memory:
-                    instance.Memory = memory;
+                    instance.Memories[memories++] = memory;
                     break;
                 case WasmGlobal global:
                     instance.Globals[globals++] = global;
@@ -101,10 +102,12 @@ public sealed partial class WasmStore
             };
         }
 
-        if (data.Memories.Length > data.ImportedMemoryCount)
+        for (; memories < instance.Memories.Length; memories++)
         {
-            instance.Memory = CreateMemory(data.Memories[0]);
+            instance.Memories[memories] = CreateMemory(data.Memories[memories]);
         }
+
+        instance.Memory = instance.Memories.Length == 0 ? null : instance.Memories[0];
 
         for (; tables < instance.Tables.Length; tables++)
         {
@@ -120,7 +123,7 @@ public sealed partial class WasmStore
         {
             WasmExternalKind.Function => instance.Functions[export.Index],
             WasmExternalKind.Table => instance.Tables[export.Index],
-            WasmExternalKind.Memory => instance.Memory!,
+            WasmExternalKind.Memory => instance.Memories[export.Index],
             WasmExternalKind.Tag => instance.Tags[export.Index],
             _ => (WasmExtern)instance.Globals[export.Index],
         })));
@@ -143,7 +146,7 @@ public sealed partial class WasmStore
             + (8L * data.FunctionTypes.Length) + (80L * (data.FunctionTypes.Length - data.ImportedFunctionCount))
             + (8L * data.Globals.Length) + (64L * (data.Globals.Length - data.ImportedGlobalCount))
             + (8L * data.Tables.Length) + (96L * (data.Tables.Length - data.ImportedTableCount))
-            + (96L * (data.Memories.Length - data.ImportedMemoryCount))
+            + (8L * data.Memories.Length) + (96L * (data.Memories.Length - data.ImportedMemoryCount))
             + (8L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length
             + (8L * data.Tags.Length) + (96L * (data.Tags.Length - data.ImportedTagCount));
 
@@ -163,8 +166,9 @@ public sealed partial class WasmStore
     {
         (WasmFunctionType, WasmFunctionType) => ((WasmFunction)value).DefinedType.IsSubtypeOf(function!),
         (WasmTableType actual, WasmTableType wanted) => actual.ElementType == wanted.ElementType
+            && actual.Is64 == wanted.Is64
             && LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
-        (WasmMemoryType actual, WasmMemoryType wanted) =>
+        (WasmMemoryType actual, WasmMemoryType wanted) => actual.Is64 == wanted.Is64 && actual.Shared == wanted.Shared &&
             LimitsMatch(actual.Minimum, actual.Maximum, wanted.Minimum, wanted.Maximum),
         (WasmGlobalType actual, WasmGlobalType wanted) => actual.Mutable == wanted.Mutable
             && (wanted.Mutable ? actual.ValueType == wanted.ValueType : actual.ValueType.Matches(wanted.ValueType)),
@@ -174,6 +178,11 @@ public sealed partial class WasmStore
 
     private static bool LimitsMatch(ulong minimum, ulong? maximum, ulong wantedMinimum, ulong? wantedMaximum) =>
         minimum >= wantedMinimum && (wantedMaximum is null || (maximum is not null && maximum <= wantedMaximum));
+
+    // No memory or table reaches 2^32, so a larger 64-bit offset is as far out of bounds as the largest 32-bit one.
+    private static uint SegmentOffset(WasmInstance instance, ByteRange expression, bool wide) => wide
+        ? (uint)Math.Min((ulong)ConstantEvaluator.Evaluate(instance, expression, WasmValueType.I64).AsInt64(), uint.MaxValue)
+        : (uint)ConstantEvaluator.Evaluate(instance, expression, WasmValueType.I32).AsInt32();
 
     // Segments are applied in order, and what an earlier one wrote stays if a later one traps.
     private static void InitializeTables(WasmInstance instance)
@@ -209,7 +218,7 @@ public sealed partial class WasmStore
             ElementSegment segment = segments[i];
             if (segment.Mode == SegmentMode.Active)
             {
-                uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
+                uint offset = SegmentOffset(instance, segment.Offset, instance.Module.Data.Tables[segment.Table].Is64);
                 Span<object?> table = instance.Tables[segment.Table].Elements;
                 object?[] references = instance.ElementSegments[i];
                 if (offset + (ulong)references.Length > (ulong)table.Length)
@@ -238,14 +247,14 @@ public sealed partial class WasmStore
                 continue;
             }
 
-            uint offset = (uint)ConstantEvaluator.Evaluate(instance, segment.Offset, WasmValueType.I32).AsInt32();
-            byte[] memory = instance.MemoryBytes;
+            uint offset = SegmentOffset(instance, segment.Offset, data.Memories[segment.Memory].Is64);
+            Span<byte> memory = instance.Memories[segment.Memory].Span;
             if (offset + (ulong)segment.Bytes.Length > (ulong)memory.Length)
             {
                 Traps.Throw(WasmTrapKind.MemoryOutOfBounds);
             }
 
-            data.Bytes.AsSpan(segment.Bytes.Offset, segment.Bytes.Length).CopyTo(memory.AsSpan((int)offset));
+            data.Bytes.AsSpan(segment.Bytes.Offset, segment.Bytes.Length).CopyTo(memory[(int)offset..]);
             instance.DroppedData[i] = true;
         }
     }

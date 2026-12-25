@@ -4,6 +4,7 @@
 wg-1.0/binary-leb128.wast:403,460  # 3.0 reads a memory index where 1.0 required a zero byte, so a longer zero is well formed
 wg-1.0/binary.wast:162,182,201,220,259,278,296,314  # 3.0 reads a memory or table index where 1.0 required a zero byte
 wg-1.0/address.wast:206  # 3.0 reads a 64-bit offset; too large for the memory is then invalid, not malformed
+wg-1.0/binary-leb128.wast:216,224  # 3.0 reads the limits of a memory as 64-bit numbers, so a longer one is well formed
 wg-1.0/func.wast:492,496  # 3.0 allows several results
 wg-1.0/type.wast:52,56  # 3.0 allows several results
 wg-1.0/unreached-invalid.wast:538  # 3.0 types unreachable code this way

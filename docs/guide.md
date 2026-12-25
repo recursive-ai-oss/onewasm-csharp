@@ -13,11 +13,16 @@
 threads and instantiated many times. `CompileAsync` does the same on the thread pool, and `Validate` only says
 whether compiling would succeed. A function is translated for the interpreter at its first call.
 
+A module can also be compiled while it arrives: `CompileAsync` takes a `Stream` or an async sequence of pieces,
+and `WasmStreamingCompiler` takes the pieces as you have them (`Append`, then `FinishAsync`). Function bodies
+are validated on the thread pool as they become whole, so a large module is ready soon after its last byte.
+The module and the errors are those of `Compile`.
+
 Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under
 NativeAOT). Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses:
 `Auto` (the default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first
-call and so starts slowly. Functions that use vectors, typed references or collected objects, or
-make tail calls, and very large ones are always interpreted. Compiled code has an allowance of its own, an
+call and so starts slowly. Functions that use typed references or collected objects, or make tail
+calls, and very large ones are always interpreted. Compiled code has an allowance of its own, an
 eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 
@@ -169,7 +174,8 @@ Console.WriteLine(engine.ToDisplayString(engine.Evaluate("sum"))); // 5
 ```
 
 Script gets the namespace of the WebAssembly JavaScript API: `Module`, `Instance`, `Memory`, `Table`, `Global`,
-`Tag`, `Exception`, `JSTag`, the three error types, `validate`, `compile` and `instantiate`.
+`Tag`, `Exception`, `JSTag`, the three error types, `validate`, `compile` and `instantiate`, and the streaming
+forms when the host supplies a source (below).
 
 ### Exceptions
 
@@ -203,13 +209,86 @@ Console.WriteLine(engine.ToDisplayString(result)); // 42
 
 Structures and arrays reach script as objects without properties or a prototype, the same object each time;
 small integers cross as `i31` values. The compile options `builtins: ['js-string']` and
-`importedStringConstants` are accepted by `validate`, `compile`, `instantiate` and `new WebAssembly.Module`.
+`importedStringConstants` are accepted by `validate`, `compile`, `instantiate`, the streaming forms and
+`new WebAssembly.Module`.
+
+### Streaming
+
+`compileStreaming` and `instantiateStreaming` belong to the web platform, so they exist only when the host gives
+a `StreamingSource`. It is called with what script passed, once any promise has been followed, and checks it: in a
+browser, that it is a `Response` of type `application/wasm` which script may read, with an ok status and an unused
+body. It returns the body, which is read only after `RefuseCompile` has allowed it, and which pushes each piece
+into the sink as it arrives. The module is compiled meanwhile.
+
+In this example the "response" is just a name, and the body is already in memory:
+
+```csharp
+sealed class BytesBody(byte[] bytes) : IWasmStreamingBody
+{
+    public void Read(WasmStreamingSink sink)
+    {
+        sink.Write(bytes); // once for every piece that arrives
+        sink.Complete();   // or sink.Fail(reason)
+    }
+
+    public void Cancel()
+    {
+        // Stop reading: no more bytes are wanted.
+    }
+}
+```
+
+```csharp
+using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.JavaScript;
+using RecursiveAI.OneWasm.Text;
+
+byte[] add = WasmText.ToBinary("""
+    (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+    """);
+var options = new WasmJavaScriptOptions
+{
+    StreamingSource = (realm, response) => response.IsString && response.AsString == "add.wasm"
+        ? new BytesBody(add)
+        : throw realm.NewException("TypeError", "not a response"),
+};
+var engine = new ScriptEngine(new ScriptEngineOptions
+{
+    Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+});
+
+engine.Evaluate("""
+    var sum;
+    WebAssembly.instantiateStreaming('add.wasm').then(({ instance }) => { sum = instance.exports.add(2, 3); });
+    """);
+engine.RunUntilIdle();
+Console.WriteLine(engine.ToDisplayString(engine.Evaluate("sum"))); // 5
+```
+
+Call the sink on the engine's thread. It copies each piece and charges it to the engine's allocation limit. A
+host that reads from its event loop keeps the loop alive until it calls `Complete` or `Fail`. `Cancel` is called
+when compiling is refused, when the module is larger than `WasmLimits.MaxModuleSize`, and when the engine stops
+the page's work during a `Write`. A host whose runs are replayed calls the sink from a host member or a function
+made with `runAgainInReplay`, and hands over the same bytes.
+
+### Sending a module to another engine
+
+A host's `postMessage(module)` needs no second compile. `WasmJavaScript.GetModule` takes what there is to send of
+a `WebAssembly.Module` object, and `WasmJavaScript.NewModule` makes a `Module` of it in another engine, on that
+engine's thread. The `WasmModulePayload` in between is immutable and safe to pass between threads, and holds
+nothing of the sender, which may go away.
+
+The receiver behaves as the sender does, compile options included. It refuses a module it could not have compiled
+itself (stricter `WasmLimits`, or a feature its realm does not offer), is charged the module's size against its
+allocation limit, and is not asked through `RefuseCompile`. Like a module compiled there, it counts against
+`WasmLimits.MaxStoreBytes` for as long as it is kept, once however often it arrives.
 
 ### Refusing to compile
 
 `RefuseCompile` lets the host forbid script from compiling, for a content security policy for instance. It is
 asked before `new WebAssembly.Module`, `compile` and `instantiate` with bytes; a message refuses with a
-`CompileError` carrying it, and null allows. `validate` and instantiating an existing `Module` are not asked
+`CompileError` carrying it, and null allows. The streaming forms ask after the source has accepted a response and
+before its body is read, and cancel the body of one refused. `validate` and instantiating an existing `Module` are not asked
 about. To keep recorded runs replayable, give the same answers in the replay.
 
 ```csharp
@@ -260,11 +339,12 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 ### Good to know
 
 - All realms of one engine share one store, with the limits of the first `Install`.
+- A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
+  `CompileError`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.
-- Not there yet: `compileStreaming`, `instantiateStreaming`, `import` of `.wasm` files and
-  `Memory.prototype.toResizableBuffer`.
+- Not there yet: `import` of `.wasm` files and `Memory.prototype.toResizableBuffer`.
 - Recursion that alternates between script and WebAssembly very deeply can end the run with an error that script
   cannot catch.

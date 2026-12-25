@@ -85,6 +85,7 @@ public sealed partial class WasmStore
             SetRaised(thrown, _depth - depth);
             _depth = depth;
             _hostStack = stack;
+            Settle(stack);
         }
     }
 

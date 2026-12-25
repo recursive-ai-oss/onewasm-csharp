@@ -16,13 +16,14 @@ internal sealed partial class CodeWalker
         int lane = 0;
         ulong value = 0;
         ulong high = 0;
+        WasmValueType address = default;
         switch (vector.Shape)
         {
             case VectorShape.Load or VectorShape.Store:
-                value = MemoryArgument(vector.Align);
+                value = MemoryArgument(vector.Align, out index, out address);
                 break;
             case VectorShape.LoadLane or VectorShape.StoreLane:
-                value = MemoryArgument(vector.Align);
+                value = MemoryArgument(vector.Align, out index, out address);
                 lane = LaneIndex(vector.Lanes);
                 break;
             case VectorShape.Extract or VectorShape.Replace:
@@ -42,7 +43,21 @@ internal sealed partial class CodeWalker
                 break;
         }
 
-        Pop(vector.Parameters);
+        if (address == WasmValueType.I64)
+        {
+            // The table lists a memory instruction's operands for a 32-bit address, which is the first.
+            if (vector.Parameters.Length == 2)
+            {
+                Pop(WasmValueType.V128);
+            }
+
+            Pop(address);
+        }
+        else
+        {
+            Pop(vector.Parameters);
+        }
+
         if (vector.Result != default)
         {
             Push(vector.Result);

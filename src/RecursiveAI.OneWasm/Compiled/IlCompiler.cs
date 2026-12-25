@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
@@ -21,10 +22,27 @@ internal sealed partial class IlCompiler
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
 
-    // The most values a loop moves around the store's own work (see EmitDueBlocks), which a loop with more would
-    // gain little from, and the most IL one of them takes to move.
-    private const int MaxMovedAroundRefill = 24;
+    // A call goes into compiled code only when TryEnsureSufficientExecutionStack has found room, 128 KB of it on
+    // 64-bit. A frame may take half; the rest is for what it calls before the next look: the store's own
+    // methods, a compilation, a trap and its unwinding. A function whose frame could be larger stays interpreted.
+    private const int MaxFrameBytes = 64 * 1024;
+
+    // How much more than the bound on its frame a method tells the store it takes: the store looks at the real
+    // stack each time these add up, so a generous figure costs little and allows for what the bound misses.
+    internal const int StackFactor = 2;
+
+    // What the bound may grow by for each value moved out of line (see EmitDueBlocks), and for the block itself.
+    private const int MovedFrameBytes = 128;
+    private const int DueFrameBytes = 80;
+
+    // The most values moved around the store's own work (see EmitDueBlocks) by one loop, which a loop with more
+    // would gain little from, and by all the loops of a function; the most IL one value takes to move, and a
+    // block that moves none; and the most the entry of a direct method takes.
+    private const int MaxMovedPerLoop = 24;
+    private const int MaxMovedPerFunction = 96;
     private const int MovedBytes = 64;
+    private const int DueBytes = 48;
+    private const int EntryBytes = 512;
 
     // What the delegate types of .NET hold besides the store, the instance and the frame.
     private const int MaxDirectParameters = 13;
@@ -50,9 +68,6 @@ internal sealed partial class IlCompiler
         typeof(Action<,,,,,,,,,,,,,,>), typeof(Action<,,,,,,,,,,,,,,,>),
     ];
 
-    // What direct methods are closed over, and ignore.
-    private static readonly object Closure = new();
-
     private readonly ModuleData _module;
     private readonly int _functionIndex;
     private readonly FunctionCode _code;
@@ -61,9 +76,16 @@ internal sealed partial class IlCompiler
     private readonly Type _result;
     private int _first;
     private LocalBuilder? _zero;
+    private LocalBuilder? _returned;
+    private Label? _exit;
+    // What direct methods are closed over, and ignore.
+    private static readonly object Closure = new();
+
+    // What a direct method tells the store its frame may come to: known from emitting it once before.
     private readonly int _stackBytes;
+    private readonly Dictionary<Type, LocalBuilder> _callees = [];
     private readonly DynamicMethod _method;
-    private ILGenerator _il;
+    private Emitter _il;
     private readonly int _loop;
     private readonly int _maxIl;
     private readonly bool _hasMemory;
@@ -84,8 +106,9 @@ internal sealed partial class IlCompiler
     private Label[] _table = [];
     private Label _tableDefault;
 
-    private IlCompiler(ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl)
+    private IlCompiler(ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
     {
+        _stackBytes = stackBytes;
         _module = module;
         _functionIndex = functionIndex;
         _code = code;
@@ -94,7 +117,6 @@ internal sealed partial class IlCompiler
         _hasMemory = module.Memories.Length != 0;
         _raises = module.Tags.Length != 0;
         _types = new WasmValueType[code.FrameSlots + 1];
-        _stackBytes = 192 + (code.FrameSlots * 24);
         _signature = Signature(module, functionIndex);
         _delegateType = loop < 0 ? DirectType(_signature) : null;
 
@@ -114,7 +136,7 @@ internal sealed partial class IlCompiler
 
         _result = result;
         _method = new DynamicMethod("wasm", result, parameters, typeof(WasmStore), skipVisibility: false);
-        _il = _method.GetILGenerator();
+        _il = new Emitter(_method);
 
         // A call without a store does nothing: it makes the .NET compiler finish before anything waits on it.
         Label run = _il.DefineLabel();
@@ -169,41 +191,69 @@ internal sealed partial class IlCompiler
     /// </summary>
     public static CompiledBody? Compile(ModuleData module, int functionIndex, FunctionCode code, int loop)
     {
-        int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
-        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots)
+        // Compiled accesses check against the array's length, which is not the size of a shared memory.
+        if (module.SharesMemory)
         {
             return null;
         }
 
-        var compiler = new IlCompiler(module, functionIndex, code, loop, CompiledBody.MaxIl(length, code.FrameSlots));
+        int length = module.Bodies[functionIndex - module.ImportedFunctionCount].Length;
+        // The compiled code knows one memory, and 32-bit addresses.
+        if (length > MaxBodyBytes || code.FrameSlots > MaxFrameSlots || module.HasSeveralOrWideAddresses)
+        {
+            return null;
+        }
+
+        int maxIl = CompiledBody.MaxIl(length, code.FrameSlots);
+        IlCompiler? compiler = Emit(module, functionIndex, code, loop, maxIl, 0);
+
+        // A direct method carries what its frame may come to as a constant, so as to keep no register for it. That
+        // is known once it has been emitted, so it is emitted again with it: the same IL but for the constant.
+        if (compiler?._delegateType is not null && compiler._il.FrameBytes <= MaxFrameBytes)
+        {
+            compiler = Emit(module, functionIndex, code, loop, maxIl, compiler.StackBytes);
+        }
+
+        return compiler?.Finish();
+    }
+
+    private static IlCompiler? Emit(
+        ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
+    {
+        var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes);
         var sink = new Sink(compiler);
         try
         {
             BodyDecoder.Decode(module, functionIndex, ref sink);
+            compiler.ReturnNothing();
+
+            // Checked as the body is: many clauses of many values each are far more IL than they are body.
+            compiler.EmitSearches();
         }
         catch (LeftInterpretedException)
         {
             return null;
         }
 
-        compiler.ReturnNothing();
-        compiler.EmitSearches();
+        compiler.EmitExit();
         compiler.EmitDueBlocks();
-        return compiler.Finish();
+        return compiler;
     }
 
     private CompiledBody? Finish()
     {
-        if (_il.ILOffset > _maxIl)
+        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
         {
             return null;
         }
 
+        // The method's own, before the entry's locals and calls are counted with it.
+        int stackBytes = StackBytes;
         if (_delegateType is null)
         {
             var alone = _method.CreateDelegate<CompiledMethod>();
             alone(null!, null!, 0);
-            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), _stackBytes);
+            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes);
         }
 
         // The interpreter and the host enter through a method that takes the arguments from the frame.
@@ -218,12 +268,31 @@ internal sealed partial class IlCompiler
         direct.DynamicInvoke(nothing);
         var method = entry.CreateDelegate<CompiledMethod>(Closure);
         method(null!, null!, 0);
-        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), _stackBytes);
+        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes);
     }
+
+    private void EmitCall(MethodInfo method) => _il.Emit(OpCodes.Call, method);
+
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "A delegate type keeps its Invoke method.")]
+    private void EmitInvoke(Type delegateType) => _il.Emit(OpCodes.Callvirt, delegateType.GetMethod("Invoke")!);
+
+    // Where a call keeps the delegate it has looked up: one local for each delegate type, however many calls.
+    private LocalBuilder Callee(Type delegateType)
+    {
+        if (!_callees.TryGetValue(delegateType, out LocalBuilder? local))
+        {
+            _callees.Add(delegateType, local = _il.DeclareLocal(delegateType));
+        }
+
+        return local;
+    }
+
+    // What the method tells the store its frame takes.
+    private int StackBytes => (int)(StackFactor * _il.FrameBytes);
 
     private void CheckSize()
     {
-        if (_il.ILOffset > _maxIl)
+        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
         {
             throw new LeftInterpretedException();
         }
@@ -235,7 +304,8 @@ internal sealed partial class IlCompiler
         var entry = new DynamicMethod(
             "wasm-entry", typeof(void), [typeof(object), typeof(WasmStore), typeof(WasmInstance), typeof(int)],
             typeof(WasmStore), skipVisibility: false);
-        _il = entry.GetILGenerator();
+        Emitter method = _il;
+        _il = new Emitter(entry);
         _first = 1;
         Label run = _il.DefineLabel();
         LoadStore();
@@ -257,7 +327,7 @@ internal sealed partial class IlCompiler
             ReadSlot(_localSlots[i], _signature.Parameters[i]);
         }
 
-        _il.Emit(OpCodes.Call, _method);
+        EmitCall(_method);
         if (_signature.Results.Length == 1)
         {
             LocalBuilder result = _il.DeclareLocal(_result);
@@ -280,7 +350,7 @@ internal sealed partial class IlCompiler
         CallStore("RedoEnter");
         _il.Emit(OpCodes.Ret);
         bytes = _il.ILOffset;
-        _il = _method.GetILGenerator();
+        _il = method;
         return entry;
     }
 
@@ -318,6 +388,7 @@ internal sealed partial class IlCompiler
         : type == WasmValueType.I64 ? typeof(long)
         : type == WasmValueType.F32 ? typeof(float)
         : type == WasmValueType.F64 ? typeof(double)
+        : type == WasmValueType.V128 ? typeof(Vector128<byte>)
         : type.IsReference ? typeof(object)
         : throw new LeftInterpretedException();
 
@@ -325,7 +396,7 @@ internal sealed partial class IlCompiler
     // is emitted, so that a type or instruction added to the engine stays interpreted until it is added here.
     private static bool Supports(WasmValueType type) =>
         type == WasmValueType.I32 || type == WasmValueType.I64 || type == WasmValueType.F32
-        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef
+        || type == WasmValueType.F64 || type == WasmValueType.V128 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef
         || type == WasmValueType.ExnRef || type == WasmValueType.ExnRef.AsNonNull();
 
     private static void Require(ReadOnlySpan<WasmValueType> types)
@@ -346,7 +417,7 @@ internal sealed partial class IlCompiler
 
     private static MethodInfo Helper(string name) => Method(typeof(Operations), name);
 
-    private void CallStore(string name) => _il.Emit(OpCodes.Call, Method(typeof(WasmStore), name));
+    private void CallStore(string name) => EmitCall(Method(typeof(WasmStore), name));
 
     private LocalBuilder Operand(int slot, WasmValueType type)
     {
@@ -393,6 +464,12 @@ internal sealed partial class IlCompiler
             return;
         }
 
+        if (type == WasmValueType.V128)
+        {
+            ReadVectorSlot(slot);
+            return;
+        }
+
         SlotAddress(Stack, slot);
         _il.Emit(OpCodes.Ldelem_I8);
         if (type == WasmValueType.I32)
@@ -402,11 +479,11 @@ internal sealed partial class IlCompiler
         else if (type == WasmValueType.F32)
         {
             _il.Emit(OpCodes.Conv_I4);
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+            EmitCall(Helper(nameof(Operations.F32ReinterpretI32)));
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+            EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
     }
 
@@ -420,16 +497,22 @@ internal sealed partial class IlCompiler
             return;
         }
 
+        if (type == WasmValueType.V128)
+        {
+            WriteVectorSlot(slot, value);
+            return;
+        }
+
         SlotAddress(Stack, slot);
         _il.Emit(OpCodes.Ldloc, value);
         if (type == WasmValueType.F32)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            EmitCall(Helper(nameof(Operations.I32ReinterpretF32)));
             _il.Emit(OpCodes.Conv_U8);
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+            EmitCall(Helper(nameof(Operations.I64ReinterpretF64)));
         }
         else if (type == WasmValueType.I32)
         {
@@ -444,8 +527,11 @@ internal sealed partial class IlCompiler
     {
         if (_memory is not null)
         {
+            // The module has a memory, so the instance has one, and two loads reach its array: no call, and no
+            // temporary in the frame, after every call a function makes.
             LoadInstance();
-            _il.Emit(OpCodes.Call, typeof(WasmInstance).GetProperty(nameof(WasmInstance.MemoryBytes), Members)!.GetMethod!);
+            _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Memory), Members)!);
+            _il.Emit(OpCodes.Ldfld, typeof(WasmMemory).GetField(nameof(WasmMemory.Bytes), Members)!);
             _il.Emit(OpCodes.Stloc, _memory);
         }
     }
@@ -467,14 +553,24 @@ internal sealed partial class IlCompiler
 
     // What a loop does when work comes due, after the body. It is a call, and a value that lives across a call
     // is one the .NET compiler keeps in memory for the whole loop, however rare the call. So every value the
-    // header holds goes to its frame slot before it and comes back after it, and none lives across. Where the
-    // method has no IL to spare for that, the values stay where they are.
+    // header holds goes to its frame slot before it and comes back after it, and none lives across. Each value
+    // moved adds to the frame and to the IL, so a function moves a limited number, and only while both its
+    // limits keep room for the blocks still to come; a loop left out keeps its values where they are.
     private void EmitDueBlocks()
     {
-        foreach (LoopHeader loop in _turning)
+        int left = MaxMovedPerFunction;
+        for (int index = 0; index < _turning.Count; index++)
         {
-            int values = _locals.Length + loop.Operands.Length;
-            bool move = values <= MaxMovedAroundRefill && _il.ILOffset + (values * MovedBytes) <= _maxIl;
+            LoopHeader loop = _turning[index];
+
+            // A vector counts as two values: it takes about twice the IL to move, and more calls.
+            int values = _locals.Length + loop.Operands.Length
+                + _localTypes.Count(t => t == WasmValueType.V128) + loop.Operands.Count(o => o.Type == WasmValueType.V128);
+            int after = _turning.Count - index - 1;
+            bool move = values <= MaxMovedPerLoop && values <= left
+                && _il.ILOffset + (values * MovedBytes) + ((after + 1) * DueBytes) + EntryBytes <= _maxIl
+                && _il.FrameBytes + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
+            left -= move ? values : 0;
             _il.MarkLabel(loop.Due);
             if (move)
             {
@@ -603,7 +699,8 @@ internal sealed partial class IlCompiler
     {
         foreach (WasmValueType type in types)
         {
-            _types[slot++] = type;
+            _types[slot] = type;
+            slot += FrameLayout.Width(type);
         }
     }
 
@@ -619,14 +716,20 @@ internal sealed partial class IlCompiler
         Require(info.Parameters);
         Require(info.Results);
         var block = new Block { Label = _il.DefineLabel(), Inside = _region };
-        var operands = new (int, WasmValueType)[info.BaseSlot + info.Parameters.Length - _operandBase];
-        for (int i = 0; i < operands.Length; i++)
+        var operands = new List<(int, WasmValueType)>();
+        for (int slot = _operandBase; slot < info.BaseSlot; slot += FrameLayout.Width(_types[slot]))
         {
-            int slot = _operandBase + i;
-            operands[i] = (slot, slot < info.BaseSlot ? _types[slot] : info.Parameters[slot - info.BaseSlot]);
+            operands.Add((slot, _types[slot]));
         }
 
-        block.Loop = new LoopHeader(block.Label, _il.DefineLabel(), operands);
+        int parameterSlot = info.BaseSlot;
+        foreach (WasmValueType type in info.Parameters)
+        {
+            operands.Add((parameterSlot, type));
+            parameterSlot += FrameLayout.Width(type);
+        }
+
+        block.Loop = new LoopHeader(block.Label, _il.DefineLabel(), [.. operands]);
         SetBlock(info.Depth, block);
         if (_loops++ == _loop)
         {
@@ -635,7 +738,7 @@ internal sealed partial class IlCompiler
             _il.Emit(OpCodes.Br, block.Label);
             _il.MarkLabel(_enterLoop);
             int end = info.BaseSlot + FrameLayout.Width(info.Parameters);
-            for (int slot = _operandBase; slot < end; slot++)
+            for (int slot = _operandBase; slot < end; slot += FrameLayout.Width(_types[slot]))
             {
                 ReadSlot(slot, _types[slot]);
                 _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
@@ -705,21 +808,47 @@ internal sealed partial class IlCompiler
     private void Return(int source, ReadOnlySpan<WasmValueType> types)
     {
         bool typed = _result != typeof(void);
-        for (int i = 0; i < types.Length && !typed; i++)
+        for (int i = 0, at = 0; i < types.Length && !typed; at += FrameLayout.Width(types[i++]))
         {
-            WriteSlot(i, types[i], Operand(source + i, types[i]));
-        }
-
-        if (_delegateType is not null)
-        {
-            LoadStore();
-            Int(_stackBytes);
-            CallStore("LeaveDirect");
+            WriteSlot(at, types[i], Operand(source + at, types[i]));
         }
 
         if (typed)
         {
             Load(source, types[0]);
+        }
+
+        if (_delegateType is null)
+        {
+            _il.Emit(OpCodes.Ret);
+            return;
+        }
+
+        // A direct method leaves in one place, however many ways lead there.
+        if (typed)
+        {
+            _returned ??= _il.DeclareLocal(_result);
+            _il.Emit(OpCodes.Stloc, _returned);
+        }
+
+        _exit ??= _il.DefineLabel();
+        _il.Emit(OpCodes.Br, _exit.Value);
+    }
+
+    private void EmitExit()
+    {
+        if (_exit is not { } exit)
+        {
+            return;
+        }
+
+        _il.MarkLabel(exit);
+        LoadStore();
+        Int(_stackBytes);
+        CallStore("LeaveDirect");
+        if (_returned is not null)
+        {
+            _il.Emit(OpCodes.Ldloc, _returned);
         }
 
         _il.Emit(OpCodes.Ret);
@@ -741,11 +870,12 @@ internal sealed partial class IlCompiler
         if (Moves(branch))
         {
             // Upwards in order is safe: a value never moves to a higher slot.
-            for (int i = 0; i < branch.Values.Length; i++)
+            int at = 0;
+            foreach (WasmValueType type in branch.Values)
             {
-                WasmValueType type = branch.Values[i];
-                Load(branch.SourceSlot + i, type);
-                _il.Emit(OpCodes.Stloc, Operand(branch.TargetSlot + i, type));
+                Load(branch.SourceSlot + at, type);
+                _il.Emit(OpCodes.Stloc, Operand(branch.TargetSlot + at, type));
+                at += FrameLayout.Width(type);
             }
         }
 
@@ -810,7 +940,7 @@ internal sealed partial class IlCompiler
             if (float.IsNaN(value))
             {
                 Int((int)bits);
-                _il.Emit(OpCodes.Call, Helper(nameof(Operations.SingleFromBits)));
+                EmitCall(Helper(nameof(Operations.SingleFromBits)));
             }
             else
             {
@@ -823,7 +953,7 @@ internal sealed partial class IlCompiler
             if (double.IsNaN(value))
             {
                 _il.Emit(OpCodes.Ldc_I8, (long)bits);
-                _il.Emit(OpCodes.Call, Helper(nameof(Operations.DoubleFromBits)));
+                EmitCall(Helper(nameof(Operations.DoubleFromBits)));
             }
             else
             {
@@ -834,7 +964,6 @@ internal sealed partial class IlCompiler
         Push(slot, type);
     }
 
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "A delegate type keeps its Invoke method.")]
     // A call goes straight to the callee's direct method when there is one: the function's own, or one the
     // instance has paid for. Otherwise it goes through the store, with the arguments in the frame.
     private void Call(WasmFunctionType type, int argumentSlot, in InstructionInfo instruction)
@@ -855,7 +984,7 @@ internal sealed partial class IlCompiler
             }
             else if (indirect || instruction.Index >= _module.ImportedFunctionCount)
             {
-                LocalBuilder callee = _il.DeclareLocal(delegateType);
+                LocalBuilder callee = Callee(delegateType);
                 if (indirect)
                 {
                     LoadInstance();
@@ -890,18 +1019,20 @@ internal sealed partial class IlCompiler
                 LoadFrame();
                 Int(argumentSlot);
                 _il.Emit(OpCodes.Add);
-                for (int i = 0; i < type.Parameters.Length; i++)
+                int argument = argumentSlot;
+                foreach (WasmValueType parameter in type.Parameters)
                 {
-                    Load(argumentSlot + i, type.Parameters[i]);
+                    Load(argument, parameter);
+                    argument += FrameLayout.Width(parameter);
                 }
 
                 if (self)
                 {
-                    _il.Emit(OpCodes.Call, _method);
+                    EmitCall(_method);
                 }
                 else
                 {
-                    _il.Emit(OpCodes.Callvirt, delegateType.GetMethod("Invoke")!);
+                    EmitInvoke(delegateType);
                 }
 
                 if (single)
@@ -914,9 +1045,9 @@ internal sealed partial class IlCompiler
         }
 
         _il.MarkLabel(slow);
-        for (int i = 0; i < type.Parameters.Length; i++)
+        for (int i = 0, at = argumentSlot; i < type.Parameters.Length; at += FrameLayout.Width(type.Parameters[i++]))
         {
-            WriteSlot(argumentSlot + i, type.Parameters[i], Operand(argumentSlot + i, type.Parameters[i]));
+            WriteSlot(at, type.Parameters[i], Operand(at, type.Parameters[i]));
         }
 
         LoadStore();
@@ -945,10 +1076,10 @@ internal sealed partial class IlCompiler
         // A direct method with several results leaves them in its frame, as the others do.
         if (!single)
         {
-            for (int i = 0; i < type.Results.Length; i++)
+            for (int i = 0, at = argumentSlot; i < type.Results.Length; at += FrameLayout.Width(type.Results[i++]))
             {
-                ReadSlot(argumentSlot + i, type.Results[i]);
-                Push(argumentSlot + i, type.Results[i]);
+                ReadSlot(at, type.Results[i]);
+                Push(at, type.Results[i]);
             }
         }
     }
@@ -978,6 +1109,7 @@ internal sealed partial class IlCompiler
     }
 
     private static readonly FieldInfo Low = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Low), Members)!;
+    private static readonly FieldInfo High = typeof(WasmGlobal).GetField(nameof(WasmGlobal.High), Members)!;
     private static readonly FieldInfo Reference = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Reference), Members)!;
 
     private void Global(int index)
@@ -990,6 +1122,12 @@ internal sealed partial class IlCompiler
 
     private void GlobalGet(int slot, WasmValueType type, int index)
     {
+        if (type == WasmValueType.V128)
+        {
+            VectorGlobalGet(slot, index);
+            return;
+        }
+
         Global(index);
         _il.Emit(OpCodes.Ldfld, type.IsReference ? Reference : Low);
         if (type == WasmValueType.I32)
@@ -999,11 +1137,11 @@ internal sealed partial class IlCompiler
         else if (type == WasmValueType.F32)
         {
             _il.Emit(OpCodes.Conv_I4);
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F32ReinterpretI32)));
+            EmitCall(Helper(nameof(Operations.F32ReinterpretI32)));
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.F64ReinterpretI64)));
+            EmitCall(Helper(nameof(Operations.F64ReinterpretI64)));
         }
 
         Push(slot, type);
@@ -1011,16 +1149,22 @@ internal sealed partial class IlCompiler
 
     private void GlobalSet(int slot, WasmValueType type, int index)
     {
+        if (type == WasmValueType.V128)
+        {
+            VectorGlobalSet(slot, index);
+            return;
+        }
+
         Global(index);
         Load(slot, type);
         if (type == WasmValueType.F32)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I32ReinterpretF32)));
+            EmitCall(Helper(nameof(Operations.I32ReinterpretF32)));
             _il.Emit(OpCodes.Conv_U8);
         }
         else if (type == WasmValueType.F64)
         {
-            _il.Emit(OpCodes.Call, Helper(nameof(Operations.I64ReinterpretF64)));
+            EmitCall(Helper(nameof(Operations.I64ReinterpretF64)));
         }
         else if (type == WasmValueType.I32)
         {
@@ -1202,7 +1346,7 @@ internal sealed partial class IlCompiler
                 break;
             case Opcode.Unreachable:
                 Int((int)WasmTrapKind.Unreachable);
-                _il.Emit(OpCodes.Call, Method(typeof(Traps), nameof(Traps.Throw)));
+                EmitCall(Method(typeof(Traps), nameof(Traps.Throw)));
                 ReturnNothing();
                 break;
 
@@ -1227,12 +1371,14 @@ internal sealed partial class IlCompiler
             case Opcode.SelectTyped:
             {
                 Label keep = _il.DefineLabel();
+                int width = FrameLayout.Width(type);
+                int kept = top - 1 - (2 * width);
                 Load(top - 1, i32);
                 _il.Emit(OpCodes.Brtrue, keep);
-                Load(top - 2, type);
-                _il.Emit(OpCodes.Stloc, Operand(top - 3, type));
+                Load(top - 1 - width, type);
+                _il.Emit(OpCodes.Stloc, Operand(kept, type));
                 _il.MarkLabel(keep);
-                _types[top - 3] = type;
+                _types[kept] = type;
                 break;
             }
 
@@ -1242,14 +1388,14 @@ internal sealed partial class IlCompiler
                 break;
             case Opcode.LocalSet:
             case Opcode.LocalTee:
-                Load(top - 1, type);
+                Load(top - FrameLayout.Width(type), type);
                 _il.Emit(OpCodes.Stloc, _locals[index]);
                 break;
             case Opcode.GlobalGet:
                 GlobalGet(top, type, index);
                 break;
             case Opcode.GlobalSet:
-                GlobalSet(top - 1, type, index);
+                GlobalSet(top - FrameLayout.Width(type), type, index);
                 break;
 
             case Opcode.I32Const:
@@ -1337,6 +1483,10 @@ internal sealed partial class IlCompiler
                 Bulk(Op.MemoryFill, top - 3, [i32, i32, i32], default, 0, 0);
                 break;
 
+            case >= Opcode.Vector and < (Opcode)0xFE0000:
+                CompileVector(in instruction);
+                break;
+
             default:
                 if (!Simple(opcode, top))
                 {
@@ -1372,7 +1522,7 @@ internal sealed partial class IlCompiler
             }
         }
 
-        _il.Emit(OpCodes.Call, method);
+        EmitCall(method);
         if (result != default)
         {
             Push(first, result);

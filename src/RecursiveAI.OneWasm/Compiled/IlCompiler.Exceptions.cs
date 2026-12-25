@@ -61,9 +61,9 @@ internal sealed partial class IlCompiler
         RequireTags();
         ImmutableArray<WasmValueType> types = _module.Types[_module.Tags[tag]].Function!.Parameters;
         Require(types.AsSpan());
-        for (int i = 0; i < types.Length; i++)
+        for (int i = 0, at = slot; i < types.Length; at += FrameLayout.Width(types[i++]))
         {
-            WriteSlot(slot + i, types[i], Operand(slot + i, types[i]));
+            WriteSlot(at, types[i], Operand(at, types[i]));
         }
 
         LoadStore();
@@ -202,14 +202,7 @@ internal sealed partial class IlCompiler
             _il.MarkLabel(region.Entry);
             if (region.Outer is null)
             {
-                if (_delegateType is not null)
-                {
-                    LoadStore();
-                    Int(_stackBytes);
-                    CallStore("LeaveDirect");
-                }
-
-                ReturnNothing();
+                LeaveRaised();
                 continue;
             }
 
@@ -224,6 +217,26 @@ internal sealed partial class IlCompiler
             _il.Emit(OpCodes.Br, region.Outer.Entry);
             region.Outer.IsEntered = true;
         }
+    }
+
+    // Returns with nothing to the caller, which looks at what was raised. A direct method does so where it
+    // leaves otherwise.
+    private void LeaveRaised()
+    {
+        if (_delegateType is null)
+        {
+            _il.Emit(OpCodes.Ret);
+            return;
+        }
+
+        if (_result != typeof(void))
+        {
+            _zero ??= _il.DeclareLocal(_result);
+            _il.Emit(OpCodes.Ldloc, _zero);
+            _il.Emit(OpCodes.Stloc, _returned ??= _il.DeclareLocal(_result));
+        }
+
+        _il.Emit(OpCodes.Br, _exit ??= _il.DefineLabel());
     }
 
     private void EmitClause(Clause clause)
@@ -253,10 +266,10 @@ internal sealed partial class IlCompiler
             _il.Emit(OpCodes.Pop);
         }
 
-        for (int i = 0; i < clause.Types.Length; i++)
+        for (int i = 0, at = clause.Slot; i < clause.Types.Length; at += FrameLayout.Width(clause.Types[i++]))
         {
-            ReadSlot(clause.Slot + i, clause.Types[i]);
-            _il.Emit(OpCodes.Stloc, Operand(clause.Slot + i, clause.Types[i]));
+            ReadSlot(at, clause.Types[i]);
+            _il.Emit(OpCodes.Stloc, Operand(at, clause.Types[i]));
         }
 
         // Depth 0 with a label of its own is a catch handler's; without one, a clause that returns.

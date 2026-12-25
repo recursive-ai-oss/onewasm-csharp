@@ -322,6 +322,108 @@ public class TierExceptionTests
         Assert.InRange(checks[1], checks[0] - 2, checks[0] + 2);
     }
 
+    // A vector takes two slots, so what follows one in an exception, or lives across a catch, is where only the
+    // widths say.
+    private const string Vectors = """
+        (module
+          (tag $e (param i32 v128 i64 v128 f32))
+          (func $throw (param i32)
+            (throw $e (local.get 0) (v128.const i32x4 1 2 3 4) (i64.const 70) (i32x4.splat (local.get 0)) (f32.const 2.5)))
+          (func $pass (param v128 i32) (call $throw (local.get 1)))
+          (func $sum (param i32 v128 i64 v128 f32) (result i32)
+            (i32.add (local.get 0) (i32x4.extract_lane 3 (local.get 1)))
+            (i32.add (i32.wrap_i64 (local.get 2)))
+            (i32.add (i32x4.extract_lane 2 (local.get 3)))
+            (i32.add (i32.trunc_f32_s (local.get 4))))
+          (func (export "table") (param i32) (result i32) (local v128)
+            (local.set 1 (i32x4.splat (i32.const 1000)))
+            (i32x4.splat (i32.const 5000))
+            (block $h (result i32 v128 i64 v128 f32)
+              (try_table (catch $e $h) (call $pass (local.get 1) (local.get 0)))
+              unreachable)
+            (call $sum)
+            (local.set 0)
+            (i32x4.extract_lane 0)
+            (i32.add (local.get 0))
+            (i32.add (i32x4.extract_lane 1 (local.get 1))))
+          (func (export "old") (param i32) (result i32)
+            (try (result i32)
+              (do
+                (try (result i32)
+                  (do (call $throw (local.get 0)) (i32.const 0))
+                  (catch $e (call $sum) (drop) (rethrow 0))))
+              (catch $e (call $sum))))
+          (func (export "reference") (param i32) (result i32)
+            (block $h (result i32 v128 i64 v128 f32)
+              (try_table (catch $e $h)
+                (block $r (result i32 v128 i64 v128 f32 exnref)
+                  (try_table (catch_ref $e $r) (call $throw (local.get 0)))
+                  unreachable)
+                throw_ref)
+              unreachable)
+            (call $sum))
+          (func (export "here") (param i32) (result i32) (local $i i32) (local $s i32)
+            (loop $l
+              (local.set $s (i32.add (local.get $s)
+                (block $h (result i32 v128 i64 v128 f32)
+                  (try_table (catch $e $h)
+                    (throw $e (local.get 0) (v128.const i32x4 9 8 7 6) (i64.const 1) (v128.const i32x4 0 0 5 0) (f32.const 1)))
+                  unreachable)
+                (call $sum)))
+              (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3))))
+            (local.get $s)))
+        """;
+
+    [Theory]
+    [InlineData("eager")]
+    [InlineData("loops")]
+    [InlineData("mixed")]
+    public void VectorsGoThroughExceptions(string mode)
+    {
+        var interpreter = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
+        WasmStore compiled = mode switch
+        {
+            "eager" => new WasmStore { ExecutionMode = WasmExecutionMode.Eager },
+            "loops" => new WasmStore
+            {
+                ExecutionMode = WasmExecutionMode.Auto,
+                CallThreshold = int.MaxValue,
+                CompileLoopsAtOnce = true,
+                CompileInBackground = false,
+            },
+            _ => new WasmStore { ExecutionMode = WasmExecutionMode.Auto, CallThreshold = 3, CompileInBackground = false },
+        };
+        WasmInstance expected = Wat.Load(Vectors, store: interpreter);
+        WasmInstance actual = Wat.Load(Vectors, store: compiled);
+        string[] exports = ["table", "old", "reference", "here"];
+        for (int i = 1; i < 6; i++)
+        {
+            foreach (string name in exports)
+            {
+                Assert.Equal(Run(expected, interpreter, name, i), Run(actual, compiled, name, i));
+            }
+        }
+
+        if (mode == "eager")
+        {
+            Assert.All(exports, name => Assert.NotNull(actual.GetFunction(name).Compiled));
+        }
+    }
+
+    // Many clauses of many values each are far more IL than their bytes: the function stays interpreted.
+    [Fact]
+    public void SearchesTooLargeToCompileLeaveTheFunctionInterpreted()
+    {
+        string types = string.Concat(Enumerable.Repeat(" i32", 200));
+        string clauses = string.Concat(Enumerable.Repeat("(catch $big $h) ", 2000));
+        string drops = string.Concat(Enumerable.Repeat("drop ", 199));
+        string text = $"(module (tag $big (param{types})) (func $g) (func (export \"f\") (result i32) "
+            + $"(block $h (result{types}) (try_table {clauses}(call $g)) unreachable) {drops}))";
+        WasmInstance instance = Wat.Load(text, store: new WasmStore { ExecutionMode = WasmExecutionMode.Eager });
+        Assert.Throws<WasmTrapException>(() => instance.GetFunction("f").Invoke());
+        Assert.Null(instance.GetFunction("f").Compiled);
+    }
+
     [Fact]
     public void CompiledCodeThrowsAndCatchesByTagWithoutAllocating()
     {

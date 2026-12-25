@@ -1,0 +1,97 @@
+namespace RecursiveAI.OneWasm.Tests.Compiled;
+
+/// <summary>
+/// No module may overflow the host stack through compiled code. ONEWASM_STACK_GRID=1 runs every shape on every
+/// thread size, in both modes that compile, directly and through a host function.
+/// </summary>
+public class StackTests
+{
+    // Each shape at about the largest that is still compiled, and larger, which is not.
+    private static readonly (string Shape, int Largest, int Larger)[] Shapes =
+    [
+        ("returns", 1, 24), ("brtable-returns", 0, 24), ("brtable-moves", 15, 30), ("calls", 900, 3000),
+        ("floats", 350, 1500), ("indirect", 130, 800), ("params", 8, 20), ("results", 3, 10), ("locals", 4, 16),
+        ("stack", 20, 40), ("globals", 400, 2000), ("loads", 800, 2000), ("sites", 400, 1500), ("loops", 500, 1500),
+        ("vector-locals", 32, 70), ("vector-stack", 42, 90), ("vector-loops", 900, 2000), ("vector-moves", 35, 80),
+        ("vector-params", 8, 20), ("vector-ops", 145, 300),
+    ];
+
+    public static TheoryData<string> Cases()
+    {
+        var cases = new TheoryData<string>();
+        if (Environment.GetEnvironmentVariable("ONEWASM_STACK_GRID") == "1")
+        {
+            foreach ((string shape, int count) in Shapes.SelectMany(s => new[] { (s.Shape, s.Largest), (s.Shape, s.Larger) }))
+            {
+                foreach (int kilobytes in (ReadOnlySpan<int>)[256, 384, 512, 1024, 1536, 8192])
+                {
+                    foreach (string mode in (ReadOnlySpan<string>)["Auto", "Eager"])
+                    {
+                        cases.Add($"{shape} {count} {mode} {kilobytes} direct return");
+                        cases.Add($"{shape} {count} {mode} {kilobytes} host return");
+                    }
+
+                    cases.Add($"{shape} {count} Eager {kilobytes} direct trap");
+                }
+            }
+
+            return cases;
+        }
+
+        // The shape that once ended the process, then each on a small thread or a common one.
+        cases.Add("returns 24 Auto 256 direct return");
+        cases.Add("returns 1 Eager 1536 direct return");
+        cases.Add("brtable-returns 0 Eager 256 direct return");
+        cases.Add("brtable-moves 15 Eager 256 direct return");
+        cases.Add("calls 900 Eager 384 direct return");
+        cases.Add("floats 350 Eager 256 direct trap");
+        cases.Add("indirect 130 Auto 512 direct return");
+        cases.Add("params 8 Eager 256 direct return");
+        cases.Add("results 3 Eager 384 host return");
+        cases.Add("locals 4 Eager 256 direct return");
+        cases.Add("stack 20 Eager 1536 host return");
+        cases.Add("globals 400 Eager 256 direct return");
+        cases.Add("loads 800 Auto 1024 host return");
+        cases.Add("sites 400 Auto 1024 direct return");
+        cases.Add("sites 400 Eager 256 direct return");
+        cases.Add("loops 60 Eager 1536 direct return");
+        cases.Add("loops 500 Auto 256 direct return");
+        cases.Add("vector-locals 32 Eager 256 direct return");
+        cases.Add("vector-stack 42 Auto 512 host return");
+        cases.Add("vector-loops 900 Eager 1536 direct return");
+        cases.Add("vector-moves 35 Eager 256 direct trap");
+        cases.Add("vector-params 8 Eager 256 direct return");
+        cases.Add("vector-ops 145 Auto 256 direct return");
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void DeepRecursionThroughLargeFramesEndsCleanly(string specification)
+    {
+        (string? outcome, string errors) = StackCases.RunApart(specification);
+        Assert.True(outcome is not null, $"The process died: {errors}");
+
+        // Running out of stack is the call depth limit, whichever tier meets it. Given room, the result is right.
+        if (outcome != "limit CallDepth")
+        {
+            Assert.StartsWith(specification.EndsWith("trap", StringComparison.Ordinal) ? "trap Unreachable" : "7 ", outcome, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(" 8192 ", specification, StringComparison.Ordinal);
+        }
+    }
+
+    // The cases above mean something only while the shapes are compiled.
+    [Fact]
+    public void TheLargestShapesAreStillCompiled()
+    {
+        foreach ((string shape, int count, _) in Shapes)
+        {
+            (string? outcome, string errors) = StackCases.RunApart($"{shape} {count} Eager 8192 direct return");
+            Assert.True(outcome == "7 compiled", $"{shape} {count}: {outcome ?? errors}");
+        }
+    }
+}

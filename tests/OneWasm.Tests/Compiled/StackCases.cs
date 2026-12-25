@@ -1,0 +1,223 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using RecursiveAI.OneWasm.Text;
+
+namespace RecursiveAI.OneWasm.Tests.Compiled;
+
+/// <summary>
+/// Deep recursion through functions whose compiled frames are as large as a module can make them. A stack overflow
+/// ends the process, so each case runs in one of its own: this assembly, started again with a startup hook.
+/// </summary>
+internal static class StackCases
+{
+    public const string Variable = "ONEWASM_STACK_CASE";
+
+    // What makes each shape's frame large, in code that is never run.
+    private static string Body(string shape, int count)
+    {
+        string Times(string text, int n) => string.Concat(Enumerable.Repeat(text + " ", n));
+        return shape switch
+        {
+            // Each branch to the function's end stores every result.
+            "returns" => Times("local.get 4", 500) + Times("local.get 0 br_if 1", count) + "unreachable",
+            // The same through a table, each target its own copy, and the moves of values to a block's end.
+            "brtable-returns" => Times("local.get 4", 500) + "local.get 0 br_table " + Times("1", count) + "1",
+            "brtable-moves" => $"(block (result {Times("f64", 200)}) i32.const 0 {Times("local.get 4", 200)} local.get 0 "
+                + $"br_table {Times("0", count)} 0) unreachable",
+            "calls" => Times("call $leaf nop nop", count),
+            // Sites where the recursive function calls itself, and loops, each with its own way out of line.
+            "sites" => Times("(drop (call $r (i32.const 0)))", count),
+            "loops" => Times("(loop (br_if 0 (global.get $never)))", count),
+            "floats" => Times("(drop (call $id (local.get 1) (local.get 2) (local.get 3) (local.get 4)))", count),
+            "indirect" => Times(
+                "(drop (call_indirect (param i32) (result i32) (local.get 1) (i32.const 0))) "
+                + "(drop (call_indirect (param f32 f64) (result f32) (local.get 3) (local.get 4) (i32.const 1))) "
+                + "(call_indirect (param f64 f32 i64) (local.get 4) (local.get 3) (local.get 2) (i32.const 2))", count),
+            "params" => Times(Times("local.get 4", 100) + Times("local.get 3", 100) + "call $many", count),
+            "results" => Times("call $multi" + Times(" drop", 400), count),
+            "locals" => Times(
+                string.Concat(Enumerable.Range(5, 490).Select(i => $"local.get {1 + (i % 4)} local.set {i} "))
+                + string.Concat(Enumerable.Range(5, 490).Select(i => $"local.get {i} local.set {1 + (i % 4)} ")) + "call $leaf", count),
+            "stack" => Times(Times("local.get 3", 450) + "call $leaf" + Times(" drop", 450), count),
+            "globals" => Times("(global.set $f (global.get $f)) (global.set $d (global.get $d))", count),
+            "loads" => Times("(local.set 4 (f64.load (local.get 0))) (local.set 3 (f32.load (local.get 0)))", count),
+            // Vectors, which are twice the size of anything else in a frame. Locals 5 and up are vectors.
+            "vector-locals" => Times(
+                string.Concat(Enumerable.Range(5, 200).Select(i => $"local.get {i} local.set {5 + ((i - 4) % 200)} ")) + "call $leaf",
+                count),
+            "vector-stack" => Times(Times("local.get 5", 240) + "call $leaf" + Times(" drop", 240), count),
+            "vector-loops" => Times("(loop (br_if 0 (global.get $never)))", count),
+            "vector-moves" => $"(block (result {Times("v128", 100)}) i32.const 0 {Times("local.get 5", 100)} local.get 0 "
+                + $"br_table {Times("0", count)} 0) unreachable",
+            "vector-params" => Times(Times("local.get 5", 13) + "call $vectors " + Times("local.get 6", 100) + "call $more", count),
+            "vector-ops" => Times(
+                "(local.set 5 (i8x16.shuffle 0 17 2 19 4 21 6 23 8 25 10 27 12 29 14 31 (local.get 6) (local.get 7))) "
+                + "(local.set 6 (f32x4.pmin (local.get 5) (v128.load (local.get 0)))) "
+                + "(local.set 7 (f32x4.replace_lane 1 (local.get 6) (local.get 3))) "
+                + "(v128.store (local.get 0) (i16x8.q15mulr_sat_s (local.get 7) (local.get 5))) call $leaf", count),
+            _ => throw new ArgumentException(shape),
+        };
+    }
+
+    // host: every level goes out to a host function, which calls the module again. trap: the deepest level traps.
+    private static string Module(string shape, int count, bool host, bool trap)
+    {
+        string Times(string text, int n) => string.Concat(Enumerable.Repeat(text + " ", n));
+        bool wide = shape.EndsWith("returns", StringComparison.Ordinal);
+        string results = wide ? Times("f64", 500) : "i32";
+        string locals = "i32 i64 f32 f64" + (shape == "loops" ? " " + Times("f32", 19) : "")
+            + (shape == "locals" ? string.Concat(Enumerable.Range(5, 490).Select(i => (i % 4) switch { 0 => " i32", 1 => " i64", 2 => " f32", _ => " f64" })) : "");
+
+        if (shape.StartsWith("vector-", StringComparison.Ordinal))
+        {
+            locals += " " + Times("v128", shape == "vector-locals" ? 200 : shape == "vector-loops" ? 20 : 3);
+        }
+
+        // Padding, so that a short function may still become much code.
+        string body = Body(shape, count) + (wide ? Times(" nop", 9000) : "");
+        string next = "(i32.sub (local.get 0) (i32.const 1))";
+        string again = host ? $"(call $again {next})" : $"(call $r {next})";
+        if (wide && host)
+        {
+            again = $"(drop {again}) {Times("local.get 4", 500)}";
+        }
+
+        string bottom = trap ? "unreachable" : wide ? Times("local.get 4", 500) : "(call $bottom (i32.const 0))";
+        // The function at the bottom is as large, and is compiled there, deep in the recursion.
+        string last = wide
+            ? ""
+            : $"(func $bottom (param i32) (result i32) (local {locals}) (if (global.get $never) (then {body})) (i32.const 7))";
+        return $"""
+            (module
+              (import "h" "again" (func $again (param i32) (result i32)))
+              (global $never (mut i32) (i32.const 0))
+              (global $f (mut f32) (f32.const 0))
+              (global $d (mut f64) (f64.const 0))
+              (memory 1)
+              (table 3 funcref)
+              (elem (i32.const 0) $one $two $three)
+              (func $leaf)
+              (func $one (param i32) (result i32) local.get 0)
+              (func $two (param f32 f64) (result f32) local.get 0)
+              (func $three (param f64 f32 i64))
+              (func $id (param i32 i64 f32 f64) (result i32) local.get 0)
+              (func $many (param {Times("f64", 100)} {Times("f32", 100)}))
+              (func $vectors (param {Times("v128", 13)}))
+              (func $more (param {Times("v128", 100)}))
+              (func $multi (result {Times("f32 f64", 200)}) {Times("f32.const 0 f64.const 0", 200)})
+              {last}
+              (func $r (param i32) (result {results}) (local {locals})
+                (if (global.get $never) (then {body}))
+                (if (result {results}) (local.get 0) (then {again}) (else {bottom})))
+              (func (export "r") (param i32) (result i32) (call $r (local.get 0)) {(wide ? Times("drop", 500) + "i32.const 7" : "")}))
+            """;
+    }
+
+    /// <summary>Runs a case in this process and says how it ended.</summary>
+    public static string Run(string specification)
+    {
+        string[] parts = specification.Split(' ');
+        string shape = parts[0];
+        int count = int.Parse(parts[1], CultureInfo.InvariantCulture);
+        var mode = Enum.Parse<WasmExecutionMode>(parts[2]);
+        int kilobytes = int.Parse(parts[3], CultureInfo.InvariantCulture);
+        bool host = parts[4] == "host";
+        bool trap = parts[5] == "trap";
+        int depth = host ? 100 : 5000;
+        string outcome = "";
+        var thread = new Thread(() => outcome = Recurse(), kilobytes * 1024);
+        thread.Start();
+        thread.Join();
+        return outcome;
+
+        string Recurse()
+        {
+            var store = new WasmStore { ExecutionMode = mode };
+            WasmInstance? instance = null;
+            var imports = new WasmImports().Add("h", "again", store.CreateFunction(
+                (int n) => instance!.GetFunction("r").Invoke(n)[0].AsInt32()));
+            try
+            {
+                instance = store.Instantiate(WasmModule.Compile(WasmText.ToBinary(Module(shape, count, host, trap))), imports);
+                WasmFunction function = instance.GetFunction("r");
+                if (mode == WasmExecutionMode.Auto)
+                {
+                    // Enough shallow calls that the recursive function is compiled before the deep one.
+                    for (int i = 0; i < 600; i++)
+                    {
+                        function.Invoke(trap ? 1 : 0);
+                    }
+                }
+            }
+            catch (WasmTrapException) when (trap)
+            {
+            }
+            catch (WasmLimitException error)
+            {
+                return $"limit {error.Kind}";
+            }
+
+            var waited = Stopwatch.StartNew();
+            while (mode == WasmExecutionMode.Auto && store.Requests.Waiting > 0 && waited.Elapsed.TotalSeconds < 30)
+            {
+                Thread.Sleep(10);
+            }
+
+            try
+            {
+                int result = instance!.GetFunction("r").Invoke(depth)[0].AsInt32();
+
+                // The entry's callee is the recursive function.
+                bool compiled = instance.Functions[instance.Functions.Length - 2].Compiled is not null;
+                return $"{result} {(compiled ? "compiled" : "interpreted")}";
+            }
+            catch (WasmTrapException error)
+            {
+                return $"trap {error.Kind}";
+            }
+            catch (WasmLimitException error)
+            {
+                return $"limit {error.Kind}";
+            }
+        }
+    }
+
+    /// <summary>Runs a case in a process of its own; null when that process died, with what it wrote.</summary>
+    public static (string? Outcome, string Errors) RunApart(string specification) => Apart((Variable, specification));
+
+    /// <summary>Runs this assembly as a worker, told what to do by the environment (see StartupHook).</summary>
+    public static (string? Output, string Errors) Apart(params (string Name, string Value)[] environment)
+    {
+        string assembly = typeof(StackCases).Assembly.Location;
+        var start = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+        if (Path.GetFileNameWithoutExtension(start.FileName) == "dotnet")
+        {
+            start.ArgumentList.Add(assembly);
+        }
+
+        start.Environment["DOTNET_STARTUP_HOOKS"] = assembly;
+        foreach ((string name, string value) in environment)
+        {
+            start.Environment[name] = value;
+        }
+
+        using Process process = Process.Start(start)!;
+        Task<string> errors = process.StandardError.ReadToEndAsync();
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        if (!process.WaitForExit(TimeSpan.FromSeconds(120)))
+        {
+            process.Kill(entireProcessTree: true);
+            return (null, "timed out");
+        }
+
+        process.WaitForExit();
+        string error = errors.Result;
+        return (process.ExitCode == 0 ? output.Result.Trim() : null, error[..Math.Min(error.Length, 2000)]);
+    }
+}
