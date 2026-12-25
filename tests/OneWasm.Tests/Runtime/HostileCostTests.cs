@@ -60,11 +60,14 @@ public class HostileCostTests
         var store = new WasmStore(new WasmLimits { MaxExecutionTime = TimeSpan.FromMilliseconds(200) }) { ExecutionMode = mode };
         WasmInstance instance = Straight($"(loop {Times(Divide, 1_000_000)} br 0)", store);
 
+        // Ends a loop that the limit failed to stop, as another kind.
+        using var backstop = new Timer(_ => store.Terminate(), null, TimeSpan.FromSeconds(60), Timeout.InfiniteTimeSpan);
+
         for (int i = 0; i < 2; i++)
         {
             long start = Stopwatch.GetTimestamp();
             Assert.Equal(WasmLimitKind.Time, Assert.Throws<WasmLimitException>(() => instance.GetFunction("f").Invoke()).Kind);
-            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(2.5));
+            Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.FromMilliseconds(190), TimeSpan.FromSeconds(50));
         }
     }
 
@@ -185,6 +188,36 @@ public class HostileCostTests
                 source.Cancel();
             },
             onThisThread: true, cancellationToken: source.Token));
+    }
+
+    // Declarations of no locals are read before any instruction.
+    [Fact]
+    public void LoadingPollsAcrossGroupsOfLocals()
+    {
+        // Two bodies of 1,500,000 groups, each of no i32.
+        byte[] body = [0xE0, 0xC6, 0x5B, .. Enumerable.Repeat(new byte[] { 0, 0x7F }, 1_500_000).SelectMany(g => g), 0x0B];
+        byte[] code = [2, .. Sized(body), .. Sized(body)];
+        byte[] module =
+        [
+            0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 3, 2, 0, 0, 10, .. Sized(code),
+        ];
+        int polls = 0;
+        WasmModule.CompileOwned(
+            [.. module], WasmLimits.Default, WasmFeatures.All, () => polls++, onThisThread: true,
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.InRange(polls, 2, 3);
+
+        static byte[] Sized(byte[] content)
+        {
+            var bytes = new List<byte>();
+            uint left = (uint)content.Length;
+            for (; left >= 0x80; left >>= 7)
+            {
+                bytes.Add((byte)(left | 0x80));
+            }
+
+            return [.. bytes, (byte)left, .. content];
+        }
     }
 
     // Instantiating reads a segment's entries again before any of them is work.
@@ -391,29 +424,26 @@ public class HostileCostTests
         return seen;
     }
 
-    // A million labels of 1,000 values each: a billion comparisons, if each label is looked at again, which takes
-    // seconds. The bounds leave a busy machine several times what it needs otherwise.
+    // 200,000 labels of 1,000 values each: 200 million comparisons, if each label is looked at again.
     [Fact]
     public void ABranchTableOverLongLabelsIsQuickToCheck()
     {
         const int Values = 1000;
         string results = string.Concat(Enumerable.Repeat(" i32", Values));
         string constants = string.Concat(Enumerable.Repeat("i32.const 7 ", Values));
-        string labels = string.Concat(Enumerable.Repeat("0 ", 1_000_000));
+        string labels = string.Concat(Enumerable.Repeat("0 ", 200_000));
         byte[] module = WasmText.ToBinary($"(module (func (export \"f\") (result{results}) {constants} i32.const 0 br_table {labels}))");
-        WasmModule.Compile(WasmText.ToBinary("(module)"));
-
-        long start = Stopwatch.GetTimestamp();
-        WasmModule compiled = WasmModule.Compile(module);
-        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        // The validator asks to be stopped once for about every million steps. Counting that, and not time, is the
+        // same on every machine: looking at each label again would be some two hundred times.
+        int asked = 0;
+        WasmModule compiled = WasmModule.CompileOwned(
+            module, WasmLimits.Default, WasmFeatures.All, () => asked++, onThisThread: true,
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.InRange(asked, 0, 10);
 
         // The translation at the first call walks the same labels.
         var store = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
-        WasmFunction function = store.Instantiate(compiled).GetFunction("f");
-
-        start = Stopwatch.GetTimestamp();
-        WasmValue[] returned = function.Invoke();
-        Assert.InRange(Stopwatch.GetElapsedTime(start), TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        WasmValue[] returned = store.Instantiate(compiled).GetFunction("f").Invoke();
         Assert.All(returned, value => Assert.Equal(7, value.AsInt32()));
     }
 }

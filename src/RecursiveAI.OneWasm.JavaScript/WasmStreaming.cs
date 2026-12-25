@@ -116,6 +116,17 @@ public sealed class WasmStreamingSink
             _realm.NewArrayBuffer(copy);
             wanted = _compiler.Append(copy);
         }
+        catch (JsException error)
+        {
+            // Kept before the compile is abandoned below, which would otherwise give its own outcome.
+            _outcome.TrySetResult(new Failure(error.Value));
+            throw;
+        }
+        catch (Exception error)
+        {
+            _outcome.TrySetException(error);
+            throw;
+        }
         finally
         {
             // False for a module too large; thrown out of, when the engine refuses the allocation or stops.

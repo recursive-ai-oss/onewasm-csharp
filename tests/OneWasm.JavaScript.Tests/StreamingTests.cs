@@ -64,7 +64,7 @@ public sealed class StreamingTests
         const show = p => p.then(v => { out = 'ok ' + v.constructor.name; }, e => { out = e.constructor?.name + ': ' + (e.message ?? e); });
         """;
 
-    private static ScriptEngine Engine(Host host, Func<string?>? refuse = null, WasmLimits? limits = null)
+    private static ScriptEngine Engine(Host host, Func<string?>? refuse = null, WasmLimits? limits = null, EngineLimits? engineLimits = null)
     {
         var options = new WasmJavaScriptOptions
         {
@@ -72,7 +72,11 @@ public sealed class StreamingTests
             RefuseCompile = refuse,
             Limits = limits ?? WasmLimits.Default,
         };
-        var engine = new ScriptEngine(new ScriptEngineOptions { Configure = e => WasmJavaScript.Install(e.MainRealm, options) });
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = e => WasmJavaScript.Install(e.MainRealm, options),
+            Limits = engineLimits ?? new EngineLimits(),
+        });
         Run(engine, Modules);
         return engine;
     }
@@ -179,6 +183,26 @@ public sealed class StreamingTests
             "CompileError: WebAssembly.compileStreaming: The module is larger than 16 bytes.",
             Outcome(engine, "WebAssembly.compileStreaming(response)"));
         Assert.Equal((1, 1), (host.Reads, host.Cancels));
+    }
+
+    [Fact]
+    public void APieceTheEngineHasNoRoomForRejectsWithThatError()
+    {
+        var host = new Host { Later = true };
+        ScriptEngine engine = Engine(host, engineLimits: new EngineLimits { MaxAllocatedBytes = 64 << 20 });
+        engine.Evaluate(
+            "out = 'pending'; show(WebAssembly.compileStreaming(response)); 0",
+            cancellationToken: TestContext.Current.CancellationToken);
+        engine.RunJobs(TestContext.Current.CancellationToken);
+
+        // A count of its own for the piece: the engine's never goes down.
+        JsLimitException limit = Assert.Throws<JsLimitException>(
+            () => engine.RunWithBudget(() => host.Sink!.Write(new byte[96 << 20]), freshAllocation: true));
+        Run(engine, "0");
+
+        Assert.Equal(LimitKind.Memory, limit.Kind);
+        Assert.Equal(1, host.Cancels);
+        Assert.Equal($"Error: JsLimitException: {limit.Message}", Run(engine, "out"));
     }
 
     [Fact]

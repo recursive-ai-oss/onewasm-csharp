@@ -100,7 +100,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken, Action? poll = null)
         where TSink : struct, IBodySink
     {
-        _pauses = false;
+        _pauses = _pauseDue = false;
         Enter(functionIndex, ref sink, poll, cancellationToken);
         Run(ref sink);
     }
@@ -131,16 +131,18 @@ internal sealed partial class CodeWalker(ModuleData module)
         Unset(0);
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
         _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length) { Features = _module.Features };
+        _cancellation = cancellationToken;
+        _poll = poll;
+        cancellationToken.ThrowIfCancellationRequested();
         ReadLocals(type);
         _count = _slots = _peakSlots = 0;
         _frameCount = 0;
         _settled = default;
         PushFrame(LabelKind.Function, [], type.Results, true);
 
-        // Only a sink that builds something needs every local spelled out.
         WasmValueType[] locals = [];
         int[] localSlots = [];
-        if (typeof(TSink) != typeof(EmptySink))
+        if (TSink.ReadsLocals)
         {
             (locals, localSlots) = ExpandLocals();
         }
@@ -154,9 +156,6 @@ internal sealed partial class CodeWalker(ModuleData module)
             OperandBase = _operandBase,
         });
 
-        _cancellation = cancellationToken;
-        _poll = poll;
-        cancellationToken.ThrowIfCancellationRequested();
         InBody = true;
         Spend(ItemSteps);
     }
@@ -201,6 +200,8 @@ internal sealed partial class CodeWalker(ModuleData module)
 
         for (int groups = _reader.Count(2); groups > 0; groups--)
         {
+            // A group of no locals takes two bytes, so a body can have millions.
+            Spend(1);
             uint number = _reader.U32();
             WasmValueType local = _reader.ValueType(_module.Types);
             _requiresSet |= number != 0 && !local.IsDefaultable;

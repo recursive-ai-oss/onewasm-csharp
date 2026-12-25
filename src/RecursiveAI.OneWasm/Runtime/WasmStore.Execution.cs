@@ -232,8 +232,8 @@ public sealed partial class WasmStore
         }
     }
 
-    // For work that is not counted, because another store may have done it already (translating a function), or
-    // because it only reads the module again (instantiation).
+    // For work that is not counted, because another store may have done it already (translating a function, or
+    // finding which functions may pause), or because it only reads the module again (instantiation).
     internal void PollPreparing()
     {
         ThrowIfStopped();

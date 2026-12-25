@@ -19,13 +19,13 @@ and `WasmStreamingCompiler` takes the pieces as you have them (`Append`, then `F
 are validated on the thread pool as they become whole, so a large module is ready soon after its last byte.
 The module and the errors are those of `Compile`.
 
-Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under
-NativeAOT). Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses:
-`Auto` (the default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first
-call and so starts slowly. Functions that use typed references or collected objects, or make tail
-calls, and very large ones are always interpreted, as are modules with shared memory, several memories or
-64-bit addresses. Compiled code has an allowance of its own, an
-eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
+Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under NativeAOT).
+Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses: `Auto` (the
+default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first call and so starts
+slowly. Functions that use typed references or collected objects, or make tail calls, and very large ones are always
+interpreted, as are modules with shared memory, several memories or 64-bit addresses. So are functions with vector
+instructions on a processor where .NET has no hardware support for them. Compiled code has an allowance of its own,
+an eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 
 A `WasmStore` holds instances and everything they use, and the limits they run under. Use a store from one
@@ -184,6 +184,18 @@ What they do not bound:
   process past 5 GB with that limit at 64 MiB. `MaxModuleSize` is what bounds it. A module can keep up to about 50
   times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
   `CancellationToken` to `CompileAsync` to give up on a module.
+- **Compiling in the background.** All background compiles of the process (`WebAssembly.compile`, `instantiate` with
+  bytes, the streaming functions, `CompileAsync` and `WasmStreamingCompiler`) together use at most four threads of
+  the thread pool, one fewer than the processors where that is less, and at least one. Engines take turns, so one with
+  a long queue delays another's compile by little; all C# callers together count as one more. Compiles of one engine,
+  and those of C#, are started in the order they were asked for, so a small module can wait behind a large one. How
+  long a queue gets is not bounded in time: script can keep those threads busy for long.
+- **Bytes waiting to be compiled.** Those of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or
+  `MaxStoreBytes` where that is less. A call that would pass the limit is refused with a `CompileError`; a single
+  module is never refused for it. Each engine, a worker's too, has its own limit, and C# callers have none.
+- **What ends a background compile.** For script's: `Terminate`, `WasmJavaScriptOptions.CompileCancellation`, and
+  dropping the engine, once .NET has collected it. OneEcma's wall clock and `Interrupt` don't. In C#, the
+  cancellation token or `WasmStreamingCompiler.Cancel`.
 - **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, modules a C# host
   compiles, translation in progress and the address space reserved for shared memories
   (`MaxSharedMemoryReserve`) come on top, so the process can use several times as much.
@@ -191,12 +203,15 @@ What they do not bound:
 For modules from strangers:
 
 - set `MaxExecutionTime`, and call `Terminate` from a timer as a second bound;
-- lower `MaxModuleSize` to what your modules need (a few tens of MiB), and `MaxStoreBytes` (512 MiB, say);
+- lower both `MaxModuleSize` and `MaxStoreBytes` to what your modules need: 16 MiB and 64 MiB, say;
 - run under a memory limit for the process: a container's, or .NET's `DOTNET_GCHeapHardLimit`;
 - under a .NET heap limit, keep `MaxStoreBytes` well below it. A module can still end in a plain
   `OutOfMemoryException` instead of a `WasmLimitException`, so catch that one too;
-- in OneEcma, set the engine's wall clock as well: it has none by default, and it stops `new WebAssembly.Module`
-  and `validate`, which `MaxExecutionTime` does not.
+- in OneEcma, refuse or count compiles with `RefuseCompile`, cancel `CompileCancellation` when a page or worker
+  goes away, and call `Terminate` when you are done with an engine;
+- in OneEcma, set the engine's wall clock as well: it has none by default, and it stops `new WebAssembly.Module` and
+  `validate`, which `MaxExecutionTime` does not. It counts from the creation of the engine: to bound one call, use
+  `MaxExecutionTime`, or give the call its own wall clock with `ScriptEngine.RunWithBudget`.
 
 ## The WebAssembly object in OneEcma
 
@@ -422,23 +437,18 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   longer.
 - A recorded run in which OneEcma's `Terminate` or `Interrupt` stopped running WebAssembly can't be replayed. One
   that its wall clock stopped there replays only if the script ran under `ScriptEngine.RunWithBudget`.
-- `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool. The wall clock and
-  `Interrupt` end the host's wait for them, but the compiling goes on and the promise can still settle in a later
-  run. Of these, only `Terminate` stops the compiling.
-- All background compiles of the process (those of scripts, `CompileAsync` and `WasmStreamingCompiler`) share at
-  most four threads, one fewer than the processors where that is less. Engines take turns, so one with a long
-  queue delays another's compile by little; an engine's own compiles run in the order it started them.
-  `Module` and `validate` run on the script's thread.
-- The bytes of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or `MaxStoreBytes` where that
-  is less. A call that would pass the limit is refused with a `CompileError`; a single module is never refused.
-- The compiles of an engine that a host drops without `Terminate` end once .NET has collected the engine.
+- `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool, within the bounds
+  under [Running modules you don't trust](#running-modules-you-dont-trust). OneEcma's wall clock and `Interrupt`
+  end the host's wait for them, but the compiling goes on and the promise can still settle in a later run;
+  `Terminate` stops it. `new WebAssembly.Module` and `validate` run on the script's thread.
 - When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`: its
   background compiles stop, and their promises are never settled.
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script
   loop of 4,096 steps runs every 100,000 units of work (some 41,000 units of `Fuel` for each million), which long
   code uses up faster than its calls and loop turns suggest, and while `new WebAssembly.Module` and `validate`
   compile, so a tight `Fuel` can end either. To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in
-  `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`. `MaxExecutionTime` does not limit compiling.
+  `WasmJavaScriptOptions.Limits`, or OneEcma's `WallClockMs`, which counts from the creation of the engine (for one
+  call, use `MaxExecutionTime` or `ScriptEngine.RunWithBudget`). `MaxExecutionTime` does not limit compiling.
 - Script cannot catch the end of a run at `MaxWork` or `MaxExecutionTime`, and the .NET host gets an
   `OperationCanceledException`, not a `WasmLimitException` (that is its `InnerException`).
 - OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or collected objects;

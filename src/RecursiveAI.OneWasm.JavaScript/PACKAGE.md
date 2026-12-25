@@ -62,17 +62,28 @@ of WebAssembly's work, but long calls and compiles do use some. A short script l
 100,000 units of work (some 41,000 units of `Fuel` for each million), which long code uses up faster than its calls
 and loop turns suggest, and while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can end either.
 To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's
-`WallClockMs`. `MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at `MaxWork` or
+`WallClockMs`, which counts from the engine's creation (for one call, use `MaxExecutionTime` or a budget).
+`MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at `MaxWork` or
 `MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a `WasmLimitException` (that is its
 `InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or
 collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer`
 larger than the limit ends the run.
+
+All background compiles of the process use at most four threads of the thread pool (one fewer than the processors
+where that is less), with engines taking turns, and the bytes an engine has waiting to be compiled are limited to
+twice `MaxModuleSize`, or `MaxStoreBytes` where that is less. OneEcma's wall clock and `Interrupt` don't end these
+compiles; `Terminate` and `CompileCancellation` do, and so does dropping the engine, once .NET has collected it. A
+host can also refuse compiles with `RefuseCompile` or lower `MaxModuleSize`.
 
 Collected objects reach script as objects without properties, and the compile options `builtins: ['js-string']` and
 `importedStringConstants` are accepted. A host with a web platform gets `compileStreaming` and
 `instantiateStreaming` by supplying `WasmJavaScriptOptions.StreamingSource`. `import` of `.wasm` files and threads
 are not supported yet. Promise integration is off unless `WasmJavaScriptOptions.PromiseIntegration` is set. This is
 an early release: the API can still change before 1.0.
+
+**Speed:** version 0.1.0 was slow: in our tests of it, warmed-up programs took about 4 to 13 times as long as in
+Node.js, about 5 to 40 times with WebAssembly interpreted, and 11 to 39 times in three small programs under
+NativeAOT.
 
 [Guide, source and issues](https://github.com/recursive-ai-oss/onewasm-csharp)
 

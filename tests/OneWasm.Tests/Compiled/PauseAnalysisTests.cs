@@ -5,6 +5,8 @@ namespace RecursiveAI.OneWasm.Tests.Compiled;
 
 public class PauseAnalysisTests
 {
+    private static readonly Action Unstopped = () => { };
+
     [Fact]
     public void OnlyWhatCanBeACallerAtAPauseMayPause()
     {
@@ -26,24 +28,48 @@ public class PauseAnalysisTests
               (func $pong (call $ping) (call $pauses)))
             """));
 
-        bool[] result = PauseAnalysis.Of(module.Data, [true, false])!;
+        bool[] result = PauseAnalysis.Of(module.Data, [true, false], Unstopped)!;
 
         Assert.Equal(
             [true, false, false, false, true, true, true, true, true, true, true, true],
             result);
-        Assert.Same(result, PauseAnalysis.Of(module.Data, [true, false]));
+        Assert.Same(result, PauseAnalysis.Of(module.Data, [true, false], Unstopped));
 
         // Bound in one way too many, nothing is known and everything may pause.
-        Assert.NotNull(PauseAnalysis.Of(module.Data, [false, false]));
-        Assert.NotNull(PauseAnalysis.Of(module.Data, [false, true]));
-        Assert.NotNull(PauseAnalysis.Of(module.Data, [true, true]));
+        Assert.NotNull(PauseAnalysis.Of(module.Data, [false, false], Unstopped));
+        Assert.NotNull(PauseAnalysis.Of(module.Data, [false, true], Unstopped));
+        Assert.NotNull(PauseAnalysis.Of(module.Data, [true, true], Unstopped));
         WasmModule one = WasmModule.Compile(WasmText.ToBinary("""(module (import "m" "a" (func)) (import "m" "b" (func)) (import "m" "c" (func)) (func))"""));
         for (int i = 0; i < 4; i++)
         {
-            Assert.NotNull(PauseAnalysis.Of(one.Data, [(i & 1) != 0, (i & 2) != 0, false]));
+            Assert.NotNull(PauseAnalysis.Of(one.Data, [(i & 1) != 0, (i & 2) != 0, false], Unstopped));
         }
 
-        Assert.Null(PauseAnalysis.Of(one.Data, [false, false, true]));
+        Assert.Null(PauseAnalysis.Of(one.Data, [false, false, true], Unstopped));
+    }
+
+    // A few bytes declare 50,000 locals, and spelling them out for every function took minutes that no look for a
+    // stop counted.
+    [Fact]
+    public void LocalsAreNotSpelledOut()
+    {
+        const int Functions = 100;
+
+        // One group of 50,000 i32 locals and the end.
+        byte[] body = [6, 1, .. Unsigned(50_000), 0x7F, 0x0B];
+        byte[] code = [Functions, .. Enumerable.Repeat(body, Functions).SelectMany(b => b)];
+        byte[] module =
+        [
+            0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, Functions + 1, Functions, .. new byte[Functions],
+            10, .. Unsigned(code.Length), .. code,
+        ];
+        WasmModule compiled = WasmModule.Compile(module);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.NotNull(PauseAnalysis.Of(compiled.Data, [], Unstopped));
+
+        // Spelled out, they would be some 60 MB.
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 4 << 20);
     }
 
     [Theory]
@@ -71,7 +97,7 @@ public class PauseAnalysisTests
             10, .. Unsigned(section.Count), .. section,
         ];
 
-        Assert.Equal(analyzed, PauseAnalysis.Of(WasmModule.Compile(module).Data, []) is not null);
+        Assert.Equal(analyzed, PauseAnalysis.Of(WasmModule.Compile(module).Data, [], Unstopped) is not null);
     }
 
     private static byte[] Unsigned(int value)

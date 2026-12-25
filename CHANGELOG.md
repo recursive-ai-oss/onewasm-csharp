@@ -19,11 +19,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
+- Functions that use vector instructions or exception handling are compiled to IL too, instead of always being interpreted.
 
 ### Fixed
 
 - `WasmLimits.MaxExecutionTime` ends loops with long bodies on time.
-- `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
+- While code runs, `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
 - A `br_table` over labels with many values no longer takes long to validate.
 
 ## [0.1.0] - 2026-12-25

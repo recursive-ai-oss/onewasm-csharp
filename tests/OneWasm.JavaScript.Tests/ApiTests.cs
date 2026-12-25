@@ -212,16 +212,15 @@ public class ApiTests
     [Theory]
     [InlineData(WasmExecutionMode.InterpreterOnly)]
     [InlineData(WasmExecutionMode.Eager)]
-    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode)
-    {
-        // A budget opened after the setup, so that only the loop is timed.
-        var limits = new EngineLimits();
-        ScriptEngine engine = Engine(limits, mode);
-        Run(engine, "var spin = instance(Spin).exports.spin;");
-        limits.WallClockMs = 500;
-
-        Assert.Throws<JsLimitException>(() => engine.RunWithBudget(() => Run(engine, "spin()")));
-    }
+    public void EndlessLoopIsStoppedByTheWallClock(WasmExecutionMode mode) =>
+        WallClock.AssertStops(
+            engine =>
+            {
+                engine.Evaluate(Modules, cancellationToken: TestContext.Current.CancellationToken);
+                engine.Evaluate("const x = instance(Spin).exports", cancellationToken: TestContext.Current.CancellationToken);
+            },
+            "x.spin()",
+            mode);
 
     // Sixteen billion values to check, far more than the half second allows.
     [Theory]
@@ -232,13 +231,10 @@ public class ApiTests
         string values = string.Concat(Enumerable.Repeat(" i32", 1000));
         byte[] module = WasmText.ToBinary(
             $"(module (func $make (result{values}) unreachable) (func $take (param{values})) (func {string.Concat(Enumerable.Repeat("call $make call $take ", 1_000_000))}))");
-        var limits = new EngineLimits();
-        ScriptEngine engine = Engine(limits);
-        engine.DefineGlobalFunction("read", 0, (_, _) => JsValue.FromObject(engine.MainRealm.NewArrayBuffer(module)));
-        Run(engine, "var bytes = read();");
-        limits.WallClockMs = 500;
-
-        Assert.Throws<JsLimitException>(() => engine.RunWithBudget(() => Run(engine, compile)));
+        WallClock.AssertStops(
+            engine => engine.MainRealm.DefineData(
+                engine.MainRealm.Global, "bytes", JsValue.FromObject(engine.MainRealm.NewArrayBuffer(module))),
+            compile);
     }
 
     [Fact]
