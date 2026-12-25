@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using RecursiveAI.OneWasm.Runtime.Compiled;
 using RecursiveAI.OneWasm.Tests.Runtime;
 using RecursiveAI.OneWasm.Text;
@@ -209,6 +210,59 @@ public class TierTests
 
         Assert.Null(instance.GetFunction("large").Compiled);
         Assert.InRange(compiledFrames, 101, int.MaxValue);
+    }
+
+    // Compiled code calls a function it has no direct method for by a helper for the signature, and in line past three
+    // parameters. The callees make a tail call, so they stay interpreted; each returns one of its parameters.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ValuesPassUnchangedToAndFromAFunctionThatIsNotCompiled(bool indirect)
+    {
+        (string Type, string Value, string Bits)[] values =
+        [
+            ("i32", "i32.const -2", ""),
+            ("i64", "i64.const -3", ""),
+            ("f32", "f32.const nan:0x200001", "i32.reinterpret_f32"),
+            ("f64", "f64.const -nan:0x4000000000001", "i64.reinterpret_f64"),
+            ("v128", "v128.const i64x2 5 -6", ""),
+            ("funcref", "ref.func $f", "ref.is_null"),
+            ("i32", "i32.const 7", ""),
+            ("i64", "i64.const 8", ""),
+        ];
+        var text = new StringBuilder("(module (table 64 funcref) (func $f) (elem declare func $f) ");
+        var names = new List<string>();
+        for (int count = 0; count <= values.Length; count++)
+        {
+            string parameters = string.Concat(values.Take(count).Select(v => $" (param {v.Type})"));
+            string passed = string.Concat(Enumerable.Range(0, count).Select(i => $" local.get {i}"));
+            string constants = string.Concat(values.Take(count).Select(v => " " + v.Value));
+            for (int which = count == 0 ? -1 : 0; which < count; which++)
+            {
+                string result = which < 0 ? "" : $"(result {values[which].Type})";
+                string name = $"c{count}_{names.Count}";
+                string seen = which < 0 ? "" : values[which].Bits;
+                string outer = seen switch { "" => result, "i64.reinterpret_f64" => "(result i64)", _ => "(result i32)" };
+                string call = indirect
+                    ? $"i32.const {names.Count} call_indirect (type $t{name})"
+                    : $"call ${name}";
+                text.Append($"(type $t{name} (func{parameters} {result})) (elem (i32.const {names.Count}) ${name}) ");
+                text.Append($"(func ${name} (export \"{name}\") (type $t{name}) (if (i32.const 0) (then{passed} return_call ${name})) ");
+                text.Append(which < 0 ? ") " : $"local.get {which}) ");
+                text.Append($"(func (export \"x{name}\") {outer}{constants} {call} {seen}) ");
+                names.Add(name);
+            }
+        }
+
+        string module = text.Append(')').ToString();
+        WasmInstance expected = Wat.Load(module, store: Store(WasmExecutionMode.InterpreterOnly));
+        WasmInstance actual = Wat.Load(module, store: Store(WasmExecutionMode.Eager));
+        foreach (string name in names)
+        {
+            Assert.Equal(expected.GetFunction("x" + name).Invoke(), actual.GetFunction("x" + name).Invoke());
+            Assert.NotNull(actual.GetFunction("x" + name).Compiled);
+            Assert.Null(actual.GetFunction(name).Compiled);
+        }
     }
 
     [Fact]

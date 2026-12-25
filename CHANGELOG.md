@@ -23,6 +23,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A run that OneEcma's `Terminate`, `Interrupt`, cancellation or wall clock stops in WebAssembly replays. Of these
   only `Terminate` ends background compiles; after the others their promises settle when the engine runs again.
 - Calls that alternate between compiled and interpreted functions more than 8 deep no longer leave everything further in interpreted. Programs such as Python, whose main loop is too large to compile, start much faster.
+- Compiled code takes less IL for a call to a function that is not compiled yet or is reached through the store (about a fifth less at each call), so it takes less of the compiled code allowance.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
