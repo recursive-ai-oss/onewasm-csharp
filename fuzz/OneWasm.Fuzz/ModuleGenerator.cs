@@ -246,6 +246,16 @@ internal sealed class ModuleGenerator(Random random)
     private bool Statement(int depth)
     {
         _budget--;
+
+        // Now and then a long run of instructions, which is charged by its length.
+        if (random.Next(40) == 0)
+        {
+            for (int i = random.Next(30, 300); i > 0; i--)
+            {
+                Emit(0x41, 1, 0x1A);
+            }
+        }
+
         if (_exotic && random.Next(5) == 0)
         {
             return Exotic(depth);

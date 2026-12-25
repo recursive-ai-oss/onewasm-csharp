@@ -19,7 +19,16 @@ internal sealed partial class CodeWalker(ModuleData module)
     // still, by writing the same counters.
     private const MethodImplOptions Optimized = MethodImplOptions.AggressiveOptimization;
 
+    // The work between two calls of a walk's poll: an instruction is a step, and so is each value of a list it
+    // moves or checks, since an instruction of two bytes can have a thousand of them. A few milliseconds.
+    private const long PollSteps = 1 << 20;
+
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
+
+    // Kept from body to body, so that a module of many small functions polls as often as one large one.
+    private long _untilPoll = PollSteps;
+    private Action? _poll;
+    private CancellationToken _cancellation;
 
     private readonly ModuleData _module = module;
 
@@ -33,6 +42,14 @@ internal sealed partial class CodeWalker(ModuleData module)
 
     private Frame[] _frames = new Frame[8];
     private int _frameCount;
+
+    // What the last br_if to a long label left: its types on top of this many operands, none of which has been
+    // popped while _low is not below it. Another br_if to the same label then has nothing to look at, where
+    // popping and pushing a thousand values each time would let a small module take seconds.
+    private ImmutableArray<WasmValueType> _settled;
+    private int _settledCount;
+    private int _settledWidth;
+    private int _low;
 
     // Locals are kept as the runs the binary declares, so that validating a function costs what its bytes
     // cost and not its number of locals.
@@ -58,7 +75,7 @@ internal sealed partial class CodeWalker(ModuleData module)
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
     [MethodImpl(Optimized)]
-    public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken)
+    public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken, Action? poll = null)
         where TSink : struct, IBodySink
     {
         WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]].Function!;
@@ -72,6 +89,7 @@ internal sealed partial class CodeWalker(ModuleData module)
         ReadLocals(type);
         _count = _slots = _peakSlots = 0;
         _frameCount = 0;
+        _settled = default;
         PushFrame(LabelKind.Function, [], type.Results, true);
 
         // Only a sink that builds something needs every local spelled out.
@@ -91,15 +109,12 @@ internal sealed partial class CodeWalker(ModuleData module)
             OperandBase = _operandBase,
         });
 
-        int untilCheck = 0;
+        _cancellation = cancellationToken;
+        _poll = poll;
+        cancellationToken.ThrowIfCancellationRequested();
         while (_frameCount != 0)
         {
-            if (--untilCheck < 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                untilCheck = 0x10000;
-            }
-
+            Spend(1);
             Instruction(ref sink);
         }
 
@@ -226,6 +241,24 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
     }
 
+    // Counted where the work is, inside an instruction too: a table or a try_table can be as long as its body.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Spend(long steps)
+    {
+        if ((_untilPoll -= steps) < 0)
+        {
+            Poll();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Poll()
+    {
+        _untilPoll = PollSteps;
+        _cancellation.ThrowIfCancellationRequested();
+        _poll?.Invoke();
+    }
+
     [MethodImpl(Optimized)]
     private void Push(WasmValueType type)
     {
@@ -246,6 +279,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     [MethodImpl(Optimized)]
     private void Push(ReadOnlySpan<WasmValueType> types)
     {
+        Spend(types.Length);
         foreach (WasmValueType type in types)
         {
             Push(type);
@@ -262,6 +296,11 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
 
         WasmValueType type = _operands[--_count];
+        if (_count < _low)
+        {
+            _low = _count;
+        }
+
         _slots -= FrameLayout.Width(type);
         return type;
     }
@@ -281,6 +320,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     [MethodImpl(Optimized)]
     private void Pop(ReadOnlySpan<WasmValueType> types)
     {
+        Spend(types.Length);
         for (int i = types.Length - 1; i >= 0; i--)
         {
             Pop(types[i]);
@@ -292,6 +332,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     {
         ref Frame frame = ref _frames[_frameCount - 1];
         _count = frame.Height;
+        _low = Math.Min(_low, _count);
         _slots = frame.SlotHeight;
         frame.Unreachable = true;
     }
@@ -389,15 +430,22 @@ internal sealed partial class CodeWalker(ModuleData module)
     private BranchInfo BranchTo(int depth)
     {
         ImmutableArray<WasmValueType> types = LabelTypes(depth);
-        return new BranchInfo
+        return BranchTo(depth, types, FrameLayout.Width(types.AsSpan()));
+    }
+
+    [MethodImpl(Optimized)]
+    private BranchInfo BranchTo(int depth, ImmutableArray<WasmValueType> types, int width) =>
+        new()
         {
             Depth = depth,
             TargetKind = _frames[depth].Kind,
-            SourceSlot = Top - FrameLayout.Width(types.AsSpan()),
+            SourceSlot = Top - width,
             TargetSlot = _operandBase + _frames[depth].SlotHeight,
             Values = types.AsSpan(),
         };
-    }
+
+    // The most types a br_table label has before it is worth remembering which lists were checked.
+    private const int ShortLabel = 8;
 
     // Checks a br_table label against the stack without changing it, so the next label sees the same stack.
     [MethodImpl(Optimized)]
@@ -405,6 +453,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     {
         ref readonly Frame frame = ref _frames[_frameCount - 1];
         int available = _count - frame.Height;
+        Spend(types.Length);
         if (available < types.Length && !frame.Unreachable)
         {
             throw _reader.Error("type mismatch");
@@ -779,11 +828,24 @@ internal sealed partial class CodeWalker(ModuleData module)
                 Pop(WasmValueType.I32);
                 int condition = Top;
                 ImmutableArray<WasmValueType> types = LabelTypes(depth);
-                Pop(types.AsSpan());
-                Push(types.AsSpan());
+                bool settled = types == _settled && _count == _settledCount && _low >= _count
+                    && _count - _frames[_frameCount - 1].Height >= types.Length;
+                if (!settled)
+                {
+                    Pop(types.AsSpan());
+                    Push(types.AsSpan());
+                    if (types.Length > ShortLabel)
+                    {
+                        _settled = types;
+                        _low = _settledCount = _count;
+                        _settledWidth = FrameLayout.Width(types.AsSpan());
+                    }
+                }
+
                 if (live)
                 {
-                    sink.BranchIf(condition, BranchTo(depth));
+                    sink.BranchIf(
+                        condition, types.Length > ShortLabel ? BranchTo(depth, types, _settledWidth) : BranchTo(depth));
                 }
 
                 return;
@@ -800,8 +862,15 @@ internal sealed partial class CodeWalker(ModuleData module)
                 }
 
                 int arity = -1;
+                int width = 0;
+
+                // Labels with the same list of types are checked and measured once: a table can name a long
+                // list once for every byte.
+                ImmutableArray<WasmValueType> previous = default;
+                Dictionary<ImmutableArray<WasmValueType>, int>? widths = null;
                 for (int i = 0; i <= targets; i++)
                 {
+                    Spend(1);
                     int depth = Label();
                     ImmutableArray<WasmValueType> types = LabelTypes(depth);
                     if (arity >= 0 && types.Length != arity)
@@ -810,10 +879,25 @@ internal sealed partial class CodeWalker(ModuleData module)
                     }
 
                     arity = types.Length;
-                    CheckLabel(types);
+                    if (types != previous)
+                    {
+                        if (arity <= ShortLabel)
+                        {
+                            CheckLabel(types);
+                            width = FrameLayout.Width(types.AsSpan());
+                        }
+                        else if (!(widths ??= []).TryGetValue(types, out width))
+                        {
+                            CheckLabel(types);
+                            widths.Add(types, width = FrameLayout.Width(types.AsSpan()));
+                        }
+
+                        previous = types;
+                    }
+
                     if (live)
                     {
-                        sink.BranchTableTarget(i, BranchTo(depth));
+                        sink.BranchTableTarget(i, BranchTo(depth, types, width));
                     }
                 }
 
@@ -1222,7 +1306,8 @@ internal sealed partial class CodeWalker(ModuleData module)
     /// Walks a constant expression that starts at <paramref name="start"/> and reports it like a body without
     /// locals. Returns the position after its <c>end</c>.
     /// </summary>
-    public int Constant<TSink>(int start, int end, WasmValueType type, int globals, ref TSink sink)
+    public int Constant<TSink>(
+        int start, int end, WasmValueType type, int globals, ref TSink sink, Action? poll = null)
         where TSink : struct, IBodySink
     {
         _reader = new Reader(_module.Bytes, start, end) { Features = _module.Features };
@@ -1241,8 +1326,10 @@ internal sealed partial class CodeWalker(ModuleData module)
             LocalSlots = [],
             OperandBase = 0,
         });
+        _poll = poll;
         while (_frameCount != 0)
         {
+            Spend(1);
             Instruction(ref sink);
         }
 
@@ -1312,6 +1399,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             bool keeps = (kind & 1) != 0;
             int depth = Label();
             ImmutableArray<WasmValueType> types = LabelTypes(depth);
+            Spend(1 + types.Length);
             if (types.Length != values.Length + (keeps ? 1 : 0)
                 || !Match(values, types.RemoveRange(values.Length, types.Length - values.Length))
                 || (keeps && !WasmValueType.ExnRef.AsNonNull().Matches(types[^1])))

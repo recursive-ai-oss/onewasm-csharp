@@ -96,7 +96,7 @@ internal sealed class IlCompiler
         }
 
         var compiler = new IlCompiler(module, code.FrameSlots, loop, CompiledBody.MaxIl(length, code.FrameSlots));
-        var sink = new Sink(compiler);
+        var sink = new ChargePoints<Sink>(new Sink(compiler));
         try
         {
             BodyDecoder.Decode(module, functionIndex, ref sink);
@@ -316,6 +316,13 @@ internal sealed class IlCompiler
         _il.Emit(OpCodes.Ldarg_0);
         _il.Emit(OpCodes.Ldc_I8, 1L);
         CallStore("Count");
+    }
+
+    // Not inlined as a loop turn's count is: a long function has many of these, and they would grow its frame.
+    private void Charge()
+    {
+        _il.Emit(OpCodes.Ldarg_0);
+        CallStore("ChargeStretch");
     }
 
     private void Begin(in BodyInfo body)
@@ -1023,8 +1030,10 @@ internal sealed class IlCompiler
         public bool HasElse;
     }
 
-    private readonly struct Sink(IlCompiler compiler) : IBodySink
+    private readonly struct Sink(IlCompiler compiler) : IChargedSink
     {
+        public void Charge() => compiler.Charge();
+
         public void BeginBody(in BodyInfo body) => compiler.Begin(body);
 
         public void Instruction(in InstructionInfo instruction) => compiler.Instruction(instruction);
