@@ -43,8 +43,7 @@ public sealed partial class WasmStore
     // and 64 KB in a 32-bit one. Two rules keep compiled code inside it, and neither relies on knowing how large a
     // frame that is not small will be:
     // - A function whose simple figure is above CompiledBody.SmallFrame looks on every call, from inside its frame.
-    //   Its frame is there before the look: it is half a look at most (see IlCompiler), of which real ones take
-    //   little more than half, so it fits in what the look before left, with room for the interpreter to take over,
+    //   Its frame is there before the look: it is small beside a look (see IlCompiler), so it fits in what the look before left, with room for the interpreter to take over,
     //   for a trap or a limit to be thrown, and for a host function. One without a direct method is looked at just
     //   before its frame is made instead, in TryInvoke.
     // - Small frames are never larger than their estimates, and may go without a look while the estimates stay
@@ -55,7 +54,7 @@ public sealed partial class WasmStore
     private int _hostLimit;
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
-    // stay. A look finds 192 KB: the window, a frame not yet looked at and as much again for what that calls.
+    // stay. A look finds 192 KB: the window, a frame not yet looked at and as much or more for what that calls.
     // After a function that is not small, the limit is at most two steps above it.
     private const int HostStackStep = 16 * 1024;
     private const int HostStackWindow = 80 * 1024;

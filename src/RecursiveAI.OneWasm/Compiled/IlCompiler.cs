@@ -21,10 +21,11 @@ internal sealed class IlCompiler
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
 
-    // A function whose frame may be larger than this by the bound stays interpreted: half of what a look at the
-    // thread's stack finds free (see WasmStore on the host stack), so that the frame fits and there is as much
-    // again for the store's own methods, a host function, a trap and the throwing of it.
-    private static readonly int MaxFrameBytes = Environment.Is64BitProcess ? 64 * 1024 : 32 * 1024;
+    // A function whose frame may be larger than this by the bound stays interpreted. The bound is far above the
+    // frame of most large functions, and the largest real frames measured are little more than half of it: at this
+    // limit one takes under 48 KB of the 128 KB a look at the thread's stack finds free (see WasmStore on the host
+    // stack), which leaves room for the store's own methods, a host function, a trap and the throwing of it.
+    private static readonly int MaxFrameBytes = Environment.Is64BitProcess ? 80 * 1024 : 32 * 1024;
 
     // What the bound may grow by for each value moved out of line (see EmitDueBlocks), and for the block itself.
     private const int MovedFrameBytes = 128;

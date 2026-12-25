@@ -230,6 +230,14 @@ internal static class FrameCases
             }
         }
 
+        // The largest real frame found: thousands of operand locals in the same few slots, a stack of each type in
+        // turn, and then many switches. At the larger count it is past the limit and stays interpreted.
+        string deep = string.Concat(Types.Select(t => Times(Get(t), 460) + Times("drop ", 460)));
+        foreach (int count in (int[])[3000, 1500])
+        {
+            Compile(output, $"deep switches x{count}", Module("deep", deep + Times("(block (br_table 0 (local.get 1))) ", count)), loop: -1);
+        }
+
         Mix(output, shapes, seeds: 60);
     }
 
