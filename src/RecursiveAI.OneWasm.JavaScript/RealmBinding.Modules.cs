@@ -105,22 +105,32 @@ internal sealed partial class RealmBinding
     private WasmModule CompileNow(byte[] bytes) =>
         WasmModule.CompileOwned(bytes, _engine.Limits, ScriptFeatures, _engine.Store.Checkpoint, onThisThread: true);
 
+    // Nothing waits for the module of an engine that was terminated or dropped. Its wall clock, its Interrupt and
+    // cancellation end a run of script and leave the engine usable, and the host cannot ask about them from
+    // another thread.
+    private static Func<bool> Abandoned(WeakReference<ScriptEngine> engine) =>
+        () => !engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated;
+
     // Static, so that the work on the pool thread cannot hold the realm: a host that abandons a page while a
     // compile runs must be able to let all of it go. A lambda beside one that uses this object would share its
     // captures, and with them this object.
     private static Func<Task<object>> StartCompile(
         byte[] bytes, WasmLimits limits, WeakReference<ScriptEngine> engine) => () => Task.Run<object>(() =>
     {
+        Func<bool> abandoned = Abandoned(engine);
+        void Look()
+        {
+            if (abandoned())
+            {
+                throw new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated.");
+            }
+        }
+
         try
         {
-            // Nothing waits for the module of an engine that was terminated or dropped.
-            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures, () =>
-            {
-                if (!engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated)
-                {
-                    throw new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated.");
-                }
-            });
+            // Also before anything is read: the pool may get to it long after it was asked for.
+            Look();
+            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures, Look);
         }
         catch (WasmException error)
         {

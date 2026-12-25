@@ -86,7 +86,9 @@ internal sealed partial class RealmBinding
             throw CompileError($"{member}: {refusal}");
         }
 
-        var sink = new WasmStreamingSink(_realm, body, new WasmStreamingCompiler(_engine.Limits, ScriptFeatures));
+        var compiler = new WasmStreamingCompiler(
+            _engine.Limits, ScriptFeatures, abandoned: Abandoned(new WeakReference<ScriptEngine>(_realm.Engine)));
+        var sink = new WasmStreamingSink(_realm, body, compiler);
         try
         {
             // The module resolves the caller's promise from here and the bridge's gets nothing, so that script sees

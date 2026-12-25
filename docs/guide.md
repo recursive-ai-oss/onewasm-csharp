@@ -409,6 +409,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   `CompileError`.
 - OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, and `new
   WebAssembly.Module` and `validate` while script waits for them. They are looked at every 500,000 units of work.
+  `Terminate` also stops the threads that compile for `compile`, `instantiate` and the streaming functions; after
+  the other three, which leave the engine usable, they finish their module.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.

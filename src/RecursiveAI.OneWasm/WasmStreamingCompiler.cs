@@ -24,6 +24,11 @@ public sealed class WasmStreamingCompiler
     private readonly CancellationTokenRegistration _registration;
     private readonly TaskCompletionSource<WasmModule> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    // What the work on the pool looks at, so that it stops soon after nothing wants the module.
+    private readonly Func<bool>? _abandoned;
+    private readonly Action _poll;
+    private volatile bool _cancelled;
+
     // The bytes so far. A longer array takes this one's place as they arrive; no size the module declares
     // is ever allocated.
     private byte[] _bytes = [];
@@ -52,12 +57,16 @@ public sealed class WasmStreamingCompiler
     /// <param name="limits">Bounds on the module; <see cref="WasmLimits.Default"/> when null.</param>
     /// <param name="cancellationToken">Cancels the compile, as <see cref="Cancel"/> does.</param>
     public WasmStreamingCompiler(WasmLimits? limits = null, CancellationToken cancellationToken = default)
-        : this(limits, WasmFeatures.All, cancellationToken)
+        : this(limits, WasmFeatures.All, cancellationToken: cancellationToken)
     {
     }
 
-    internal WasmStreamingCompiler(WasmLimits? limits, WasmFeatures features, CancellationToken cancellationToken = default)
+    internal WasmStreamingCompiler(
+        WasmLimits? limits, WasmFeatures features, Func<bool>? abandoned = null,
+        CancellationToken cancellationToken = default)
     {
+        _abandoned = abandoned;
+        _poll = Poll;
         _limits = limits ?? WasmLimits.Default;
         _features = features;
         _cancellationToken = cancellationToken;
@@ -145,9 +154,13 @@ public sealed class WasmStreamingCompiler
         return _result.Task;
     }
 
-    /// <summary>Gives the compile up and lets go of the bytes. Does nothing once the result is decided.</summary>
+    /// <summary>
+    /// Gives the compile up and lets go of the bytes: threads still checking them stop soon after. Does not change a
+    /// result already decided.
+    /// </summary>
     public void Cancel()
     {
+        _cancelled = true;
         lock (_gate)
         {
             Release();
@@ -180,6 +193,15 @@ public sealed class WasmStreamingCompiler
 
         bytes.CopyTo(_bytes.AsSpan(_length));
         _length = needed;
+    }
+
+    // Thrown through the walk of a body, and through the second pass over the whole module.
+    private void Poll()
+    {
+        if (_cancelled || _abandoned?.Invoke() == true)
+        {
+            throw new OperationCanceledException();
+        }
     }
 
     // Under the lock.
@@ -248,9 +270,13 @@ public sealed class WasmStreamingCompiler
                     var sink = default(EmptySink);
                     foreach (int function in batch)
                     {
-                        walker.Body(function, ref sink, _cancellationToken);
+                        walker.Body(function, ref sink, _cancellationToken, _poll);
                     }
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                Cancel();
             }
             catch (Exception)
             {
@@ -314,6 +340,7 @@ public sealed class WasmStreamingCompiler
         _registration.Dispose();
         try
         {
+            Poll();
             _cancellationToken.ThrowIfCancellationRequested();
 
             // The module keeps an array of exactly its own length.
@@ -355,6 +382,6 @@ public sealed class WasmStreamingCompiler
         }
 
         CompiledWhole = true;
-        return WasmModule.Build(bytes, _limits, _features, _cancellationToken);
+        return WasmModule.Build(bytes, _limits, _features, _cancellationToken, _poll);
     }
 }
