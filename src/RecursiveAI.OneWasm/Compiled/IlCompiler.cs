@@ -21,14 +21,10 @@ internal sealed class IlCompiler
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
 
-    // A call goes into compiled code only when TryEnsureSufficientExecutionStack has found room, 128 KB of it on
-    // 64-bit. A frame may take half; the rest is for what it calls before the next look: the store's own
-    // methods, a compilation, a trap and its unwinding. A function whose frame could be larger stays interpreted.
-    private const int MaxFrameBytes = 64 * 1024;
-
-    // How much more than the bound on its frame a method tells the store it takes: the store looks at the real
-    // stack each time these add up, so a generous figure costs little and allows for what the bound misses.
-    internal const int StackFactor = 2;
+    // A function whose frame may be larger than this by the bound stays interpreted: half of what a look at the
+    // thread's stack finds free (see WasmStore on the host stack), so that the frame fits and there is as much
+    // again for the store's own methods, a host function, a trap and the throwing of it.
+    private static readonly int MaxFrameBytes = Environment.Is64BitProcess ? 64 * 1024 : 32 * 1024;
 
     // What the bound may grow by for each value moved out of line (see EmitDueBlocks), and for the block itself.
     private const int MovedFrameBytes = 128;
@@ -207,7 +203,7 @@ internal sealed class IlCompiler
 
         // A direct method carries what its frame may come to as a constant, so as to keep no register for it. That
         // is known once it has been emitted, so it is emitted again with it: the same IL but for the constant.
-        if (compiler?._delegateType is not null && compiler._il.FrameBytes <= MaxFrameBytes)
+        if (compiler?._delegateType is not null && compiler._il.FrameBound <= MaxFrameBytes)
         {
             compiler = Emit(module, functionIndex, code, loop, maxIl, compiler.StackBytes);
         }
@@ -237,18 +233,20 @@ internal sealed class IlCompiler
 
     private CompiledBody? Finish()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
+        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
         {
             return null;
         }
 
         // The method's own, before the entry's locals and calls are counted with it.
         int stackBytes = StackBytes;
+        long figure = _il.SimpleFigure;
+        long bound = _il.FrameBound;
         if (_delegateType is null)
         {
             var alone = _method.CreateDelegate<CompiledMethod>();
             alone(null!, null!, 0);
-            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes);
+            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes, figure, bound);
         }
 
         // The interpreter and the host enter through a method that takes the arguments from the frame.
@@ -263,7 +261,7 @@ internal sealed class IlCompiler
         direct.DynamicInvoke(nothing);
         var method = entry.CreateDelegate<CompiledMethod>(Closure);
         method(null!, null!, 0);
-        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes);
+        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes, figure, bound);
     }
 
     private void EmitCall(MethodInfo method) => _il.Emit(OpCodes.Call, method);
@@ -282,12 +280,16 @@ internal sealed class IlCompiler
         return local;
     }
 
-    // What the method tells the store its frame takes.
-    private int StackBytes => (int)(StackFactor * _il.FrameBytes);
+    // What the method tells the store its frame takes. A small function says its simple figure, which the store
+    // relies on. Any other says more than SmallFrame, which makes it look on every call, and twice its bound is
+    // what the store's budgets count it as.
+    private int StackBytes => _il.SimpleFigure <= CompiledBody.SmallFrame
+        ? (int)_il.SimpleFigure
+        : (int)Math.Max(2 * _il.FrameBound, CompiledBody.SmallFrame + 1);
 
     private void CheckSize()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
+        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
         {
             throw new LeftInterpretedException();
         }
@@ -534,7 +536,7 @@ internal sealed class IlCompiler
             int after = _turning.Count - index - 1;
             bool move = values <= MaxMovedPerLoop && values <= left
                 && _il.ILOffset + (values * MovedBytes) + ((after + 1) * DueBytes) + EntryBytes <= _maxIl
-                && _il.FrameBytes + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
+                && _il.FrameBound + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
             left -= move ? values : 0;
             _il.MarkLabel(loop.Due);
             if (move)

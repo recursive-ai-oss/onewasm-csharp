@@ -25,11 +25,11 @@ internal static class FrameCases
 
     private static string Times(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
 
-    // Name, the module's other fields, one repetition, and what goes around them all.
-    private static IEnumerable<(string Name, string Fields, string Once, string Before, string After)> Shapes()
+    // Name, one repetition, and what goes around them all. What they refer to is in Fields.
+    private static IEnumerable<(string Name, string Once, string Before, string After)> Shapes()
     {
-        (string, string, string, string, string) Plain(string name, string once, string fields = "") => (name, fields, once, "", "");
-        (string, string, string, string, string) Operation(string name, string result, params string[] operands) =>
+        (string, string, string, string) Plain(string name, string once) => (name, once, "", "");
+        (string, string, string, string) Operation(string name, string result, params string[] operands) =>
             Plain(name, $"{Gets(operands)}{name} {Set(result)}");
 
         foreach (string t in (string[])["i32", "i64"])
@@ -104,102 +104,191 @@ internal static class FrameCases
         yield return Plain("nan", $"f32.const nan:0x200001 {Set("f32")}f64.const nan:0x4000000000001 {Set("f64")}");
         foreach (string t in Types)
         {
-            string zero = t == "funcref" ? "ref.null func" : t == "externref" ? "ref.null extern" : $"{t}.const 0";
-            yield return Plain($"global {t}", "(global.set 0 (global.get 0)) ", $"(global (mut {t}) ({zero}))");
+            yield return Plain($"global {t}", $"(global.set $g_{t} (global.get $g_{t})) ");
             yield return Plain($"select {t}", $"{Get(t)}{Get(t)}(local.get 1) (select (result {t})) {Set(t)}");
         }
 
-        yield return Plain("ref", "(local.set 5 (ref.func 0)) (local.set 1 (ref.is_null (local.get 5))) (local.set 5 (ref.null func)) ", "(elem declare func 0)");
-        const string Table = "(table 4 funcref) (elem func 0)";
-        yield return Plain("table.get", $"(table.get 0 (local.get 1)) {Set("funcref")}", Table);
-        yield return Plain("table.set", "(table.set 0 (local.get 1) (local.get 5)) ", Table);
-        yield return Plain("table.size", "table.size 0 local.set 1 ", Table);
-        yield return Plain("table.grow", "(table.grow 0 (local.get 5) (local.get 1)) local.set 1 ", Table);
-        yield return Plain("table.fill", "(table.fill 0 (local.get 1) (local.get 5) (local.get 1)) ", Table);
-        yield return Plain("table.copy", "(table.copy (local.get 1) (local.get 1) (local.get 1)) ", Table);
-        yield return Plain("table.init", "(table.init 0 0 (local.get 1) (local.get 1) (local.get 1)) ", Table);
-        yield return Plain("elem.drop", "elem.drop 0 ", Table);
+        yield return Plain("ref", "(local.set 5 (ref.func 0)) (local.set 1 (ref.is_null (local.get 5))) (local.set 5 (ref.null func)) ");
+        yield return Plain("table.get", $"(table.get 0 (local.get 1)) {Set("funcref")}");
+        yield return Plain("table.set", "(table.set 0 (local.get 1) (local.get 5)) ");
+        yield return Plain("table.size", "table.size 0 local.set 1 ");
+        yield return Plain("table.grow", "(table.grow 0 (local.get 5) (local.get 1)) local.set 1 ");
+        yield return Plain("table.fill", "(table.fill 0 (local.get 1) (local.get 5) (local.get 1)) ");
+        yield return Plain("table.copy", "(table.copy (local.get 1) (local.get 1) (local.get 1)) ");
+        yield return Plain("table.init", "(table.init 0 0 (local.get 1) (local.get 1) (local.get 1)) ");
+        yield return Plain("elem.drop", "elem.drop 0 ");
         yield return Plain("memory.size", "memory.size local.set 1 ");
         yield return Plain("memory.grow", "(memory.grow (local.get 1)) local.set 1 ");
         yield return Plain("memory.copy", "(memory.copy (local.get 1) (local.get 1) (local.get 1)) ");
         yield return Plain("memory.fill", "(memory.fill (local.get 1) (local.get 1) (local.get 1)) ");
-        yield return Plain("memory.init", "(memory.init 0 (local.get 1) (local.get 1) (local.get 1)) ", "(data \"x\")");
-        yield return Plain("data.drop", "data.drop 0 ", "(data \"x\")");
+        yield return Plain("memory.init", "(memory.init 0 (local.get 1) (local.get 1) (local.get 1)) ");
+        yield return Plain("data.drop", "data.drop 0 ");
         yield return Plain("unreachable", "(if (local.get 1) (then unreachable)) ");
 
-        // Calls: by what is passed and returned, directly or not, and too many parameters for a direct method.
-        foreach ((string name, int parameters, string[] from, string[] results) in ((string, int, string[], string[])[])
-            [
-                ("none", 0, Types, []), ("one", 1, Types, ["f32"]), ("mixed", 13, Types, ["f64"]),
-                ("floats", 13, ["f32", "f64"], ["i32"]), ("wide", 50, ["funcref", "externref"], []),
-                ("numbers", 50, ["i32", "i64", "f32", "f64"], []), ("results", 0, Types, ["f32", "f64", "funcref", "f32", "f64", "i64"]),
-            ])
+        foreach ((string name, string[] passed, string[] results) in Signatures)
         {
-            string[] passed = [.. Enumerable.Range(0, parameters).Select(i => from[i % from.Length])];
-            string type = $"(type $t (func (param {string.Join(' ', passed)}) (result {string.Join(' ', results)})))";
-            string fields = $"{type} (func $g (type $t) unreachable) (table 1 funcref) (elem (i32.const 0) $g)";
             string drops = Times("drop ", results.Length);
-            yield return Plain($"call {name}", $"{Gets(passed)}(call $g) {drops}", fields);
-            yield return Plain($"call_indirect {name}", $"{Gets(passed)}(call_indirect (type $t) (local.get 1)) {drops}", fields);
+            yield return Plain($"call {name}", $"{Gets(passed)}(call $g_{name}) {drops}");
+            yield return Plain($"call_indirect {name}", $"{Gets(passed)}(call_indirect (type $t_{name}) (local.get 1)) {drops}");
         }
+
+        // Switches, whose targets the .NET compiler cannot fold into one another: a default alone, the costliest by
+        // far for what is emitted, and several that differ.
+        yield return Plain("switch default", "(block (br_table 0 (local.get 1))) ");
+        yield return Plain("switch two", "(block (block (br_table 0 1 (local.get 1))) (local.set 1 (i32.const 0))) ");
+        yield return Plain("switch many", $"{Times("(block ", 9)}(br_table 0 1 2 3 4 5 6 7 8 (local.get 1)) {Times(") (local.set 1 (i32.const 0)) ", 9)}");
+        yield return Plain("switch loop", "(block (loop (br_table 0 1 (local.get 1)))) ");
 
         // Values carried by branches, out of blocks and around loops.
         foreach ((string name, string[] carried) in ((string, string[])[])[("few", ["f32", "f64"]), ("many", [.. Times("ifdr", 5).Select(c => c switch { 'i' => "i32", 'f' => "f32", 'd' => "f64", _ => "funcref" })])])
         {
             string results = $"(result {string.Join(' ', carried)})";
             string drops = Times("drop ", carried.Length);
-            yield return ("br_if " + name, "", "(br_if 0 (local.get 1)) ", $"(block {results} i32.const 0 {Gets(carried)}", $"(br 0)) {drops}");
+            yield return ("br_if " + name, "(br_if 0 (local.get 1)) ", $"(block {results} i32.const 0 {Gets(carried)}", $"(br 0)) {drops}");
             yield return Plain("br_table " + name, $"(block {results} i32.const 0 {Gets(carried)}(br_table 0 0 0 (local.get 1))) {drops}");
             yield return Plain("block " + name, $"{Gets(carried)}(block (param {string.Join(' ', carried)}) {results}) {drops}");
-            yield return ("loop " + name, "", "(loop (br_if 0 (local.get 1))) ", Gets(carried), drops);
+            yield return ("loop " + name, "(loop (br_if 0 (local.get 1))) ", Gets(carried), drops);
             yield return Plain("if " + name, $"(if {results} (local.get 1) (then {Gets(carried)}) (else {Gets(carried)})) {drops}");
         }
 
         // The function's own results, which every branch to its end carries.
-        yield return ("return many", "", $"(br_if 1 (local.get 1)) {Times("nop ", 90)}", "", "");
-        yield return ("operands", "", Get("f64"), "", "");
+        yield return Plain("return many", $"(br_if 1 (local.get 1)) {Times("nop ", 90)}");
+        yield return Plain("operands", Get("f64"));
     }
 
-    private static string Module(string name, string fields, string body)
+    // Calls by what is passed and returned: the last three have no direct method.
+    private static (string Name, string[] Passed, string[] Results)[] Signatures =>
+    [
+        Signature("none", 0, Types, []), Signature("one", 1, Types, ["f32"]), Signature("mixed", 13, Types, ["f64"]),
+        Signature("floats", 13, ["f32", "f64"], ["i32"]), Signature("wide", 50, ["funcref", "externref"], []),
+        Signature("numbers", 50, ["i32", "i64", "f32", "f64"], []),
+        Signature("results", 0, Types, ["f32", "f64", "funcref", "f32", "f64", "i64"]),
+    ];
+
+    // Stacks of so many operands, and so many repetitions, that the mixed cases choose among.
+    private static readonly int[] Depths = [0, 0, 100, 170, 300];
+    private static readonly int[] Repetitions = [50, 300, 1000, 2500];
+
+    // So many parameters, of these types in turn.
+    private static (string Name, string[] Passed, string[] Results) Signature(string name, int parameters, string[] from, string[] results) =>
+        (name, [.. Enumerable.Range(0, parameters).Select(i => from[i % from.Length])], results);
+
+    // Everything any shape refers to.
+    private static string Fields()
     {
-        string results = name == "return many" ? string.Join(' ', Enumerable.Repeat("f32 f64 funcref", 8)) : "i32";
-        if (name == "return many")
+        var fields = new System.Text.StringBuilder("(memory 1) (data \"x\") (table 4 funcref) (elem func 0) (elem declare func 0) (func $first) ");
+        foreach (string t in Types)
         {
-            string all = string.Concat(Enumerable.Repeat(Gets(["f32", "f64", "funcref"]), 8));
-            body = $"{all}{body}{Times("drop ", 24)}";
+            string zero = t == "funcref" ? "ref.null func" : t == "externref" ? "ref.null extern" : $"{t}.const 0";
+            fields.Append(CultureInfo.InvariantCulture, $"(global $g_{t} (mut {t}) ({zero})) ");
         }
 
-        string last = name == "return many" ? "unreachable" : "local.get 1";
-        return $"(module (memory 1) (func $first) {fields} (func (export \"f\") (param i32) (result {results}) (local {string.Join(' ', Types)}) (if (local.get 0) (then {body})) {last}))";
+        foreach ((string name, string[] passed, string[] results) in Signatures)
+        {
+            fields.Append(CultureInfo.InvariantCulture, $"(type $t_{name} (func (param {string.Join(' ', passed)}) (result {string.Join(' ', results)}))) (func $g_{name} (type $t_{name}) unreachable) ");
+        }
+
+        return fields.ToString();
     }
 
-    /// <summary>Compiles every case, and writes its name and the bound on its frame, in the order compiled.</summary>
+    // Besides one of each type, the function has so many f32 locals, all alive around any loop.
+    private static string Module(string results, string body, string last) =>
+        $"(module {Fields()}(func (export \"f\") (param i32) (result {results}) (local {string.Join(' ', Types)} {Times("f32 ", 23)}) (if (local.get 0) (then {body})) {last}))";
+
+    private static string Module(string name, string body)
+    {
+        if (name != "return many")
+        {
+            return Module("i32", body, "local.get 1");
+        }
+
+        // The function's own results, hundreds of them, which every branch to its end carries.
+        string[] results = [.. Enumerable.Range(0, 300).Select(i => Types[i % 3 + 2])];
+        return Module(string.Join(' ', results), $"{Gets(results)}{body}{Times("drop ", results.Length)}", "unreachable");
+    }
+
+    /// <summary>
+    /// Compiles every case, and writes the two figures for its frame and its name, in the order compiled.
+    /// </summary>
     public static void Run(TextWriter output)
     {
-        foreach ((string name, string fields, string once, string before, string after) in Shapes())
+        (string Name, string Once, string Before, string After)[] shapes = [.. Shapes()];
+        foreach ((string name, string once, string before, string after) in shapes)
         {
-            foreach (int count in (ReadOnlySpan<int>)[1500, 300, 40])
+            // Past 1500 only switches, which need the .NET compiler's unoptimised mode to show their cost.
+            foreach (int count in name.StartsWith("switch", StringComparison.Ordinal) ? (int[])[2500, 1500, 300, 40, 5] : [1500, 300, 40, 5])
             {
                 // As many operands as a frame has room for. The nops add to the function's size, which the IL of a
-                // call with little to pass would otherwise outgrow.
-                string body = name == "operands"
-                    ? Times(once, count / 4) + Times("drop ", count / 4)
-                    : before + Times(once + "nop nop nop nop ", count) + after;
-                Compile(output, $"{name} x{count}", Module(name, fields, body), loop: -1);
+                // call with little to pass would otherwise outgrow. Each of the returns carries hundreds of values.
+                string body = name == "operands" ? Times(once, count / 4) + Times("drop ", count / 4)
+                    : before + Times(once + "nop nop nop nop ", name == "return many" ? count / 30 : count) + after;
+                Compile(output, $"{name} x{count}", Module(name, body), loop: -1);
                 if (name.StartsWith("loop", StringComparison.Ordinal))
                 {
-                    Compile(output, $"{name} x{count} from a loop", Module(name, fields, body), loop: 0);
+                    Compile(output, $"{name} x{count} from a loop", Module(name, body), loop: 0);
+                }
+            }
+        }
+
+        Mix(output, shapes, seeds: 60);
+    }
+
+    // Shapes nobody thought of: a few of the above at random, repeated in any order, sometimes after stacks of each
+    // type that use up the locals the .NET compiler tracks, sometimes in a loop. ONEWASM_FRAME_SEEDS=from,to runs
+    // other seeds than the test's own.
+    private static void Mix(TextWriter output, (string Name, string Once, string Before, string After)[] shapes, int seeds)
+    {
+        int from = 0;
+        if (Environment.GetEnvironmentVariable("ONEWASM_FRAME_SEEDS") is { Length: > 0 } range)
+        {
+            string[] parts = range.Split(',');
+            from = int.Parse(parts[0], CultureInfo.InvariantCulture);
+            seeds = int.Parse(parts[1], CultureInfo.InvariantCulture) - from;
+        }
+
+        shapes = [.. shapes.Where(s => s.Name is not ("operands" or "return many"))];
+        var switches = shapes.Where(s => s.Name.StartsWith("switch", StringComparison.Ordinal)).ToArray();
+        for (int seed = from; seed < from + seeds; seed++)
+        {
+            var random = new Random(seed);
+            var picked = new (string Name, string Once, string Before, string After)[1 + random.Next(5)];
+            for (int i = 0; i < picked.Length; i++)
+            {
+                var among = random.Next(4) == 0 ? switches : shapes;
+                picked[i] = among[random.Next(among.Length)];
+            }
+
+            int depth = Depths[random.Next(Depths.Length)];
+            string tracked = string.Concat(Types.Select(t => Times(Get(t), depth) + Times("drop ", depth)));
+            bool loop = random.Next(3) == 0;
+            string[] once = [.. Enumerable.Range(0, Repetitions[random.Next(Repetitions.Length)])
+                .Select(_ => picked[random.Next(picked.Length)])
+                .Select(s => $"{s.Before}{s.Once}{s.After}nop nop ")];
+
+            // Fewer, until it is small enough to be compiled.
+            for (int count = once.Length; count > 0; count /= 2)
+            {
+                string body = tracked + string.Concat(once.Take(count));
+                string text = Module("mix", loop ? $"(loop {body}(br_if 0 (local.get 0)))" : body);
+                if (Compile(output, $"mix {seed} x{count}", text, loop: -1))
+                {
+                    if (loop)
+                    {
+                        Compile(output, $"mix {seed} x{count} from a loop", text, loop: 0);
+                    }
+
+                    break;
                 }
             }
         }
     }
 
-    private static void Compile(TextWriter output, string name, string text, int loop)
+    private static bool Compile(TextWriter output, string name, string text, int loop)
     {
         WasmModule module = WasmModule.Compile(WasmText.ToBinary(text));
         int function = module.Data.FunctionTypes.Length - 1;
         CompiledBody? body = IlCompiler.Compile(module.Data, function, Translator.Translate(module.Data, function), loop);
-        int bound = body is null ? 0 : body.StackBytes / IlCompiler.StackFactor;
-        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{bound}\t{name}"));
+        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{body?.SimpleFigure ?? 0}\t{body?.FrameBound ?? 0}\t{name}"));
+        return body is not null;
     }
 }

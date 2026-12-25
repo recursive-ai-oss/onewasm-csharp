@@ -6,13 +6,14 @@ using System.Text.RegularExpressions;
 namespace RecursiveAI.OneWasm.Tests.Compiled;
 
 /// <summary>
-/// No frame of a compiled method may be larger than the compiler's bound on it: the store looks at the thread's
-/// stack by that bound. The frames are read from the .NET compiler's own listing, in a process of its own.
+/// No frame of a compiled method may be larger than either of the compiler's figures for it: the store lets small
+/// functions go without a look at the thread's stack by the simple one, and the other decides which functions are
+/// compiled. The frames are read from the .NET compiler's own listing, in a process of its own.
 /// </summary>
 public partial class FrameTests
 {
     [Fact]
-    public void NoFrameIsLargerThanItsBound()
+    public void NoFrameIsLargerThanItsFigures()
     {
         Assert.SkipUnless(RuntimeInformation.ProcessArchitecture == Architecture.X64, "Reads x64 listings.");
         string listing = Path.GetTempFileName();
@@ -22,21 +23,23 @@ public partial class FrameTests
                 (FrameCases.Variable, "1"), ("DOTNET_JitDisasm", "wasm"), ("DOTNET_JitStdOutFile", listing));
             Assert.True(output is not null, $"The process died: {errors}");
 
-            (int Bound, string Name)[] cases = [.. output!.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            (int Figure, int Bound, string Name)[] cases = [.. output!.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => line.Trim().Split('\t'))
-                .Select(parts => (int.Parse(parts[0], CultureInfo.InvariantCulture), parts[1]))];
-            (int Bound, string Name)[] compiled = [.. cases.Where(c => c.Bound > 0)];
+                .Select(parts => (int.Parse(parts[0], CultureInfo.InvariantCulture), int.Parse(parts[1], CultureInfo.InvariantCulture), parts[2]))];
+            (int Figure, int Bound, string Name)[] compiled = [.. cases.Where(c => c.Bound > 0)];
             List<int> frames = Frames(File.ReadLines(listing));
             Assert.Equal(compiled.Length, frames.Count);
 
             // Every shape is compiled at one of its sizes at least.
-            Assert.Empty(cases.GroupBy(c => Size().Replace(c.Name, "")).Where(g => g.All(c => c.Bound == 0)).Select(g => g.Key));
-            Assert.Empty(compiled.Zip(frames).Where(p => p.Second > p.First.Bound)
-                .Select(p => $"{p.First.Name}: frame {p.Second}, bound {p.First.Bound}"));
+            Assert.Empty(cases.Where(c => !c.Name.StartsWith("mix", StringComparison.Ordinal))
+                .GroupBy(c => Size().Replace(c.Name, "")).Where(g => g.All(c => c.Bound == 0)).Select(g => g.Key));
+            var both = compiled.Zip(frames, (c, frame) => (c.Name, c.Figure, c.Bound, Frame: frame)).ToArray();
+            Assert.Empty(both.Where(c => c.Frame > c.Bound || c.Frame > c.Figure)
+                .Select(c => $"{c.Name}: frame {c.Frame}, figure {c.Figure}, bound {c.Bound}"));
             if (Environment.GetEnvironmentVariable("ONEWASM_FRAME_REPORT") is { Length: > 0 } report)
             {
-                File.WriteAllLines(report, compiled.Zip(frames).OrderByDescending(p => (double)p.Second / p.First.Bound)
-                    .Select(p => string.Create(CultureInfo.InvariantCulture, $"{(double)p.Second / p.First.Bound:F2}\t{p.Second}\t{p.First.Bound}\t{p.First.Name}")));
+                File.WriteAllLines(report, both.Select(c => string.Create(CultureInfo.InvariantCulture,
+                    $"{(double)c.Frame / c.Bound:F2}\t{(double)c.Frame / c.Figure:F2}\t{c.Frame}\t{c.Figure}\t{c.Bound}\t{c.Name}")));
             }
         }
         finally

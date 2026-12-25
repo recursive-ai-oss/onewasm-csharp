@@ -42,6 +42,8 @@ internal static class StackCases
             "stack" => Times(Times("local.get 3", 450) + "call $leaf" + Times(" drop", 450), count),
             "globals" => Times("(global.set $f (global.get $f)) (global.set $d (global.get $d))", count),
             "loads" => Times("(local.set 4 (f64.load (local.get 0))) (local.set 3 (f32.load (local.get 0)))", count),
+            // A temporary for each switch, in a frame with little else.
+            "switches" or "window" => Times("(block (br_table 0 (local.get 0)))", count),
             _ => throw new ArgumentException(shape),
         };
     }
@@ -105,6 +107,11 @@ internal static class StackCases
         bool trap = parts[5] == "trap";
         int depth = host ? 100 : 5000;
         string outcome = "";
+        if (shape == "window")
+        {
+            return Window(count, mode, kilobytes);
+        }
+
         var thread = new Thread(() => outcome = Recurse(), kilobytes * 1024);
         thread.Start();
         thread.Join();
@@ -160,6 +167,50 @@ internal static class StackCases
                 return $"limit {error.Kind}";
             }
         }
+    }
+
+    // A small recursion down to near the end of the stack; there a function with a large figure and a small frame,
+    // which once let what came after it go without a look for a long way; then recursion through large frames.
+    // From each of many depths, so that some end right where a look still finds room.
+    private static string Window(int count, WasmExecutionMode mode, int kilobytes)
+    {
+        string Times(string text, int n) => string.Concat(Enumerable.Repeat(text + " ", n));
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module (global $never (mut i32) (i32.const 0))
+              (func $thin (export "thin") (param i32)
+                (if (global.get $never) (then {Times("(if (global.get $never) (then unreachable))", 426)}))
+                (if (local.get 0) (then (call $thin (i32.sub (local.get 0) (i32.const 1))))))
+              (func $large (export "large") (param i32)
+                (if (global.get $never) (then {Body("window", count)}))
+                (if (local.get 0) (then (call $large (i32.sub (local.get 0) (i32.const 1))))))
+              (func $base (export "base") (param i32)
+                (if (local.get 0) (then (call $base (i32.sub (local.get 0) (i32.const 1))))
+                  (else (call $thin (i32.const 1)) (call $large (i32.const 40))))))
+            """));
+        int limits = 0;
+        for (int depth = 0; depth < 3600; depth += 5)
+        {
+            var thread = new Thread(() =>
+            {
+                var store = new WasmStore { ExecutionMode = mode };
+                WasmInstance instance = store.Instantiate(module);
+                try
+                {
+                    instance.GetFunction("thin").Invoke(0);
+                    instance.GetFunction("large").Invoke(1);
+                    instance.GetFunction("base").Invoke(0);
+                    instance.GetFunction("base").Invoke(depth);
+                }
+                catch (WasmLimitException)
+                {
+                    limits++;
+                }
+            }, kilobytes * 1024);
+            thread.Start();
+            thread.Join();
+        }
+
+        return limits < 720 ? "7 swept" : "limit CallDepth";
     }
 
     /// <summary>Runs a case in a process of its own; null when that process died, with what it wrote.</summary>
