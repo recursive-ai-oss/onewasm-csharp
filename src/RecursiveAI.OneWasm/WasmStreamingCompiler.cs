@@ -43,6 +43,12 @@ public sealed class WasmStreamingCompiler
     // Set once nothing more is wanted: the result is decided, or is being made.
     private bool _closed;
 
+    /// <summary>
+    /// Whether a turn would find nothing to do, now or later: asked of a compile that has turns waiting, which only
+    /// being given up or refused closes. Read without the lock, so it may be late.
+    /// </summary>
+    internal bool Closed => Volatile.Read(ref _closed);
+
     // Something is wrong with the module; compiling it whole, at the end, says what.
     private bool _failed;
 

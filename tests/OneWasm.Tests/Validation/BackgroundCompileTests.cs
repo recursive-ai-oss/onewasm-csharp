@@ -169,6 +169,53 @@ public sealed class BackgroundCompileTests
         }
     }
 
+    [Fact]
+    public async Task CompilesGivenUpWhileTheyWaitLeaveTheQueue()
+    {
+        var owner = new CompileOwner();
+        using var release = new ManualResetEventSlim();
+        var wanted = new List<Task<WasmModule>>();
+
+        // These hold all of the owner's threads, so that what follows only waits.
+        for (int i = 0; i < CompileScheduler.Limit; i++)
+        {
+            wanted.Add(Compile(owner, () =>
+            {
+                release.Wait(Test);
+                return false;
+            }));
+        }
+
+        int waiting;
+        try
+        {
+            for (int i = 0; i < 10_000; i++)
+            {
+                if (i % 100 == 0)
+                {
+                    wanted.Add(Compile(owner));
+                }
+
+                using var source = new CancellationTokenSource();
+                Task<WasmModule> given = WasmStreamingCompiler.CompileOwnedAsync(
+                    [0, 97, 115, 109, 1, 0, 0, 0], WasmLimits.Default, WasmFeatures.All, source.Token, owner: owner);
+                source.Cancel();
+                Assert.True(given.IsCanceled);
+            }
+
+            waiting = CompileScheduler.Waiting(owner);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await Task.WhenAll(wanted).WaitAsync(TimeSpan.FromSeconds(60), Test);
+
+        // A hundred of those waiting were still wanted.
+        Assert.InRange(waiting, 100, 300);
+    }
+
     // One function of one try_table, whose function type gives a thousand values: every clause hands them to the
     // function's label. A last clause may be added, whose bytes are given.
     private static byte[] TryTable(int clauses, params byte[] last)

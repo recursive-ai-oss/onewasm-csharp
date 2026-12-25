@@ -9,6 +9,10 @@ internal sealed class CompileOwner
     // scheduler's lock only.
     internal readonly PriorityQueue<WasmStreamingCompiler, long> Turns = new();
 
+    // How many turns may wait before those of closed compiles are swept out.
+    internal int SweepAt = FirstSweep;
+    internal const int FirstSweep = 64;
+
     // The compiles it has asked for, which numbers them.
     internal long Made;
     internal int Running;
@@ -77,8 +81,34 @@ internal static class CompileScheduler
         {
             Ready.AddLast(owner);
         }
+        else if (owner.Turns.Count >= owner.SweepAt)
+        {
+            Sweep(owner);
+        }
 
         owner.Turns.Enqueue(compiler, compiler.Priority);
+    }
+
+    // A compile given up while it waits leaves its turns behind, and behind older compiles they would pile up for as
+    // long as those take. Looking again only once the queue has doubled costs each Put a constant on average.
+    private static void Sweep(CompileOwner owner)
+    {
+        var live = new List<(WasmStreamingCompiler, long)>();
+        foreach ((WasmStreamingCompiler compiler, long priority) in owner.Turns.UnorderedItems)
+        {
+            if (!compiler.Closed)
+            {
+                live.Add((compiler, priority));
+            }
+        }
+
+        if (live.Count < owner.Turns.Count)
+        {
+            owner.Turns.Clear();
+            owner.Turns.EnqueueRange(live);
+        }
+
+        owner.SweepAt = Math.Max(CompileOwner.FirstSweep, 2 * live.Count);
     }
 
     private static bool MayRun(CompileOwner owner) => owner.Running == 0 || _running < Limit;
