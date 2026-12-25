@@ -182,8 +182,15 @@ public sealed class WasmModule
     }
 
     /// <summary><see cref="Compile"/> for bytes nothing else holds: the module keeps the array itself.</summary>
-    internal static WasmModule CompileOwned(byte[] bytes, WasmLimits limits, WasmFeatures features) =>
-        bytes.Length > limits.MaxModuleSize ? Compile(bytes, limits) : Build(bytes, limits, features, default);
+    /// <remarks>
+    /// <paramref name="poll"/> is called every so often while function bodies are validated and may throw to stop;
+    /// with <paramref name="onThisThread"/> the calls come at the same places for the same bytes.
+    /// </remarks>
+    internal static WasmModule CompileOwned(
+        byte[] bytes, WasmLimits limits, WasmFeatures features, Action? poll = null, bool onThisThread = false) =>
+        bytes.Length > limits.MaxModuleSize
+            ? Compile(bytes, limits)
+            : Build(bytes, limits, features, default, poll, onThisThread);
 
     private static byte[] Copy(ReadOnlySpan<byte> bytes, WasmLimits limits)
     {
@@ -204,12 +211,14 @@ public sealed class WasmModule
 
     internal static WasmLimitException OutOfMemory() => new(WasmLimitKind.Memory, "Not enough memory to compile the module.");
 
-    internal static WasmModule Build(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
+    internal static WasmModule Build(
+        byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken,
+        Action? poll = null, bool onThisThread = false)
     {
         try
         {
             ModuleData data = ModuleParser.Parse(bytes, limits, features, cancellationToken);
-            ModuleValidator.Validate(data, cancellationToken);
+            ModuleValidator.Validate(data, cancellationToken, poll, onThisThread);
             return new WasmModule(data);
         }
         catch (OutOfMemoryException)

@@ -39,21 +39,26 @@ public sealed partial class WasmStore
 
     private int _hostStack;
 
-    // The host stack direct methods may reach before they look again at how much the thread has left.
+    // The host stack. A look at it is TryEnsureSufficientExecutionStack, which finds 128 KB free in a 64-bit process
+    // and 64 KB in a 32-bit one. Two rules keep compiled code inside it, and neither relies on knowing how large a
+    // frame that is not small will be:
+    // - A function whose simple figure is above CompiledBody.SmallFrame looks on every call, from inside its frame.
+    //   Its frame is there before the look: it is small beside a look (see IlCompiler), so it fits in what the look before left, with room for the interpreter to take over,
+    //   for a trap or a limit to be thrown, and for a host function. One without a direct method is looked at just
+    //   before its frame is made instead, in TryInvoke.
+    // - Small frames are never larger than their estimates, and may go without a look while the estimates stay
+    //   below _hostLimit. It is set by a look that finds further room free (HasRoomToSpare), so that the fallback
+    //   still finds what it asks for, and lowered by every function that is not small.
+
+    // The estimate direct methods may reach before the next such look.
     private int _hostLimit;
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
-    // stay. A look ensures 192 KB: the window, a frame not yet checked (64 KB at most, see IlCompiler) and 48 KB
-    // for what that calls. An estimate may be larger than the window: such a function looks at each call.
-    private const int HostStackStep = 16 * 1024;
-    private const int HostStackWindow = 80 * 1024;
-
-    // The look for room to spare costs microseconds, because it clears the 64 KB it asks for. So compiled frames
-    // may take this much of the estimate without it (a host call made from there still finds what
-    // TryEnsureSufficientExecutionStack ensures), and above that it is made only when the estimate climbs past
-    // where it has already found room, since the host last called in.
-    private const int HostStackUnchecked = 128 * 1024;
-    private int _spareFound;
+    // stay. A look finds 192 KB, 80 KB in a 32-bit process, where both are half: room for the window, a frame not
+    // yet looked at and what that calls.
+    // After a function that is not small, the limit is at most two steps above it.
+    private static readonly int HostStackStep = Environment.Is64BitProcess ? 16 * 1024 : 8 * 1024;
+    private static readonly int HostStackWindow = Environment.Is64BitProcess ? 80 * 1024 : 40 * 1024;
 
     // The most entries at loop headers that one function gets.
     internal const int MaxLoopEntries = 4;
@@ -140,7 +145,7 @@ public sealed partial class WasmStore
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
     private bool TryRunCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        if (!Compiling || instance.Module.Data.SharesMemory)
+        if (!Compiling || instance.Module.Data.SharesMemory || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }
@@ -155,14 +160,11 @@ public sealed partial class WasmStore
         return true;
     }
 
-    // Runs compiled code on behalf of the interpreter or the host, if TryRunCompiled would. An exception of this
-    // store's that leaves it is given back instead of thrown, with the number of compiled frames it left: the
-    // interpreter goes on looking for a handler below them. Compiled frames have none of their own.
-    private bool TryCallCompiled(
-        WasmFunction function, WasmInstance instance, FunctionCode code, int fp, out WasmThrownException? thrown, out int frames)
+    // Runs compiled code on behalf of the interpreter or the host, if TryRunCompiled would. What it raised and
+    // did not catch is left for the caller to see. A module without tags lets it pass as a .NET exception, with
+    // frames still counted.
+    private bool TryCallCompiled(WasmFunction function, WasmInstance instance, FunctionCode code, int fp)
     {
-        thrown = null;
-        frames = 0;
         int depth = _depth;
         int stack = _hostStack;
         try
@@ -171,8 +173,7 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
-            thrown = error;
-            frames = LeaveCompiled(depth, stack);
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             return true;
         }
     }
@@ -305,15 +306,12 @@ public sealed partial class WasmStore
     }
 
     // A loop turn of the interpreter that needs more than counting. True when compiled code has taken the frame
-    // over at the loop's header, the instruction at start, and run the function to its return or to an exception,
-    // given back as by TryCallCompiled.
+    // over at the loop's header, the instruction at start, and run the function to its return, or to something
+    // raised and not caught, as by TryCallCompiled.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool Turn(
-        WasmInstance instance, Instruction[] instructions, int start, int fp, out WasmThrownException? thrown, out int frames)
+    private bool Turn(WasmInstance instance, Instruction[] instructions, int start, int fp)
     {
-        thrown = null;
-        frames = 0;
-        if (_fuel < 0 || _interrupt)
+        if (_fuel < 0 || _terminated)
         {
             Refill();
         }
@@ -323,12 +321,13 @@ public sealed partial class WasmStore
 
         // Terminate or the alarm may have set the flag just before it was cleared.
         Interlocked.MemoryBarrier();
-        if (_interrupt)
+        if (_terminated)
         {
             Refill();
         }
 
-        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code))
+        if (!compiling || instance.Module.Data.SharesMemory || !ByInstructions.TryGetValue(instructions, out FunctionCode? code)
+            || (_suspendable && MayPause(instance, code.FunctionIndex)))
         {
             return false;
         }
@@ -341,8 +340,9 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
-            thrown = error;
-            frames = LeaveCompiled(depth, stack);
+            // The frame stays counted, as after a return.
+            SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
+            _depth = depth;
             return true;
         }
     }
@@ -458,6 +458,17 @@ public sealed partial class WasmStore
             return false;
         }
 
+        // The figure is a constant of the method that calls this, so a small one pays nothing for this.
+        if (stackBytes > CompiledBody.SmallFrame)
+        {
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            {
+                return false;
+            }
+
+            _hostLimit = Math.Min(_hostLimit, stack + (2 * HostStackStep));
+        }
+
         Count(units);
         if (_depth >= _maxCallDepth)
         {
@@ -473,19 +484,9 @@ public sealed partial class WasmStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool MoreHostStack(int stack)
     {
-        if (stack > DirectStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        if (stack > DirectStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack() || !HasRoomToSpare())
         {
             return false;
-        }
-
-        if (stack > Math.Max(HostStackUnchecked, _spareFound))
-        {
-            if (!HasRoomToSpare())
-            {
-                return false;
-            }
-
-            _spareFound = stack;
         }
 
         _hostLimit = Math.Min(DirectStackBudget, stack + HostStackStep);
@@ -494,11 +495,12 @@ public sealed partial class WasmStore
 
     // Whether there is room for more than the interpreter and the host need: direct calls stop while there
     // still is, so that what they hand over to can run as it would without them. With the look the caller has
-    // made, which also covers the room this takes, it ensures 192 KB.
+    // made, which also covers the room this takes, it ensures 192 KB, 80 KB in a 32-bit process.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasRoomToSpare()
     {
-        Span<byte> spare = stackalloc byte[64 * 1024];
+        // Half of what the look before it found; in a 32-bit process, a quarter.
+        Span<byte> spare = stackalloc byte[Environment.Is64BitProcess ? 64 * 1024 : 16 * 1024];
         spare[^1] = 1;
         return spare[^1] == 1 && RuntimeHelpers.TryEnsureSufficientExecutionStack();
     }
@@ -530,11 +532,15 @@ public sealed partial class WasmStore
         // The thread is running low, or the budget is spent: going back to compiled code further in would take
         // more of the stack, turn after turn.
         Interpret(instance, Enter(callee, instance, fp), fp, stay: true);
+        if (_raisedTag is not null && instance.Module.Data.Tags.Length == 0)
+        {
+            PassRaised();
+        }
     }
 
     // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TurnDue() => --_fuel < 0 || _interrupt;
+    private bool TurnDue() => --_fuel < 0 || _terminated;
 
     // Takes back what Enter counted and added to the depth, for a direct method to do again.
     private void UndoEnter(long units)
@@ -553,10 +559,13 @@ public sealed partial class WasmStore
         return callee.Instance == instance ? instance.Direct[callee.Index - instance.Module.Data.ImportedFunctionCount] : null;
     }
 
-    private void CallDirect(WasmInstance instance, int function, int fp) => Dispatch(instance.Functions[function], instance, fp);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ChargeStretch() => Count();
+
+    private void CallDirect(WasmInstance instance, int function, int fp) => CallSlow(instance.Functions[function], instance, fp);
 
     private void CallTable(WasmInstance instance, int table, int element, int type, int fp) =>
-        Dispatch(IndirectCallee(instance, table, (uint)element, type), instance, fp);
+        CallSlow(IndirectCallee(instance, table, (uint)element, type), instance, fp);
 
     private void BulkCompiled(WasmInstance instance, Op op, int a, int b, int c, int fp)
     {

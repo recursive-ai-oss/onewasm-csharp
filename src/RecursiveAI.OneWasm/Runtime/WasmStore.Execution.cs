@@ -16,6 +16,10 @@ public sealed partial class WasmStore
     // The interpreter's frames hold instructions; this gives the function they are of.
     private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
 
+    private const int PreparedBytesPerPoll = 64 << 10;
+
+    private long _preparedBytes;
+
     private readonly Account _account;
 
     // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
@@ -52,11 +56,7 @@ public sealed partial class WasmStore
     private long _reserve;
     private long _sinceCheckpoint;
     private long _deadline;
-    private Timer? _alarm;
     private volatile bool _terminated;
-
-    // Set when running code must stop: the store was terminated, or the time is up.
-    private volatile bool _interrupt;
 
     internal void CheckValue(in WasmValue value, WasmValueType type, string parameter)
     {
@@ -87,8 +87,12 @@ public sealed partial class WasmStore
             : $"The value is not of the type {type}.";
     }
 
-    /// <summary>A call from the host.</summary>
-    internal void Invoke(WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results)
+    /// <summary>
+    /// A call from the host. A pausable one may give back the paused call instead of filling
+    /// <paramref name="results"/>; see <see cref="Resume"/>. Other calls always give null.
+    /// </summary>
+    internal PausedCall? Invoke(
+        WasmFunction function, ReadOnlySpan<WasmValue> arguments, Span<WasmValue> results, bool suspendable = false)
     {
         WasmFunctionType type = function.FunctionType;
         if (arguments.Length != type.Parameters.Length)
@@ -109,23 +113,10 @@ public sealed partial class WasmStore
         ThrowIfTerminated();
         EnsureHostStack();
 
-        int depth = _depth;
-        int frames = _frameCount;
-        int top = _stackTop;
-        int hostStack = _hostStack;
-
-        // The host may call in from another thread, with less stack left, so direct calls look again soon.
-        int hostLimit = _hostLimit;
-        _hostLimit = hostStack + HostStackStep;
-        int spareFound = _spareFound;
-        _spareFound = 0;
-        if (_entries++ == 0)
-        {
-            StartClock();
-        }
-
+        HostEntry entry = BeginHostEntry(suspendable);
         try
         {
+            int top = entry.Top;
             int end = top + Math.Max(
                 FrameLayout.Width(type.Parameters.AsSpan()), FrameLayout.Width(type.Results.AsSpan()));
             Reserve(end);
@@ -139,48 +130,75 @@ public sealed partial class WasmStore
             if (function.Instance is { } instance)
             {
                 FunctionCode code = Enter(function, instance, top);
-                if (!TryCallCompiled(function, instance, code, top, out WasmThrownException? thrown, out int crossed))
+                if (!TryCallCompiled(function, instance, code, top))
                 {
                     Run(instance, code, top);
                 }
-                else if (thrown is not null)
+
+                if (_raisedTag is not null)
                 {
-                    Count(crossed);
-                    throw thrown;
+                    ThrowRaised();
                 }
             }
             else
             {
                 CallHost(function, top, null);
+                if (_awaited is not null)
+                {
+                    Pause(function, null, null, 0, 0, top, _frameCount, tail: false);
+                }
             }
 
-            slot = top;
-            for (int i = 0; i < results.Length; i++)
-            {
-                results[i] = ReadValue(slot, type.Results[i]);
-                slot += FrameLayout.Width(type.Results[i]);
-            }
+            return TakeResults(function, top, results);
         }
         finally
         {
-            _depth = depth;
-            _frameCount = frames;
-            _stackTop = top;
-            _hostStack = hostStack;
-            _hostLimit = hostLimit;
-            _spareFound = spareFound;
-            if (--_entries == 0)
-            {
-                // Nothing left over may keep objects alive.
-                Array.Clear(_references, 0, _highWater);
-                Array.Clear(_frames, 0, _highFrames);
-                Array.Clear(_caught, 0, _caughtCount);
-                _caughtCount = 0;
-                _highWater = 0;
-                _highFrames = 0;
-            }
+            EndHostEntry(in entry);
         }
     }
+
+    // What a call from the host changes and puts back, whether it returns, throws or pauses.
+    private HostEntry BeginHostEntry(bool suspendable)
+    {
+        var entry = new HostEntry(
+            _depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps));
+
+        // A checkpoint may call in while something is raised below.
+        ClearRaised();
+
+        // The host may call in from another thread, with less stack left, so direct calls look again soon.
+        _hostLimit = _hostStack + HostStackStep;
+        if (_entries++ == 0)
+        {
+            StartClock();
+        }
+
+        _suspendable = suspendable;
+        _suspendDepth = _depth;
+        return entry;
+    }
+
+    private void EndHostEntry(in HostEntry entry)
+    {
+        (_depth, _frameCount, _stackTop, _hostStack, _hostLimit, _suspendable, _suspendDepth,
+            (_raisedTag, _raised, _raisedSource, _raisedSteps)) = entry;
+        if (--_entries == 0)
+        {
+            // Nothing left over may keep objects alive.
+            Array.Clear(_references, 0, _highWater);
+            Array.Clear(_frames, 0, _highFrames);
+            Array.Clear(_caught, 0, _caughtCount);
+            _caughtCount = 0;
+            _passing = null;
+            _highWater = 0;
+            _highFrames = 0;
+        }
+    }
+
+    private readonly record struct HostEntry(
+        int Depth, int Frames, int Top, int HostStack, int HostLimit, bool Suspendable, int SuspendDepth,
+        (WasmTag? Tag, WasmThrownException? Exception, int Source, long Steps) Raised);
 
     private WasmValue ReadValue(int slot, WasmValueType type) => WasmValue.FromRaw(
         type, _stack[slot], type == WasmValueType.V128 ? _stack[slot + 1] : 0, type.IsReference ? _references[slot] : null);
@@ -211,56 +229,22 @@ public sealed partial class WasmStore
 
             // The clock is read when a slice ends, so this work must not inherit a longer one.
             EndSlice();
-            Continue();
-
-            // A loop turn can take any time, so slices alone would see the deadline late.
-            _alarm ??= new Timer(
-                static state =>
-                {
-                    if (((WeakReference<WasmStore>)state!).TryGetTarget(out WasmStore? store))
-                    {
-                        store.Alarm();
-                    }
-                },
-                new WeakReference<WasmStore>(this),
-                Timeout.Infinite,
-                Timeout.Infinite);
-            SetAlarm(deadline: _deadline, now);
         }
     }
 
-    private void SetAlarm(long deadline, long now)
+    // For work that is not counted, because another store may have done it already: translating a function.
+    private void PollPreparing()
     {
-        // Rounded up, and no further ahead than a timer can be set; it looks again when it fires.
-        double milliseconds = Math.Ceiling((deadline - now) * 1000.0 / Stopwatch.Frequency);
-        _alarm!.Change((long)Math.Clamp(milliseconds, 1, int.MaxValue), Timeout.Infinite);
+        ThrowIfStopped();
+        Checkpoint?.Invoke();
     }
 
-    // On a thread of the pool.
-    private void Alarm()
+    private void ThrowIfStopped()
     {
-        long deadline = Volatile.Read(ref _deadline);
-        long now = Stopwatch.GetTimestamp();
-        if (now < deadline)
+        ThrowIfTerminated();
+        if (Limits.MaxExecutionTime is not null && Stopwatch.GetTimestamp() >= _deadline)
         {
-            SetAlarm(deadline, now);
-            return;
-        }
-
-        _interrupt = true;
-        _attention = true;
-    }
-
-    // Takes back a request to stop that was for an earlier deadline.
-    private void Continue()
-    {
-        _interrupt = false;
-
-        // Terminate may have set the flag just before it was cleared.
-        Interlocked.MemoryBarrier();
-        if (_terminated)
-        {
-            _interrupt = true;
+            Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
         }
     }
 
@@ -332,7 +316,7 @@ public sealed partial class WasmStore
     {
         FunctionCode code = function.Code ?? Prepare(function, instance);
         int locals = code.LocalsEnd - code.ParameterSlots;
-        Count(1 + Work.ForSlots(locals));
+        Count(code.CallUnits);
         if (_depth >= _maxCallDepth)
         {
             Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
@@ -358,14 +342,22 @@ public sealed partial class WasmStore
         FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
         int index = function.Index - data.ImportedFunctionCount;
         FunctionCode? code = Volatile.Read(ref shared[index]);
+        WasmStore store = instance.Store;
         if (code is null)
         {
-            // Charged before it is made, at about its usual size, and settled below.
-            long estimate = 64 + (8L * data.Bodies[index].Length);
+            // Charged before it is made, and settled below. The estimate is an instruction of 16 bytes for each byte
+            // of the body, which is what a body of one-byte instructions takes.
+            long estimate = 64 + (16L * data.Bodies[index].Length);
             instance.CodeCharge.Grow(estimate);
             try
             {
-                code = Translator.Translate(data, function.Index);
+                int polls = 0;
+                code = Translator.Translate(data, function.Index, () =>
+                {
+                    polls++;
+                    store.PollPreparing();
+                });
+                code.Polls = polls;
                 ByInstructions.AddOrUpdate(code.Instructions, code);
             }
             catch (OutOfMemoryException)
@@ -379,6 +371,24 @@ public sealed partial class WasmStore
             }
 
             Volatile.Write(ref shared[index], code);
+        }
+        else
+        {
+            // Another function or store translated it: the same calls of Checkpoint are made here, so that they
+            // do not depend on what is cached.
+            for (int i = 0; i < code.Polls; i++)
+            {
+                store.PollPreparing();
+            }
+        }
+
+        // A module can have thousands of functions to translate, and to compile when first called, between two
+        // checkpoints of the work they do.
+        store._preparedBytes += data.Bodies[index].Length;
+        if (store._preparedBytes >= PreparedBytesPerPoll)
+        {
+            store._preparedBytes = 0;
+            store.PollPreparing();
         }
 
         instance.CodeCharge.Grow(code.Bytes);
@@ -420,10 +430,10 @@ public sealed partial class WasmStore
     private void CallHost(WasmFunction function, int fp, WasmInstance? caller)
     {
         EnsureHostStack();
-        Count();
         WasmFunctionType type = function.FunctionType;
         int parameterCount = type.Parameters.Length;
         int resultCount = type.Results.Length;
+        Count(1 + Work.ForSlots(parameterCount + resultCount));
         int start = _hostValueCount;
         int end = start + parameterCount + resultCount;
         if (end > _hostValues.Length)
@@ -453,6 +463,11 @@ public sealed partial class WasmStore
         try
         {
             function.Host!(new WasmCaller(this, caller), arguments, results);
+            if (_awaited is not null)
+            {
+                return;
+            }
+
             slot = fp;
             for (int i = 0; i < resultCount; i++)
             {
@@ -515,11 +530,13 @@ public sealed partial class WasmStore
         _slice = 0;
     }
 
+    internal void CountOne() => Count();
+
     // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Count(long units = 1)
+    internal void Count(long units = 1)
     {
-        if ((_fuel -= units) < 0 || _interrupt)
+        if ((_fuel -= units) < 0 || _terminated)
         {
             Refill();
         }
@@ -528,25 +545,16 @@ public sealed partial class WasmStore
     private void Refill()
     {
         ThrowIfTerminated();
-        bool timed = Limits.MaxExecutionTime is not null;
-        if (_fuel >= 0)
-        {
-            // Only the alarm asked. The accounts stay as they are, so that checkpoints do not move.
-            if (timed && Stopwatch.GetTimestamp() >= _deadline)
-            {
-                Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
-            }
-
-            Continue();
-            return;
-        }
 
         // The units the last slice did not cover.
-        long owed = -_fuel;
-        _sinceCheckpoint += _slice + owed;
+        long owed = Math.Max(0, -_fuel);
+        bool spent = owed > _reserve;
+
+        // What a charge asks for past the budget is not done, and how much that is depends on how the tier
+        // groups its charges, so it does not count towards a checkpoint.
+        _sinceCheckpoint += _slice + (spent ? _reserve : owed);
         _fuel = 0;
         _slice = 0;
-        bool spent = owed > _reserve;
         _reserve = spent ? 0 : _reserve - owed;
 
         // A checkpoint is due with the unit that goes past a multiple of the interval, however the work was cut
@@ -557,6 +565,7 @@ public sealed partial class WasmStore
             Checkpoint?.Invoke();
         }
 
+        bool timed = Limits.MaxExecutionTime is not null;
         if (timed && Stopwatch.GetTimestamp() >= _deadline)
         {
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
@@ -588,7 +597,7 @@ public sealed partial class WasmStore
     }
 
     // Fields, so that using them in the interpreter's loop needs no inlining.
-    private struct Frame
+    internal struct Frame
     {
         public WasmInstance Instance;
         public Instruction[] Code;

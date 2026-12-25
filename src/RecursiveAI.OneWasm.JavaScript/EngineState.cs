@@ -43,6 +43,25 @@ internal sealed partial class EngineState
         })
         """;
 
+    // The API's own loops are over what a module declares, which can be millions; the engine does not see them.
+    private const long ItemsPerLook = 64 << 10;
+
+    private long _items;
+
+    /// <summary>
+    /// Looks for the engine's stop requests once every so many items of a module that are turned into script's
+    /// values, or passed over while looking for some: counted, so that a replay looks at the same places.
+    /// </summary>
+    public void Passing(long items)
+    {
+        _items += items;
+        if (_items >= ItemsPerLook)
+        {
+            _items = 0;
+            Store.Checkpoint?.Invoke();
+        }
+    }
+
     public WasmLimits Limits { get; }
 
     /// <summary>The longest string script can make, which the string builtins keep to.</summary>
@@ -80,6 +99,13 @@ internal sealed record InstanceBox(JsObject Exports);
 internal sealed record TableBox(WasmTable Table);
 
 internal sealed record GlobalBox(WasmGlobal Global);
+
+/// <summary>
+/// A <c>Memory</c> made with <c>shared: true</c>, which is for script alone: no module that uses a shared memory
+/// compiles for script, and no other may import one. Loaders make one for its buffer, to sleep with
+/// <c>Atomics.wait</c>.
+/// </summary>
+internal sealed record ScriptSharedMemory(JsObject Buffer, ulong Pages, bool Is64);
 
 /// <summary>A memory, its <c>Memory</c> object and the <c>ArrayBuffer</c> over its current bytes.</summary>
 internal sealed class MemoryBox

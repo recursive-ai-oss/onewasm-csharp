@@ -56,4 +56,12 @@ public sealed record WasmJavaScriptOptions
     /// <c>Object.getOwnPropertyDescriptor</c> can tell from the data property it becomes. Default false.
     /// </summary>
     public bool DeferUntilUsed { get; init; }
+
+    /// <summary>
+    /// JavaScript Promise Integration: whether <c>WebAssembly.Suspending</c>, <c>WebAssembly.promising</c> and
+    /// <c>WebAssembly.SuspendError</c> exist. Default false. Under a promising function most code of a large program
+    /// is interpreted (see the guide), and scripts that find the feature use it, so such a program can be markedly
+    /// slower with it than without.
+    /// </summary>
+    public bool PromiseIntegration { get; init; }
 }

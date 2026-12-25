@@ -1,42 +1,68 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics;
+using RecursiveAI.OneWasm.Vectors;
 
 namespace RecursiveAI.OneWasm.Runtime.Compiled;
 
 /// <summary>
-/// The one way IL and locals get into a compiled method, so that the bound on its frame follows from all that
-/// was emitted and not from a list of the cases someone thought of. The .NET compiler does not say how large a
-/// frame will be. It makes one from the locals and from temporaries: most around calls, for arguments it spills
-/// and for what inlined methods hold, some around loads and stores through a reference. Each instruction weighs
-/// by what it is, and one that is not listed weighs as a call does. StackTests reads real frames from the .NET
-/// compiler and holds them to this bound.
+/// The one way IL and locals get into a compiled method, so that what is said of its frame follows from all that
+/// was emitted. The .NET compiler does not say how large a frame will be: it makes one from the locals and from
+/// temporaries of its own, and no list of weights has foreseen them all. So there are two figures, for two uses.
+/// <see cref="SimpleFigure"/> knows no kinds of instruction and is generous to all of them; only a function for
+/// which it is small may be called without a look at the thread's stack. <see cref="FrameBound"/> weighs by kind
+/// and is closer; it only says which functions are compiled at all, with much room between that limit and what a
+/// look finds free, and every function it decides for is looked at on every call. A test reads real frames from
+/// the .NET compiler and holds them to both.
 /// </summary>
 internal sealed class Emitter(DynamicMethod method)
 {
-    // Bytes of frame for the frame's fixed parts, a local, a call, an instruction that goes through a reference,
-    // and each InstructionsPerByte of those that only move values or compute.
+    // Bytes of the simple figure for each instruction, local and target of a switch: several times what the
+    // costliest of them has been seen to take, spread over the instructions that make it up.
+    private const int PerItem = 16;
+
+    // Bytes of frame for the frame's fixed parts and, in the bound, for a local, a call (a switch too, which gets a
+    // temporary), an instruction that goes through a reference, and each InstructionsPerByte of those that only move
+    // values or compute.
     private const int Base = 256;
     private const int PerLocal = 8;
     private const int PerCall = 24;
     private const int PerAccess = 4;
     private const int InstructionsPerByte = 8;
 
+    // A vector is 16 bytes and may need as many again to be aligned or spilled, so its local counts as several of
+    // the others. A computation on vectors can leave more temporaries behind than other methods when inlined, so a
+    // call of one counts twice.
+    private const int VectorLocalUnits = 4;
+    private const int VectorCallUnits = 2;
+
     private readonly ILGenerator _il = method.GetILGenerator();
     private int _locals;
     private int _calls;
     private int _accesses;
     private int _moves;
+    private int _items;
 
     public int ILOffset => _il.ILOffset;
 
-    /// <summary>What the frame of the method so far may come to, once compiled.</summary>
-    public long FrameBytes =>
+    /// <summary>Whether the method holds vectors or computes with them.</summary>
+    public bool UsesVectors { get; private set; }
+
+    /// <summary>The figure for the method so far that counts everything alike.</summary>
+    public long SimpleFigure => Base + ((long)PerItem * _items);
+
+    /// <summary>What the frame of the method so far may come to, once compiled, weighed by kind.</summary>
+    public long FrameBound =>
         Base + ((long)PerLocal * _locals) + ((long)PerCall * _calls) + ((long)PerAccess * _accesses)
         + (_moves / InstructionsPerByte);
 
     public LocalBuilder DeclareLocal(Type type)
     {
-        _locals++;
+        // A vector's local counts as several of the others in both figures.
+        int units = type == typeof(Vector128<byte>) ? VectorLocalUnits : 1;
+        UsesVectors |= units != 1;
+        _locals += units;
+        _items += units;
         return _il.DeclareLocal(type);
     }
 
@@ -89,6 +115,7 @@ internal sealed class Emitter(DynamicMethod method)
     public void Emit(OpCode code, Label[] labels)
     {
         Weigh(code);
+        _items += labels.Length;
         _il.Emit(code, labels);
     }
 
@@ -107,6 +134,14 @@ internal sealed class Emitter(DynamicMethod method)
     public void Emit(OpCode code, MethodInfo method)
     {
         Weigh(code);
+        if (method.DeclaringType == typeof(VectorMath))
+        {
+            UsesVectors = true;
+            _calls += VectorCallUnits - 1;
+        }
+
+        UsesVectors |= method.DeclaringType == typeof(VectorOperations);
+
         _il.Emit(code, method);
     }
 
@@ -118,13 +153,14 @@ internal sealed class Emitter(DynamicMethod method)
 
     private void Weigh(OpCode code)
     {
+        _items++;
         if (code == OpCodes.Ldfld || code == OpCodes.Stfld || code == OpCodes.Ldlen || code == OpCodes.Isinst
             || code == OpCodes.Ldelem_I8 || code == OpCodes.Ldelem_Ref
             || code == OpCodes.Stelem_I8 || code == OpCodes.Stelem_Ref)
         {
             _accesses++;
         }
-        else if (code.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return
+        else if ((code.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return && code != OpCodes.Switch)
             || code == OpCodes.Ldarg || code == OpCodes.Ldloc || code == OpCodes.Stloc || code == OpCodes.Ldnull
             || code == OpCodes.Ldc_I4 || code == OpCodes.Ldc_I8 || code == OpCodes.Ldc_R4 || code == OpCodes.Ldc_R8
             || code == OpCodes.Add || code == OpCodes.Sub || code == OpCodes.Mul || code == OpCodes.Div_Un

@@ -151,7 +151,7 @@ internal static class ModuleParser
                         throw section.Error("data count and data section have inconsistent lengths");
                     }
 
-                    module.DataCount = (int)count;
+                    module.DataCount = Bounded(count, WasmLimits.MaxDataSegments, "data segments");
                     break;
             }
 
@@ -179,10 +179,24 @@ internal static class ModuleParser
         }
     }
 
+    // Refuses a count over its limit before anything is made for it.
+    private static int Bounded(long count, int limit, string what) => count <= limit
+        ? (int)count
+        : throw new WasmLimitException(WasmLimitKind.Definitions, $"The module has more than {limit} {what}.");
+
+    public static void CheckBodySize(uint size)
+    {
+        if (size > WasmLimits.MaxFunctionBodySize)
+        {
+            throw new WasmLimitException(
+                WasmLimitKind.Definitions, $"A function body is longer than {WasmLimits.MaxFunctionBodySize} bytes.");
+        }
+    }
+
     private static void ReadTypes(ref Reader section, ModuleData module)
     {
         var types = new List<TypeDefinition>();
-        for (int groups = section.Count(2); groups > 0; groups--)
+        for (int groups = Bounded(section.Count(2), WasmLimits.MaxRecursionGroups, "recursion groups"); groups > 0; groups--)
         {
             int offset = section.Position;
             int count = 1;
@@ -318,7 +332,7 @@ internal static class ModuleParser
 
     private static void ReadImports(ref Reader section, ModuleData module)
     {
-        var imports = new ImportEntry[section.Count(4)];
+        var imports = new ImportEntry[Bounded(section.Count(4), WasmLimits.MaxImports, "imports")];
         var functions = new List<int>();
         var tables = new List<WasmTableType>();
         var memories = new List<WasmMemoryType>();
@@ -338,6 +352,7 @@ internal static class ModuleParser
                     type = module.Types[index].Function!;
                     break;
                 case 1:
+                    Bounded(tables.Count + 1, WasmLimits.MaxTables, "tables");
                     WasmTableType table = ReadTableType(ref section, module);
                     tables.Add(table);
                     type = table;
@@ -392,7 +407,7 @@ internal static class ModuleParser
 
     private static void ReadTags(ref Reader section, ModuleData module)
     {
-        int count = section.Count(2);
+        int count = Bounded(section.Count(2), WasmLimits.MaxTags, "tags");
         int[] tags = new int[module.Tags.Length + count];
         module.Tags.CopyTo(tags, 0);
         for (int i = module.ImportedTagCount; i < tags.Length; i++)
@@ -487,6 +502,7 @@ internal static class ModuleParser
     private static void ReadTables(ref Reader section, ModuleData module)
     {
         int count = section.Count(3);
+        Bounded((long)module.Tables.Length + count, WasmLimits.MaxTables, "tables");
         var tables = new WasmTableType[module.Tables.Length + count];
         var initializers = new ByteRange[tables.Length];
         module.Tables.CopyTo(tables, 0);
@@ -536,6 +552,7 @@ internal static class ModuleParser
     private static void ReadGlobals(ref Reader section, ModuleData module)
     {
         int count = section.Count(4);
+        Bounded(count, WasmLimits.MaxGlobals, "globals");
         var globals = new GlobalEntry[module.Globals.Length + count];
         module.Globals.CopyTo(globals, 0);
         module.Globals = globals;
@@ -550,7 +567,7 @@ internal static class ModuleParser
 
     private static void ReadExports(ref Reader section, ModuleData module)
     {
-        var exports = new ExportEntry[section.Count(3)];
+        var exports = new ExportEntry[Bounded(section.Count(3), WasmLimits.MaxExports, "exports")];
         var names = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < exports.Length; i++)
         {
@@ -606,93 +623,112 @@ internal static class ModuleParser
 
     private static void ReadElements(ref Reader section, ModuleData module)
     {
-        var segments = new ElementSegment[section.Count(3)];
+        var segments = new ElementSegments(module, Bounded(section.Count(3), WasmLimits.MaxElementSegments, "element segments"));
+        module.Elements = segments;
         for (int i = 0; i < segments.Length; i++)
         {
-            // Bit 0: passive or declarative. Bit 1: an explicit table, or declarative. Bit 2: expressions.
-            uint flags = section.U32();
-            if (flags > 7)
-            {
-                throw section.Error("malformed elements segment kind");
-            }
+            int start = section.Position;
+            ElementSegment segment = ReadElement(ref section, module);
+            segments.Add(i, start, in segment);
+        }
+    }
 
-            SegmentMode mode = (flags & 1) == 0 ? SegmentMode.Active
-                : (flags & 2) == 0 ? SegmentMode.Passive : SegmentMode.Declarative;
-            bool expressions = (flags & 4) != 0;
-            uint table = 0;
-            ByteRange offset = default;
-            if (mode == SegmentMode.Active)
-            {
-                if ((flags & 2) != 0)
-                {
-                    table = section.U32();
-                }
+    // Decodes again a segment that was read and checked with the module.
+    public static ElementSegment ReadElement(ModuleData module, int start, out int end)
+    {
+        var reader = new Reader(module.Bytes, start, module.Bytes.Length) { Features = module.Features };
+        ElementSegment segment = ReadElement(ref reader, module);
+        end = reader.Position;
+        return segment;
+    }
 
-                if (table >= (uint)module.Tables.Length)
-                {
-                    throw section.Error("unknown table");
-                }
-
-                offset = ReadConstant(
-                    ref section, module, module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
-            }
-
-            // Function indices make references that are never null; the short form with expressions is funcref.
-            WasmValueType type = expressions ? WasmValueType.FuncRef : WasmValueType.FuncRef.AsNonNull();
-            if ((flags & 3) != 0)
-            {
-                if (expressions)
-                {
-                    type = section.ReferenceType(module.Types);
-                }
-                else if (section.Byte() != 0)
-                {
-                    throw section.Error("malformed element kind");
-                }
-            }
-
-            if (mode == SegmentMode.Active && !type.Matches(module.Tables[table].ElementType))
-            {
-                throw section.Error("type mismatch");
-            }
-
-            int[]? functions = null;
-            ByteRange[]? values = null;
-            if (expressions)
-            {
-                values = new ByteRange[section.Count(2)];
-                for (int j = 0; j < values.Length; j++)
-                {
-                    values[j] = ReadConstant(ref section, module, type, module.Globals.Length);
-                }
-            }
-            else
-            {
-                functions = new int[section.Count()];
-                for (int j = 0; j < functions.Length; j++)
-                {
-                    uint index = section.U32();
-                    if (index >= (uint)module.FunctionTypes.Length)
-                    {
-                        throw section.Error("unknown function");
-                    }
-
-                    functions[j] = (int)index;
-                    module.DeclareFunction((int)index);
-                }
-            }
-
-            segments[i] = new ElementSegment(mode, type, (int)table, offset, functions, values);
+    private static ElementSegment ReadElement(ref Reader section, ModuleData module)
+    {
+        // Bit 0: passive or declarative. Bit 1: an explicit table, or declarative. Bit 2: expressions.
+        uint flags = section.U32();
+        if (flags > 7)
+        {
+            throw section.Error("malformed elements segment kind");
         }
 
-        module.Elements = segments;
+        SegmentMode mode = (flags & 1) == 0 ? SegmentMode.Active
+            : (flags & 2) == 0 ? SegmentMode.Passive : SegmentMode.Declarative;
+        bool expressions = (flags & 4) != 0;
+        uint table = 0;
+        ByteRange offset = default;
+        if (mode == SegmentMode.Active)
+        {
+            if ((flags & 2) != 0)
+            {
+                table = section.U32();
+            }
+
+            if (table >= (uint)module.Tables.Length)
+            {
+                throw section.Error("unknown table");
+            }
+
+            offset = ReadConstant(
+                ref section, module, module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
+        }
+
+        // Function indices make references that are never null; the short form with expressions is funcref.
+        WasmValueType type = expressions ? WasmValueType.FuncRef : WasmValueType.FuncRef.AsNonNull();
+        if ((flags & 3) != 0)
+        {
+            if (expressions)
+            {
+                type = section.ReferenceType(module.Types);
+            }
+            else if (section.Byte() != 0)
+            {
+                throw section.Error("malformed element kind");
+            }
+        }
+
+        if (mode == SegmentMode.Active && !type.Matches(module.Tables[table].ElementType))
+        {
+            throw section.Error("type mismatch");
+        }
+
+        int[]? functions = null;
+        ByteRange[]? values = null;
+        if (expressions)
+        {
+            int entries = Bounded(section.Count(2), WasmLimits.MaxElementEntries, "entries in an element segment");
+            values = entries == 0 ? [] : new ByteRange[entries];
+            for (int j = 0; j < values.Length; j++)
+            {
+                values[j] = ReadConstant(ref section, module, type, module.Globals.Length);
+            }
+        }
+        else
+        {
+            int entries = Bounded(section.Count(), WasmLimits.MaxElementEntries, "entries in an element segment");
+            functions = entries == 0 ? [] : new int[entries];
+            for (int j = 0; j < functions.Length; j++)
+            {
+                uint index = section.U32();
+                if (index >= (uint)module.FunctionTypes.Length)
+                {
+                    throw section.Error("unknown function");
+                }
+
+                functions[j] = (int)index;
+                module.DeclareFunction((int)index);
+            }
+        }
+
+        return new ElementSegment(mode, type, (int)table, offset, functions, values);
     }
 
     private static void ReadCode(ref Reader section, ByteRange[] bodies, ModuleData module)
     {
         for (int i = 0; i < bodies.Length; i++)
         {
-            bodies[i] = section.Range(section.U32());
+            uint size = section.U32();
+            CheckBodySize(size);
+            bodies[i] = section.Range(size);
         }
 
         module.Bodies = bodies;
@@ -706,7 +742,7 @@ internal static class ModuleParser
             throw section.Error("data count and data section have inconsistent lengths");
         }
 
-        var segments = new DataSegment[count];
+        var segments = new DataSegment[Bounded(count, WasmLimits.MaxDataSegments, "data segments")];
         for (int i = 0; i < count; i++)
         {
             uint flags = section.U32();

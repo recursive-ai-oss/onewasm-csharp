@@ -46,6 +46,9 @@ public sealed class WasmFunction : WasmExtern
 
     internal WasmHostCallback? Host { get; init; }
 
+    /// <summary>Set on a host function that may pause its caller; before any instance imports it.</summary>
+    internal bool Suspends { get; set; }
+
     /// <summary>Its defined type, which calls through tables and casts compare.</summary>
     internal Types.TypeDefinition DefinedType { get; init; } = null!;
 

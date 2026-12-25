@@ -30,6 +30,7 @@ internal sealed partial class RealmBinding
     private JsInterface _exception = null!;
     private JsValue _list;
     private JsValue _trace;
+    private JsObject? _jsTagObject;
 
     private JsInterface[] DefineExceptions(JsNamespace ns, JsValue[] intrinsics)
     {
@@ -186,9 +187,28 @@ internal sealed partial class RealmBinding
     }
 
     private JsObject TagObject(WasmTag tag) =>
-        _engine.Tags.TryGetValue(tag, out JsObject? existing)
-            ? existing
-            : Remember(_engine.Tags, tag, _tag.NewObject(new TagBox(tag)));
+        _engine.IsJsTag(tag) ? JsTagObject(tag)
+        : _engine.Tags.TryGetValue(tag, out JsObject? existing) ? existing
+        : Remember(_engine.Tags, tag, _tag.NewObject(new TagBox(tag)));
+
+    // The JavaScript tag lives as long as the engine, and its object belongs to the realm that asked first. So the
+    // engine holds the object weakly and each realm that has seen it holds it: script always finds the same one,
+    // and a released realm is not kept by an object nobody else has.
+    private JsObject JsTagObject(WasmTag tag)
+    {
+        if (_jsTagObject is null)
+        {
+            if (_engine.JsTagObject is not { } held || !held.TryGetTarget(out JsObject? shared))
+            {
+                shared = _tag.NewObject(new TagBox(tag));
+                _engine.JsTagObject = new WeakReference<JsObject>(shared);
+            }
+
+            _jsTagObject = shared;
+        }
+
+        return _jsTagObject;
+    }
 
     // "Create a host function": whatever the function throws is thrown in the WebAssembly that called it. An
     // Exception object is its own exception; any other value is one of JSTag. Stops and limits are not
@@ -201,17 +221,23 @@ internal sealed partial class RealmBinding
         }
         catch (JsException error)
         {
-            JsValue value = error.Value;
-            if (Platform<ExceptionBox>(value) is { } box)
-            {
-                throw box.Exception;
-            }
-
-            var thrown = new WasmThrownException(_engine.JsTag, ToWasm(value, WasmValueType.ExternRef));
-            _engine.ScriptExceptions.Add(thrown, error);
-            throw thrown;
+            throw Thrown(error);
         }
     };
+
+    // The exception WebAssembly sees when script throws.
+    private WasmThrownException Thrown(JsException error)
+    {
+        JsValue value = error.Value;
+        if (Platform<ExceptionBox>(value) is { } box)
+        {
+            return box.Exception;
+        }
+
+        var thrown = new WasmThrownException(_engine.JsTag, ToWasm(value, WasmValueType.ExternRef));
+        _engine.ScriptExceptions.Add(thrown, error);
+        return thrown;
+    }
 
     // What script sees of an exception no WebAssembly handler caught ("call an Exported Function").
     private JsException Escaped(WasmThrownException thrown)
@@ -237,7 +263,14 @@ internal sealed partial class RealmBinding
 internal sealed partial class EngineState
 {
     /// <summary>The JavaScript exception tag, one for all realms of the engine, made at its first use.</summary>
-    public WasmTag JsTag => field ??= Store.CreateTag(new WasmTagType(WasmValueType.ExternRef));
+    public WasmTag JsTag => _jsTag ??= Store.CreateTag(new WasmTagType(WasmValueType.ExternRef));
+
+    private WasmTag? _jsTag;
+
+    /// <summary>Whether this is <see cref="JsTag"/>, without making it.</summary>
+    public bool IsJsTag(WasmTag tag) => tag == _jsTag;
+
+    public WeakReference<JsObject>? JsTagObject { get; set; }
 
     public ConditionalWeakTable<WasmTag, JsObject> Tags { get; } = [];
 

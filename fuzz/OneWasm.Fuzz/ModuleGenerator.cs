@@ -1,9 +1,11 @@
+using RecursiveAI.OneWasm.Vectors;
+
 namespace RecursiveAI.OneWasm.Fuzz;
 
 /// <summary>
 /// Writes a random valid module: a few functions of typed random code over locals, globals, one memory, one
-/// table, blocks, loops and branches of every kind, direct and indirect calls, and one host import. Some functions
-/// also throw, catch and make tail calls, between others that do not.
+/// table, blocks, loops and branches of every kind, direct and indirect calls, every vector instruction, and one
+/// host import. Some functions also throw, catch and make tail calls, between others that do not.
 /// </summary>
 internal sealed class ModuleGenerator(Random random)
 {
@@ -11,10 +13,11 @@ internal sealed class ModuleGenerator(Random random)
     private const byte I64 = 0x7E;
     private const byte F32 = 0x7D;
     private const byte F64 = 0x7C;
+    private const byte V128 = 0x7B;
     private const byte FuncRef = 0x70;
     private const byte ExnRef = 0x69;
 
-    private static readonly byte[] Numbers = [I32, I64, F32, F64];
+    private static readonly byte[] Numbers = [I32, I64, F32, F64, V128];
 
     // The signatures of the types section. Type 0 is the host's, type 1 the two-value block's.
     private static readonly (byte[] Parameters, byte[] Results)[] Types =
@@ -27,6 +30,8 @@ internal sealed class ModuleGenerator(Random random)
         ([F32, I32], [F32]),
         ([I32, F32], [I32, F32]),
         ([], [I32]),
+        ([V128], [V128]),
+        ([V128, I32, V128], [V128, I32]),
         ([I32], []),
     ];
 
@@ -92,6 +97,7 @@ internal sealed class ModuleGenerator(Random random)
         }
 
         var exports = new List<byte[]> { Export("m", 2, 0), Export("g0", 3, 0), Export("g1", 3, 1), Export("g2", 3, 2), Export("g3", 3, 3) };
+        exports.Add(Export("g4", 3, 4));
         exports.Add(Export("t", 4, 0));
         exports.AddRange(_functions.Select((_, i) => Export($"f{i}", 0, i + 1)));
 
@@ -105,7 +111,7 @@ internal sealed class ModuleGenerator(Random random)
             .. Section(5, [1, 1, 1, 4]),
             // Tag 0 carries an i32, tag 1 nothing.
             .. Section(13, [2, 0, (byte)(Types.Length - 1), 0, 2]),
-            .. Section(6, [4, I32, 1, 0x41, 5, 0x0B, I64, 1, 0x42, 9, 0x0B, F32, 1, 0x43, 0, 0, 0x80, 0x3F, 0x0B, F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F, 0x0B]),
+            .. Section(6, [5, I32, 1, 0x41, 5, 0x0B, I64, 1, 0x42, 9, 0x0B, F32, 1, 0x43, 0, 0, 0x80, 0x3F, 0x0B, F64, 1, 0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F, 0x0B, V128, 1, 0xFD, 0x0C, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0xC0, 0x7F, 0x0B]),
             .. Section(7, Vector(exports)),
             .. Section(9, [1, 0, 0x41, 0, 0x0B, .. Vector(Enumerable.Range(0, 6).Select(_ => Leb((ulong)random.Next(_functions.Length + 1))))]),
             .. Section(12, [1]),
@@ -205,7 +211,11 @@ internal sealed class ModuleGenerator(Random random)
     private byte[] Body(int type)
     {
         (byte[] parameters, byte[] results) = Types[type];
-        byte[] declared = [.. Enumerable.Range(0, 1 + random.Next(6)).Select(i => i < 4 ? Numbers[random.Next(4)] : Numbers[i % 4])];
+        byte[] declared =
+        [
+            .. Enumerable.Range(0, 1 + random.Next(8))
+                .Select(i => i < 5 ? Numbers[random.Next(Numbers.Length)] : Numbers[i % Numbers.Length]),
+        ];
         _locals = [.. parameters, .. declared];
         _code.Clear();
         _labels.Clear();
@@ -246,12 +256,22 @@ internal sealed class ModuleGenerator(Random random)
     private bool Statement(int depth)
     {
         _budget--;
+
+        // Now and then a long run of instructions, which is charged by its length.
+        if (random.Next(40) == 0)
+        {
+            for (int i = random.Next(30, 300); i > 0; i--)
+            {
+                Emit(0x41, 1, 0x1A);
+            }
+        }
+
         if (_exotic && random.Next(5) == 0)
         {
             return Exotic(depth);
         }
 
-        byte type = Numbers[random.Next(4)];
+        byte type = Numbers[random.Next(Numbers.Length)];
         switch (random.Next(depth < 4 ? 20 : 9))
         {
             case 0 when Local(type) is >= 0 and int local:
@@ -261,6 +281,9 @@ internal sealed class ModuleGenerator(Random random)
             case 1:
                 Value(type, depth + 1);
                 Emit(0x24, (byte)Array.IndexOf(Numbers, type));
+                return true;
+            case 2 when type == V128:
+                VectorStore(depth);
                 return true;
             case 2:
             {
@@ -435,7 +458,7 @@ internal sealed class ModuleGenerator(Random random)
     // A throw, a catch or a tail call; false when what follows cannot be reached.
     private bool Exotic(int depth)
     {
-        switch (random.Next(depth < 4 ? 4 : 2))
+        switch (random.Next(depth < 4 ? 6 : 2))
         {
             case 0:
                 // Throws one time in a few.
@@ -502,6 +525,39 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
+            case 3:
+            {
+                // The older form: a handler for each tag and one for the rest, any of which may rethrow.
+                Emit(0x06, 0x40);
+                _labels.Add(([], false));
+                Statements(depth + 1);
+                Emit(0x07, 0, 0x24, (byte)Array.IndexOf(Numbers, I32));
+                Handler(depth);
+                Emit(0x07, 1);
+                Handler(depth);
+                if (random.Next(2) == 0)
+                {
+                    Emit(0x19);
+                    Handler(depth);
+                }
+
+                Emit(0x0B);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            }
+
+            case 4:
+            {
+                // A try that hands what is thrown in it to a block further out, the function among them.
+                int target = random.Next(_labels.Count);
+                Emit(0x06, 0x40);
+                _labels.Add(([], false));
+                Statements(depth + 1);
+                Emit(0x18, (byte)target);
+                _labels.RemoveAt(_labels.Count - 1);
+                return true;
+            }
+
             default:
                 // Catch whatever comes as a reference, and throw it on or drop it.
                 Emit(0x02, 0x40, 0x02, ExnRef);
@@ -514,6 +570,16 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(random.Next(2) == 0 ? (byte)0x0A : (byte)0x1A, 0x0B);
                 _labels.RemoveAt(_labels.Count - 1);
                 return true;
+        }
+    }
+
+    private void Handler(int depth)
+    {
+        Statements(depth + 1);
+        if (random.Next(3) == 0)
+        {
+            Value(I32, depth + 1);
+            Emit(0x04, 0x40, 0x09, 1, 0x0B);
         }
     }
 
@@ -612,6 +678,10 @@ internal sealed class ModuleGenerator(Random random)
                 Emit(0x43);
                 _code.AddRange(BitConverter.GetBytes((int)FloatBits(random, false)));
                 break;
+            case V128:
+                Emit(0xFD, 0x0C);
+                VectorBytes();
+                break;
             default:
                 Emit(0x44);
                 _code.AddRange(BitConverter.GetBytes(FloatBits(random, true)));
@@ -650,7 +720,15 @@ internal sealed class ModuleGenerator(Random random)
             return;
         }
 
-        switch (random.Next(14))
+        // Vectors come from vector instructions, and so do some scalars.
+        int choice = random.Next(14);
+        if (choice <= 5 && (type == V128 || random.Next(4) == 0))
+        {
+            Vector(type, depth);
+            return;
+        }
+
+        switch (choice)
         {
             case 0 or 1 or 2 or 3 or 4:
             {
@@ -758,6 +836,75 @@ internal sealed class ModuleGenerator(Random random)
             default:
                 Leaf(type);
                 return;
+        }
+    }
+
+    // Sixteen bytes of a constant: lanes of the values that matter to integers and floats.
+    private void VectorBytes()
+    {
+        for (int half = 0; half < 2; half++)
+        {
+            long bits = random.Next(3) switch
+            {
+                0 => Interesting(random),
+                1 => FloatBits(random, true),
+                _ => (uint)FloatBits(random, false) | (FloatBits(random, false) << 32),
+            };
+            _code.AddRange(BitConverter.GetBytes(bits));
+        }
+    }
+
+    // Writes a vector instruction that leaves one value of the type.
+    private void Vector(byte result, int depth)
+    {
+        VectorInstruction[] matching = [.. VectorTable.All.Where(v => v.Result != default && v.Result.Code == result)];
+        Instruction(matching[random.Next(matching.Length)], depth);
+    }
+
+    private void VectorStore(int depth)
+    {
+        VectorInstruction[] stores = [.. VectorTable.All.Where(v => v.Shape is VectorShape.Store or VectorShape.StoreLane)];
+        Instruction(stores[random.Next(stores.Length)], depth);
+    }
+
+    private void Instruction(VectorInstruction vector, int depth)
+    {
+        bool memory = vector.Shape is VectorShape.Load or VectorShape.Store or VectorShape.LoadLane or VectorShape.StoreLane;
+        WasmValueType[] parameters = vector.Parameters.ToArray();
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (memory && i == 0)
+            {
+                Address(depth);
+            }
+            else
+            {
+                Value((byte)parameters[i].Code, depth + 1);
+            }
+        }
+
+        Emit(0xFD);
+        _code.AddRange(Leb((ulong)vector.Code));
+        if (memory)
+        {
+            Emit(0);
+            _code.AddRange(Leb((ulong)random.Next(64)));
+        }
+
+        if (vector.Shape is VectorShape.LoadLane or VectorShape.StoreLane or VectorShape.Extract or VectorShape.Replace)
+        {
+            Emit((byte)random.Next(vector.Lanes));
+        }
+        else if (vector.Shape == VectorShape.Const)
+        {
+            VectorBytes();
+        }
+        else if (vector.Shape == VectorShape.Shuffle)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                Emit((byte)random.Next(32));
+            }
         }
     }
 }

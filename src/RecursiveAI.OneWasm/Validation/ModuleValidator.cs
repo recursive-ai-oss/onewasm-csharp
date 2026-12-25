@@ -19,7 +19,10 @@ internal static class ModuleValidator
     // A module comes from a web page, which should not get the whole machine.
     private const int MaxThreads = 4;
 
-    public static void Validate(ModuleData module, CancellationToken cancellationToken)
+    // With onThisThread the calls of poll, which may stop the validation by throwing, come at the same places
+    // every time.
+    public static void Validate(
+        ModuleData module, CancellationToken cancellationToken, Action? poll = null, bool onThisThread = false)
     {
         long code = 0;
         foreach (ByteRange body in module.Bodies)
@@ -27,7 +30,8 @@ internal static class ModuleValidator
             code += body.Length;
         }
 
-        Validate(module, Threads(code), ChunkBytes, cancellationToken);
+        int threads = onThisThread ? 1 : Threads(code);
+        Validate(module, threads, ChunkBytes, cancellationToken, poll);
     }
 
     /// <summary>How many threads this much code is worth, this one among them.</summary>
@@ -35,8 +39,9 @@ internal static class ModuleValidator
     public static int Threads(long codeBytes) =>
         codeBytes < ParallelCodeBytes ? 1 : Math.Clamp(Environment.ProcessorCount - 1, 1, MaxThreads);
 
-    /// <summary><see cref="Validate(ModuleData, CancellationToken)"/> with the threads and chunk size given.</summary>
-    internal static void Validate(ModuleData module, int threads, int chunkBytes, CancellationToken cancellationToken)
+    /// <summary>The same with the threads and chunk size given.</summary>
+    internal static void Validate(
+        ModuleData module, int threads, int chunkBytes, CancellationToken cancellationToken, Action? poll = null)
     {
         if (threads <= 1)
         {
@@ -45,19 +50,20 @@ internal static class ModuleValidator
             for (int i = module.ImportedFunctionCount; i < module.FunctionTypes.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                walker.Body(i, ref sink, cancellationToken);
+                walker.Body(i, ref sink, cancellationToken, poll);
             }
 
             return;
         }
 
-        new Shared(module, chunkBytes, cancellationToken).Run(threads);
+        new Shared(module, chunkBytes, poll, cancellationToken).Run(threads);
     }
 
     private sealed class Shared
     {
         private readonly ModuleData _module;
         private readonly CancellationToken _cancellationToken;
+        private readonly Action? _poll;
 
         // Where each chunk of functions starts, and after the last one, where the functions end.
         private readonly List<int> _chunks = [];
@@ -68,8 +74,9 @@ internal static class ModuleValidator
         private int _failed = int.MaxValue;
         private ExceptionDispatchInfo? _error;
 
-        public Shared(ModuleData module, int chunkBytes, CancellationToken cancellationToken)
+        public Shared(ModuleData module, int chunkBytes, Action? poll, CancellationToken cancellationToken)
         {
+            _poll = poll;
             _module = module;
             _cancellationToken = cancellationToken;
             int size = chunkBytes;
@@ -112,7 +119,7 @@ internal static class ModuleValidator
 
                     try
                     {
-                        walker.Body(i, ref sink, _cancellationToken);
+                        walker.Body(i, ref sink, _cancellationToken, _poll);
                     }
                     catch (Exception error)
                     {

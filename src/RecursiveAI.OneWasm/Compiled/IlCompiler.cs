@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Runtime.Interpreter;
 using RecursiveAI.OneWasm.Validation;
@@ -14,21 +15,19 @@ namespace RecursiveAI.OneWasm.Runtime.Compiled;
 /// arguments, to call, to return, and to hold what a loop has while the store does its own work.
 /// </summary>
 [RequiresDynamicCode("Emits IL.")]
-internal sealed class IlCompiler
+internal sealed partial class IlCompiler
 {
     // Past these a function stays interpreted: the .NET compiler's time grows faster than the function, and
     // a frame with thousands of locals would use much of the host stack.
     private const int MaxBodyBytes = 32 * 1024;
     private const int MaxFrameSlots = 512;
 
-    // A call goes into compiled code only when TryEnsureSufficientExecutionStack has found room, 128 KB of it on
-    // 64-bit. A frame may take half; the rest is for what it calls before the next look: the store's own
-    // methods, a compilation, a trap and its unwinding. A function whose frame could be larger stays interpreted.
-    private const int MaxFrameBytes = 64 * 1024;
-
-    // How much more than the bound on its frame a method tells the store it takes: the store looks at the real
-    // stack each time these add up, so a generous figure costs little and allows for what the bound misses.
-    internal const int StackFactor = 2;
+    // A function whose frame may be larger than this by the bound stays interpreted. Real frames measured are at
+    // most three quarters of the bound, so at this limit one takes some 48 KB of the 128 KB a look at the thread's
+    // stack finds free (see WasmStore on the host stack). Two of them fit after one look, as happens when a function
+    // without a direct method, looked at before its frame is made, calls another large one, and room is left for a
+    // host function, a trap and the throwing of it.
+    private static readonly int MaxFrameBytes = Environment.Is64BitProcess ? 64 * 1024 : 32 * 1024;
 
     // What the bound may grow by for each value moved out of line (see EmitDueBlocks), and for the block itself.
     private const int MovedFrameBytes = 128;
@@ -91,7 +90,7 @@ internal sealed class IlCompiler
 
     // The type each operand slot holds, as of the instruction being translated.
     private readonly WasmValueType[] _types;
-    private readonly Dictionary<(int Slot, WasmValueType Type), LocalBuilder> _operands = [];
+    private readonly Dictionary<(int Slot, Type Type), LocalBuilder> _operands = [];
     private readonly LocalBuilder? _memory;
 
     // Where the operands are that have not reached their locals. One that is a local's value or a constant has no IL
@@ -121,6 +120,7 @@ internal sealed class IlCompiler
         _loop = loop;
         _maxIl = maxIl;
         _hasMemory = module.Memories.Length != 0;
+        _raises = module.Tags.Length != 0;
         _types = new WasmValueType[code.FrameSlots + 1];
         _pending = new Pending[_types.Length];
         _pendingValue = new ulong[_types.Length];
@@ -218,7 +218,7 @@ internal sealed class IlCompiler
 
         // A direct method carries what its frame may come to as a constant, so as to keep no register for it. That
         // is known once it has been emitted, so it is emitted again with it: the same IL but for the constant.
-        if (compiler?._delegateType is not null && compiler._il.FrameBytes <= MaxFrameBytes)
+        if (compiler?._delegateType is not null && compiler._il.FrameBound <= MaxFrameBytes)
         {
             compiler = Emit(module, functionIndex, code, loop, maxIl, compiler.StackBytes);
         }
@@ -230,17 +230,20 @@ internal sealed class IlCompiler
         ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
     {
         var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes);
-        var sink = new Sink(compiler);
+        var sink = new ChargePoints<Sink>(new Sink(compiler));
         try
         {
             BodyDecoder.Decode(module, functionIndex, ref sink);
+            compiler.ReturnNothing();
+
+            // Checked as the body is: many clauses of many values each are far more IL than they are body.
+            compiler.EmitSearches();
         }
         catch (LeftInterpretedException)
         {
             return null;
         }
 
-        compiler.ReturnNothing();
         compiler.EmitExit();
         compiler.EmitDueBlocks();
         return compiler;
@@ -248,18 +251,27 @@ internal sealed class IlCompiler
 
     private CompiledBody? Finish()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
+        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
+        {
+            return null;
+        }
+
+        // Where Vector128 is done in software, its methods leave temporaries far past what either figure of a frame
+        // allows for, so such functions stay interpreted.
+        if (_il.UsesVectors && !Vector128.IsHardwareAccelerated)
         {
             return null;
         }
 
         // The method's own, before the entry's locals and calls are counted with it.
         int stackBytes = StackBytes;
+        long figure = _il.SimpleFigure;
+        long bound = _il.FrameBound;
         if (_delegateType is null)
         {
             var alone = _method.CreateDelegate<CompiledMethod>();
             alone(null!, null!, 0);
-            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes);
+            return new CompiledBody(alone, null, CompiledBody.Cost(_il.ILOffset), stackBytes, figure, bound);
         }
 
         // The interpreter and the host enter through a method that takes the arguments from the frame.
@@ -274,7 +286,7 @@ internal sealed class IlCompiler
         direct.DynamicInvoke(nothing);
         var method = entry.CreateDelegate<CompiledMethod>(Closure);
         method(null!, null!, 0);
-        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes);
+        return new CompiledBody(method, direct, CompiledBody.Cost(_il.ILOffset + entryBytes), stackBytes, figure, bound);
     }
 
     private void EmitCall(MethodInfo method) => _il.Emit(OpCodes.Call, method);
@@ -293,12 +305,16 @@ internal sealed class IlCompiler
         return local;
     }
 
-    // What the method tells the store its frame takes.
-    private int StackBytes => (int)(StackFactor * _il.FrameBytes);
+    // What the method tells the store its frame takes. A small function says its simple figure, which the store
+    // relies on. Any other says more than SmallFrame, which makes it look on every call, and twice its bound is
+    // what the store's budgets count it as.
+    private int StackBytes => _il.SimpleFigure <= CompiledBody.SmallFrame
+        ? (int)_il.SimpleFigure
+        : (int)Math.Max(2 * _il.FrameBound, CompiledBody.SmallFrame + 1);
 
     private void CheckSize()
     {
-        if (_il.ILOffset > _maxIl || _il.FrameBytes > MaxFrameBytes)
+        if (_il.ILOffset > _maxIl || _il.FrameBound > MaxFrameBytes)
         {
             throw new LeftInterpretedException();
         }
@@ -338,7 +354,18 @@ internal sealed class IlCompiler
         {
             LocalBuilder result = _il.DeclareLocal(_result);
             _il.Emit(OpCodes.Stloc, result);
+
+            // Nothing is returned when something was raised, and the slot may hold what goes with it.
+            Label raised = _il.DefineLabel();
+            if (_raises)
+            {
+                LoadStore();
+                _il.Emit(OpCodes.Ldfld, Raised);
+                _il.Emit(OpCodes.Brtrue, raised);
+            }
+
             WriteSlot(0, _signature.Results[0], result);
+            _il.MarkLabel(raised);
         }
 
         LoadStore();
@@ -350,7 +377,7 @@ internal sealed class IlCompiler
     }
 
     // What entering the function costs: a unit, and one for so many locals that are not parameters.
-    private long Units => 1 + Work.ForSlots(_code.LocalsEnd - _code.ParameterSlots);
+    private long Units => _code.CallUnits;
 
     private static Dictionary<Opcode, (MethodInfo, WasmValueType[], WasmValueType)> MakeCalls()
     {
@@ -383,6 +410,7 @@ internal sealed class IlCompiler
         : type == WasmValueType.I64 ? typeof(long)
         : type == WasmValueType.F32 ? typeof(float)
         : type == WasmValueType.F64 ? typeof(double)
+        : type == WasmValueType.V128 ? typeof(Vector128<byte>)
         : type.IsReference ? typeof(object)
         : throw new LeftInterpretedException();
 
@@ -390,7 +418,8 @@ internal sealed class IlCompiler
     // is emitted, so that a type or instruction added to the engine stays interpreted until it is added here.
     private static bool Supports(WasmValueType type) =>
         type == WasmValueType.I32 || type == WasmValueType.I64 || type == WasmValueType.F32
-        || type == WasmValueType.F64 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef;
+        || type == WasmValueType.F64 || type == WasmValueType.V128 || type == WasmValueType.FuncRef || type == WasmValueType.ExternRef
+        || type == WasmValueType.ExnRef || type == WasmValueType.ExnRef.AsNonNull();
 
     private static void Require(ReadOnlySpan<WasmValueType> types)
     {
@@ -414,9 +443,11 @@ internal sealed class IlCompiler
 
     private LocalBuilder Operand(int slot, WasmValueType type)
     {
-        if (!_operands.TryGetValue((slot, type), out LocalBuilder? local))
+        // By the .NET type: a reference may be read as a supertype of what it was written as.
+        Type held = ClrType(type);
+        if (!_operands.TryGetValue((slot, held), out LocalBuilder? local))
         {
-            _operands.Add((slot, type), local = _il.DeclareLocal(ClrType(type)));
+            _operands.Add((slot, held), local = _il.DeclareLocal(held));
         }
 
         return local;
@@ -557,6 +588,12 @@ internal sealed class IlCompiler
             return;
         }
 
+        if (type == WasmValueType.V128)
+        {
+            ReadVectorSlot(slot);
+            return;
+        }
+
         SlotAddress(Stack, slot);
         _il.Emit(OpCodes.Ldelem_I8);
         if (type == WasmValueType.I32)
@@ -581,6 +618,12 @@ internal sealed class IlCompiler
             SlotAddress(References, slot);
             _il.Emit(OpCodes.Ldloc, value);
             _il.Emit(OpCodes.Stelem_Ref);
+            return;
+        }
+
+        if (type == WasmValueType.V128)
+        {
+            WriteVectorSlot(slot, value);
             return;
         }
 
@@ -643,11 +686,14 @@ internal sealed class IlCompiler
         for (int index = 0; index < _turning.Count; index++)
         {
             LoopHeader loop = _turning[index];
-            int values = _locals.Length + loop.Operands.Length;
+
+            // A vector counts as two values: it takes about twice the IL to move, and more calls.
+            int values = _locals.Length + loop.Operands.Length
+                + _localTypes.Count(t => t == WasmValueType.V128) + loop.Operands.Count(o => o.Type == WasmValueType.V128);
             int after = _turning.Count - index - 1;
             bool move = values <= MaxMovedPerLoop && values <= left
                 && _il.ILOffset + (values * MovedBytes) + ((after + 1) * DueBytes) + EntryBytes <= _maxIl
-                && _il.FrameBytes + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
+                && _il.FrameBound + ((long)values * MovedFrameBytes) + ((after + 1L) * DueFrameBytes) <= MaxFrameBytes;
             left -= move ? values : 0;
             _il.MarkLabel(loop.Due);
             if (move)
@@ -685,6 +731,13 @@ internal sealed class IlCompiler
         }
     }
 
+    // Not inlined as a loop turn's count is: a long function has many of these, and they would grow its frame.
+    private void Charge()
+    {
+        LoadStore();
+        CallStore("ChargeStretch");
+    }
+
     private void Begin(in BodyInfo body)
     {
         Require(body.Locals);
@@ -698,7 +751,8 @@ internal sealed class IlCompiler
             _locals[i] = _il.DeclareLocal(ClrType(_localTypes[i]));
         }
 
-        _blocks[0] = default;
+        _region = NewRegion(null);
+        _blocks[0] = new Block { Inside = _region };
 
         // At the start only the parameters have values; at a loop header every local does.
         int count = _loop < 0 ? body.Type.Parameters.Length : _locals.Length;
@@ -776,7 +830,8 @@ internal sealed class IlCompiler
     {
         foreach (WasmValueType type in types)
         {
-            _types[slot++] = type;
+            _types[slot] = type;
+            slot += FrameLayout.Width(type);
         }
     }
 
@@ -784,22 +839,28 @@ internal sealed class IlCompiler
     {
         Require(info.Parameters);
         Require(info.Results);
-        SetBlock(info.Depth, new Block { Label = _il.DefineLabel() });
+        SetBlock(info.Depth, new Block { Label = _il.DefineLabel(), Inside = _region });
     }
 
     private void BeginLoop(in BlockInfo info)
     {
         Require(info.Parameters);
         Require(info.Results);
-        var block = new Block { Label = _il.DefineLabel() };
-        var operands = new (int, WasmValueType)[info.BaseSlot + info.Parameters.Length - _operandBase];
-        for (int i = 0; i < operands.Length; i++)
+        var block = new Block { Label = _il.DefineLabel(), Inside = _region };
+        var operands = new List<(int, WasmValueType)>();
+        for (int slot = _operandBase; slot < info.BaseSlot; slot += FrameLayout.Width(_types[slot]))
         {
-            int slot = _operandBase + i;
-            operands[i] = (slot, slot < info.BaseSlot ? _types[slot] : info.Parameters[slot - info.BaseSlot]);
+            operands.Add((slot, _types[slot]));
         }
 
-        block.Loop = new LoopHeader(block.Label, _il.DefineLabel(), operands);
+        int parameterSlot = info.BaseSlot;
+        foreach (WasmValueType type in info.Parameters)
+        {
+            operands.Add((parameterSlot, type));
+            parameterSlot += FrameLayout.Width(type);
+        }
+
+        block.Loop = new LoopHeader(block.Label, _il.DefineLabel(), [.. operands]);
         SetBlock(info.Depth, block);
         if (_loops++ == _loop)
         {
@@ -808,7 +869,7 @@ internal sealed class IlCompiler
             _il.Emit(OpCodes.Br, block.Label);
             _il.MarkLabel(_enterLoop);
             int end = info.BaseSlot + FrameLayout.Width(info.Parameters);
-            for (int slot = _operandBase; slot < end; slot++)
+            for (int slot = _operandBase; slot < end; slot += FrameLayout.Width(_types[slot]))
             {
                 ReadSlot(slot, _types[slot]);
                 _il.Emit(OpCodes.Stloc, Operand(slot, _types[slot]));
@@ -822,7 +883,7 @@ internal sealed class IlCompiler
     {
         Require(info.Parameters);
         Require(info.Results);
-        var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel() };
+        var block = new Block { Label = _il.DefineLabel(), Else = _il.DefineLabel(), Inside = _region };
         SetBlock(info.Depth, block);
         Condition(info.ConditionSlot);
         _il.Emit(OpCodes.Brfalse, block.Else);
@@ -864,15 +925,21 @@ internal sealed class IlCompiler
             _il.MarkLabel(block.Label);
         }
 
+        // A try or try_table ends.
+        if (block.Own is not null)
+        {
+            _region = block.Outer!;
+        }
+
         SetTypes(info.BaseSlot, info.Results);
     }
 
     private void Return(int source, ReadOnlySpan<WasmValueType> types)
     {
         bool typed = _result != typeof(void);
-        for (int i = 0; i < types.Length && !typed; i++)
+        for (int i = 0, at = 0; i < types.Length && !typed; at += FrameLayout.Width(types[i++]))
         {
-            WriteSlot(i, types[i], Operand(source + i, types[i]));
+            WriteSlot(at, types[i], Operand(source + at, types[i]));
         }
 
         if (typed)
@@ -932,11 +999,12 @@ internal sealed class IlCompiler
         if (Moves(branch))
         {
             // Upwards in order is safe: a value never moves to a higher slot.
-            for (int i = 0; i < branch.Values.Length; i++)
+            int at = 0;
+            foreach (WasmValueType type in branch.Values)
             {
-                WasmValueType type = branch.Values[i];
-                Load(branch.SourceSlot + i, type);
-                _il.Emit(OpCodes.Stloc, Operand(branch.TargetSlot + i, type));
+                Load(branch.SourceSlot + at, type);
+                _il.Emit(OpCodes.Stloc, Operand(branch.TargetSlot + at, type));
+                at += FrameLayout.Width(type);
             }
         }
 
@@ -1092,9 +1160,11 @@ internal sealed class IlCompiler
                 LoadFrame();
                 Int(argumentSlot);
                 _il.Emit(OpCodes.Add);
-                for (int i = 0; i < type.Parameters.Length; i++)
+                int argument = argumentSlot;
+                foreach (WasmValueType parameter in type.Parameters)
                 {
-                    Load(argumentSlot + i, type.Parameters[i]);
+                    Load(argument, parameter);
+                    argument += FrameLayout.Width(parameter);
                 }
 
                 if (self)
@@ -1116,9 +1186,9 @@ internal sealed class IlCompiler
         }
 
         _il.MarkLabel(slow);
-        for (int i = 0; i < type.Parameters.Length; i++)
+        for (int i = 0, at = argumentSlot; i < type.Parameters.Length; at += FrameLayout.Width(type.Parameters[i++]))
         {
-            WriteSlot(argumentSlot + i, type.Parameters[i], Operand(argumentSlot + i, type.Parameters[i]));
+            WriteSlot(at, type.Parameters[i], Operand(at, type.Parameters[i]));
         }
 
         LoadStore();
@@ -1142,14 +1212,15 @@ internal sealed class IlCompiler
 
         _il.MarkLabel(done);
         ReloadMemory();
+        CheckRaised();
 
         // A direct method with several results leaves them in its frame, as the others do.
         if (!single)
         {
-            for (int i = 0; i < type.Results.Length; i++)
+            for (int i = 0, at = argumentSlot; i < type.Results.Length; at += FrameLayout.Width(type.Results[i++]))
             {
-                ReadSlot(argumentSlot + i, type.Results[i]);
-                Push(argumentSlot + i, type.Results[i]);
+                ReadSlot(at, type.Results[i]);
+                Push(at, type.Results[i]);
             }
         }
     }
@@ -1179,6 +1250,7 @@ internal sealed class IlCompiler
     }
 
     private static readonly FieldInfo Low = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Low), Members)!;
+    private static readonly FieldInfo High = typeof(WasmGlobal).GetField(nameof(WasmGlobal.High), Members)!;
     private static readonly FieldInfo Reference = typeof(WasmGlobal).GetField(nameof(WasmGlobal.Reference), Members)!;
 
     private void Global(int index)
@@ -1191,6 +1263,12 @@ internal sealed class IlCompiler
 
     private void GlobalGet(int slot, WasmValueType type, int index)
     {
+        if (type == WasmValueType.V128)
+        {
+            VectorGlobalGet(slot, index);
+            return;
+        }
+
         Global(index);
         _il.Emit(OpCodes.Ldfld, type.IsReference ? Reference : Low);
         if (type == WasmValueType.I32)
@@ -1212,6 +1290,12 @@ internal sealed class IlCompiler
 
     private void GlobalSet(int slot, WasmValueType type, int index)
     {
+        if (type == WasmValueType.V128)
+        {
+            VectorGlobalSet(slot, index);
+            return;
+        }
+
         Global(index);
         Load(slot, type);
         if (type == WasmValueType.F32)
@@ -1420,6 +1504,16 @@ internal sealed class IlCompiler
                 ReturnNothing();
                 break;
 
+            case Opcode.Throw:
+                Throw(index, (int)instruction.Value);
+                break;
+            case Opcode.ThrowRef:
+                ThrowReference(Operand(top - 1, _types[top - 1]));
+                break;
+            case Opcode.Rethrow:
+                Rethrow(index);
+                break;
+
             case Opcode.Call:
                 Call(_module.Types[_module.FunctionTypes[index]].Function!, (int)instruction.Value, instruction);
                 break;
@@ -1431,12 +1525,14 @@ internal sealed class IlCompiler
             case Opcode.SelectTyped:
             {
                 Label keep = _il.DefineLabel();
+                int width = FrameLayout.Width(type);
+                int kept = top - 1 - (2 * width);
                 Load(top - 1, i32);
                 _il.Emit(OpCodes.Brtrue, keep);
-                Load(top - 2, type);
-                _il.Emit(OpCodes.Stloc, Operand(top - 3, type));
+                Load(top - 1 - width, type);
+                _il.Emit(OpCodes.Stloc, Operand(kept, type));
                 _il.MarkLabel(keep);
-                _types[top - 3] = type;
+                _types[kept] = type;
                 break;
             }
 
@@ -1445,13 +1541,13 @@ internal sealed class IlCompiler
                 break;
             case Opcode.LocalSet:
             case Opcode.LocalTee:
-                Load(top - 1, type);
-                Discard(top - 1);
+                Load(top - FrameLayout.Width(type), type);
+                Discard(top - FrameLayout.Width(type));
                 SaveAliases(index);
                 _il.Emit(OpCodes.Stloc, _locals[index]);
                 if (opcode == Opcode.LocalTee)
                 {
-                    Defer(top - 1, type, Pending.Local, (ulong)index);
+                    Defer(top - FrameLayout.Width(type), type, Pending.Local, (ulong)index);
                 }
 
                 break;
@@ -1459,7 +1555,7 @@ internal sealed class IlCompiler
                 GlobalGet(top, type, index);
                 break;
             case Opcode.GlobalSet:
-                GlobalSet(top - 1, type, index);
+                GlobalSet(top - FrameLayout.Width(type), type, index);
                 break;
 
             case Opcode.I32Const:
@@ -1547,6 +1643,10 @@ internal sealed class IlCompiler
                 Bulk(Op.MemoryFill, top - 3, [i32, i32, i32], default, 0, 0);
                 break;
 
+            case >= Opcode.Vector and < (Opcode)0xFE0000:
+                CompileVector(in instruction);
+                break;
+
             default:
                 if (!Simple(opcode, top))
                 {
@@ -1600,6 +1700,7 @@ internal sealed class IlCompiler
     // there already; -1 when something goes under its operands, and int.MinValue for any other instruction.
     private static int FirstOperand(Opcode opcode, int top) => opcode switch
     {
+        // A vector takes two slots, so one is never taken from the IL stack here: nothing leaves a vector there.
         Opcode.LocalSet or Opcode.LocalTee => top - 1,
         Opcode.GlobalGet or Opcode.GlobalSet => -1,
         Opcode.I32Eqz or Opcode.I64Eqz or Opcode.I32WrapI64 or Opcode.I64ExtendI32S or Opcode.I64ExtendI32U => top - 1,
@@ -1642,10 +1743,22 @@ internal sealed class IlCompiler
         public LoopHeader? Loop;
         public Label Else;
         public bool HasElse;
+
+        /// <summary>Where what is raised directly inside is looked for.</summary>
+        public Region? Inside;
+
+        /// <summary>For a try or try_table, its own region, and the one around it.</summary>
+        public Region? Own;
+        public Region? Outer;
+
+        /// <summary>For a try, the catch handler it is in.</summary>
+        public Handler? Handler;
     }
 
-    private readonly struct Sink(IlCompiler compiler) : IBodySink
+    private readonly struct Sink(IlCompiler compiler) : IChargedSink
     {
+        public void Charge() => compiler.Charge();
+
         public void BeginBody(in BodyInfo body) => compiler.Begin(body);
 
         public void Instruction(in InstructionInfo instruction) => compiler.Instruction(instruction);
@@ -1692,16 +1805,30 @@ internal sealed class IlCompiler
         {
         }
 
-        // Exception handling has no compiled form yet: a function that uses it stays interpreted.
-        public void Try(in BlockInfo block) => throw new LeftInterpretedException();
+        public void Try(in BlockInfo block)
+        {
+            compiler.Flush();
+            compiler.BeginTry(block);
+        }
 
-        public void TryTable(in BlockInfo block) => throw new LeftInterpretedException();
+        public void TryTable(in BlockInfo block)
+        {
+            compiler.Flush();
+            compiler.BeginTryTable(block);
+        }
 
-        public void CatchClause(in CatchInfo clause) => throw new LeftInterpretedException();
+        public void CatchClause(in CatchInfo clause) => compiler.CatchClause(clause);
 
-        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values) =>
-            throw new LeftInterpretedException();
+        public void Catch(in BlockInfo block, int tagIndex, ReadOnlySpan<WasmValueType> values)
+        {
+            compiler.Flush();
+            compiler.Catch(block, tagIndex, values);
+        }
 
-        public void Delegate(in BlockInfo block, int targetDepth) => throw new LeftInterpretedException();
+        public void Delegate(in BlockInfo block, int targetDepth)
+        {
+            compiler.Flush();
+            compiler.Delegate(block, targetDepth);
+        }
     }
 }

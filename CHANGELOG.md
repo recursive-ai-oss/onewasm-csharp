@@ -6,11 +6,15 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- Threads in the C# API: shared memories (`WasmSharedMemory`), atomic instructions, wait and notify (`WasmStore.CanWait`), bounded by `WasmLimits.MaxSharedMemoryReserve`. Script cannot compile modules that use them yet.
+- Several memories per module and 64-bit memories and tables, interpreted; in JavaScript, 64-bit ones take BigInts.
+- Compiling a module while its bytes arrive (`WasmStreamingCompiler`, and `WasmModule.CompileAsync` over a stream or pieces), and `compileStreaming` and `instantiateStreaming` for a host that supplies `WasmJavaScriptOptions.StreamingSource`.
 - `WasmJavaScript.GetModule` and `NewModule` send a `WebAssembly.Module` to another engine without compiling it again, as `postMessage` to a worker does.
+- JavaScript Promise Integration: `new WebAssembly.Suspending`, `WebAssembly.promising` and `WebAssembly.SuspendError`, when `WasmJavaScriptOptions.PromiseIntegration` is set (off by default). Under a promising function, code that could be on the stack when it pauses is interpreted. A paused call is charged to `WasmLimits.MaxStoreBytes` until it goes on or nothing can reach it.
 
 ### Changed
 
-- `new WebAssembly.Memory` with `shared: true` throws a `TypeError` instead of making an ordinary memory.
+- `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
 
@@ -20,13 +24,13 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
 - A `br_table` over labels with many values no longer takes long to validate.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-25
 
 First release.
 
 ### Added
 
-- **`RecursiveAI.OneWasm`**, a WebAssembly engine in pure C# with no dependencies: WebAssembly 1.0 and 2.0 (vectors and relaxed vectors included), exception handling in both forms, tail calls, several memories per module and 64-bit memories and tables, in an interpreter, with hot functions compiled to IL where .NET allows it (`WasmStore.ExecutionMode`); the binary and text formats; a C# API for imports, exports, host functions and memory; limits on module size, call depth, memory, work and time.
-- **`RecursiveAI.OneWasm.JavaScript`**, the `WebAssembly` JavaScript API for OneEcma, including `Tag`, `Exception`, `JSTag` and 64-bit memories and tables, whose numbers are BigInts. `WasmJavaScriptOptions` sets the limits, the execution mode and how compile promises are delivered; `RefuseCompile` lets the host forbid compiling and `DeferUntilUsed` builds the namespace at first use.
-- Compiling a module while its bytes arrive (`WasmStreamingCompiler`, and `WasmModule.CompileAsync` over a stream or pieces), and `compileStreaming` and `instantiateStreaming` for a host that supplies `WasmJavaScriptOptions.StreamingSource`.
-- Garbage-collected objects and typed references in the engine and across the JavaScript API, and the JS string builtins and imported string constants.
+- **`RecursiveAI.OneWasm`**, a WebAssembly engine in pure C# with no dependencies: WebAssembly 1.0 and 2.0 (vectors and relaxed vectors included), exception handling in both forms, tail calls, typed function references and garbage-collected objects, in an interpreter, with hot functions compiled to IL where .NET allows it (`WasmStore.ExecutionMode`); the binary and text formats; a C# API for imports, exports, host functions and memory; limits on module size, call depth, memory, work and time.
+- **`RecursiveAI.OneWasm.JavaScript`**, the `WebAssembly` JavaScript API for OneEcma, including `Tag`, `Exception` and `JSTag`. `WasmJavaScriptOptions` sets the limits, the execution mode and how compile promises are delivered; `RefuseCompile` lets the host forbid compiling and `DeferUntilUsed` builds the namespace at first use. Collected objects and typed references cross between script and WebAssembly, and the JS string builtins and imported string constants are supported.
+
+Not in this release: threads and shared memory, multiple memories, 64-bit memories, streaming compilation, promise integration and `import` of `.wasm` files.
