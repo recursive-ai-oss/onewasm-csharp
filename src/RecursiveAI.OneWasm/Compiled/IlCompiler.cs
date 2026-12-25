@@ -734,6 +734,9 @@ internal sealed partial class IlCompiler
     // Not inlined as a loop turn's count is: a long function has many of these, and they would grow its frame.
     private void Charge()
     {
+        // A value left on the IL stack across a call would get a temporary of the .NET compiler's own, in a frame
+        // whose figures count only what is emitted.
+        Spill();
         LoadStore();
         CallStore("ChargeStretch");
     }
