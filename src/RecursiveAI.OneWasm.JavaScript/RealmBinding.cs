@@ -130,6 +130,7 @@ internal sealed partial class RealmBinding
 
     private readonly JsValue[] _intrinsics;
     private bool _built;
+    private readonly PendingCompiles _pending = new();
 
     public RealmBinding(JsRealm realm, EngineState engine, WasmJavaScriptOptions options, JsValue[] intrinsics)
     {

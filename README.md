@@ -55,8 +55,8 @@ The [guide](docs/guide.md) covers host functions, memory, limits, errors and the
 ## Not there yet
 
 - **Compiling is partial:** functions that use typed references or collected objects, or
-  make tail calls, and very large ones are always interpreted, as are modules with shared memory, several
-  memories or 64-bit addresses, and everything under NativeAOT.
+  make tail calls, and ones over 32 KiB are always interpreted, as are modules with shared memory, several
+  memories or 64-bit addresses, and everything under NativeAOT. Some other large functions are interpreted too.
 - **Speed:** compute-heavy modules run slower than in an engine that compiles to machine code. Version 0.1.0 was
   slow: in our tests of it, once warmed up, programs took about 4 to 13 times as long as in Node.js, and about 5 to
   40 times with WebAssembly interpreted (`InterpreterOnly`). Under NativeAOT, which always interprets, three small

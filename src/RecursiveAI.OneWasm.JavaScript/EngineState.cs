@@ -19,6 +19,7 @@ internal sealed partial class EngineState
     public EngineState(ScriptEngine engine, WasmLimits limits, WasmExecutionMode executionMode)
     {
         Limits = limits;
+        Compiles = new EngineCompiles(limits);
         Store = new WasmStore(limits) { CheckpointInterval = WorkPerStopCheck, ExecutionMode = executionMode };
 
         // The engine looks for Terminate, Interrupt, cancellation and the deadline when script has used up a
@@ -70,6 +71,8 @@ internal sealed partial class EngineState
     public int MaxStringLength { get; }
 
     public WasmStore Store { get; }
+
+    public EngineCompiles Compiles { get; }
 
     /// <summary>The one function object of each WebAssembly function.</summary>
     public ConditionalWeakTable<WasmFunction, JsObject> Functions { get; } = [];

@@ -22,9 +22,11 @@ The module and the errors are those of `Compile`.
 Hot functions and loops are also compiled to IL, on a background thread, where .NET allows it (not under NativeAOT).
 Results, traps, limits and work counts are the same either way. `WasmStore.ExecutionMode` chooses: `Auto` (the
 default) as described, `InterpreterOnly`, or `Eager`, which compiles each function at its first call and so starts
-slowly. Functions that use typed references or collected objects, or make tail calls, and very large ones are always
+slowly. Functions that use typed references or collected objects, or make tail calls, and ones over 32 KiB are always
 interpreted, as are modules with shared memory, several memories or 64-bit addresses. So are functions with vector
-instructions on a processor where .NET has no hardware support for them. Compiled code has an allowance of its own,
+instructions on a processor where .NET has no hardware support for them. Some other large functions are interpreted
+too: on .NET 10 (x64 and Arm64), one too large for the .NET compiler to optimise may still be compiled if it calls
+often. Compiled code has an allowance of its own,
 an eighth of `MaxStoreBytes` on top of it; a store with no room there goes on interpreting. In OneEcma,
 `WasmJavaScriptOptions.ExecutionMode` is the same choice.
 
@@ -184,12 +186,19 @@ What they do not bound:
   process past 5 GB with that limit at 64 MiB. `MaxModuleSize` is what bounds it. A module can keep up to about 50
   times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
   `CancellationToken` to `CompileAsync` to give up on a module.
-- **Compiling in the background.** Each `WebAssembly.compile` (or `instantiate` with bytes, or a streaming function)
-  or `CompileAsync` of a large module uses up to four threads of the thread pool, and so does a large module given to
-  `WasmStreamingCompiler`. The engine does not limit how many run at once. Code that starts many can keep every core
-  busy for a long time, and other work on the pool waits. For script's compiles, OneEcma's wall clock and `Interrupt`
-  don't end them, nor does dropping the engine while `compile` or `instantiate` runs; `Terminate` and
-  `WasmJavaScriptOptions.CompileCancellation` do. In C#, the cancellation token ends a `CompileAsync`.
+- **Compiling in the background.** All background compiles of the process (`WebAssembly.compile`, `instantiate` with
+  bytes, the streaming functions, `CompileAsync` and `WasmStreamingCompiler`) together use at most four threads of
+  the thread pool for one engine's, one fewer than the processors where that is less, and at least one; one thread more
+  serves only an engine that has none. Engines take turns, so one with a long queue, or with a module that is slow to
+  check, delays another's compile by little; all C# callers together count as one more engine. Compiles of one engine,
+  and those of C#, are started in the order they were asked for, so a small module can wait behind a large one. How
+  long a queue gets is not bounded in time: script can keep those threads busy for long.
+- **Bytes waiting to be compiled.** Those of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or
+  `MaxStoreBytes` where that is less. A call that would pass the limit is refused with a `CompileError`; a single
+  module is never refused for it. Each engine, a worker's too, has its own limit, and C# callers have none.
+- **What ends a background compile.** For script's: `Terminate`, `WasmJavaScriptOptions.CompileCancellation`, and
+  dropping the engine, once .NET has collected it. OneEcma's wall clock and `Interrupt` don't. In C#, the
+  cancellation token or `WasmStreamingCompiler.Cancel`.
 - **The process.** `MaxStoreBytes` counts what a store holds. Garbage not yet collected, modules a C# host
   compiles, translation in progress and the address space reserved for shared memories
   (`MaxSharedMemoryReserve`) come on top, so the process can use several times as much.
@@ -431,10 +440,10 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
   longer.
 - A recorded run in which OneEcma's `Terminate` or `Interrupt` stopped running WebAssembly can't be replayed. One
   that its wall clock stopped there replays only if the script ran under `ScriptEngine.RunWithBudget`.
-- `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool. The wall clock and
-  `Interrupt` end the host's wait for them, but the compiling goes on and the promise can still settle in a later run.
-  Dropping the engine does not stop `compile` or `instantiate` either; `Terminate` does. Nothing in the engine limits
-  how many compiles script starts: see [Running modules you don't trust](#running-modules-you-dont-trust).
+- `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool, within the bounds
+  under [Running modules you don't trust](#running-modules-you-dont-trust). OneEcma's wall clock and `Interrupt`
+  end the host's wait for them, but the compiling goes on and the promise can still settle in a later run;
+  `Terminate` stops it. `new WebAssembly.Module` and `validate` run on the script's thread.
 - When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`: its
   background compiles stop, and their promises are never settled.
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script

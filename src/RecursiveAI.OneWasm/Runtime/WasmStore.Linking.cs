@@ -15,18 +15,21 @@ public sealed partial class WasmStore
         var charge = new Charge(_account);
         charge.Grow(InstanceBytes(data));
         var instance = new WasmInstance(this, module, charge);
-        for (int i = 0; i < data.Types.Length; i++)
-        {
-            if (data.Types[i].Kind != CompositeKind.Function)
-            {
-                instance.Types[i] = RuntimeTypeOf(data.Types[i]);
-            }
-        }
-
         // Constant expressions may make objects, which counts as work.
         if (_entries == 0)
         {
             StartClock();
+        }
+
+        // A module can declare millions of things to make here, so each is counted and the loops can be stopped.
+        CodeWalker walker = ConstantEvaluator.Walker(instance);
+        for (int i = 0; i < data.Types.Length; i++)
+        {
+            walker.Count(CodeWalker.ItemSteps);
+            if (data.Types[i].Kind != CompositeKind.Function)
+            {
+                instance.Types[i] = RuntimeTypeOf(data.Types[i]);
+            }
         }
 
         int functions = 0;
@@ -36,6 +39,7 @@ public sealed partial class WasmStore
         int tags = 0;
         for (int i = 0; i < data.Imports.Length; i++)
         {
+            walker.Count(CodeWalker.ItemSteps);
             ImportEntry entry = data.Imports[i];
             WasmExtern value = imports[i] ?? throw new WasmLinkException($"Missing import: {entry.Module}.{entry.Name}.");
             TypeDefinition? wantedType = entry.Type switch
@@ -72,6 +76,8 @@ public sealed partial class WasmStore
 
         for (; tags < instance.Tags.Length; tags++)
         {
+            walker.Count(CodeWalker.ItemSteps);
+
             // Its charge is part of the instance's, which lasts as long as any of these tags.
             instance.Tags[tags] = new WasmTag(this, data.TagType(data.Tags[tags]))
             {
@@ -81,6 +87,7 @@ public sealed partial class WasmStore
 
         for (; functions < instance.Functions.Length; functions++)
         {
+            walker.Count(CodeWalker.ItemSteps);
             int type = data.FunctionTypes[functions];
             instance.Functions[functions] = new WasmFunction(this, data.Types[type].Function!, functions)
             {
@@ -89,7 +96,6 @@ public sealed partial class WasmStore
             };
         }
 
-        CodeWalker walker = ConstantEvaluator.Walker(instance);
         for (; globals < instance.Globals.Length; globals++)
         {
             GlobalEntry entry = data.Globals[globals];
@@ -124,14 +130,18 @@ public sealed partial class WasmStore
             instance.Tables[tables] = CreateTable(type, initial);
         }
 
-        instance.SetExports(Array.ConvertAll(data.Exports, export => new WasmExport(export.Name, export.Kind switch
+        instance.SetExports(Array.ConvertAll(data.Exports, export =>
         {
-            WasmExternalKind.Function => instance.Functions[export.Index],
-            WasmExternalKind.Table => instance.Tables[export.Index],
-            WasmExternalKind.Memory => instance.Memories[export.Index],
-            WasmExternalKind.Tag => instance.Tags[export.Index],
-            _ => (WasmExtern)instance.Globals[export.Index],
-        })));
+            walker.Count(CodeWalker.ItemSteps);
+            return new WasmExport(export.Name, export.Kind switch
+            {
+                WasmExternalKind.Function => instance.Functions[export.Index],
+                WasmExternalKind.Table => instance.Tables[export.Index],
+                WasmExternalKind.Memory => instance.Memories[export.Index],
+                WasmExternalKind.Tag => instance.Tags[export.Index],
+                _ => (WasmExtern)instance.Globals[export.Index],
+            });
+        }), walker);
 
         InitializeTables(instance, walker);
         InitializeMemory(instance, walker);

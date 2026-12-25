@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.JavaScript.Tests;
 
@@ -79,21 +81,29 @@ public class RetentionTests
         // never does, so there is nothing to wait for.
         if (script == Unfinished)
         {
-            engine.RunHostCompletions(TestContext.Current.CancellationToken);
+            engine.Completions();
         }
         else
         {
-            engine.RunUntilIdle(TestContext.Current.CancellationToken);
+            engine.Idle();
         }
-        for (int i = 0; i < 20 && (document.IsAlive || cancellation.IsAlive); i++)
+
+        // A compile still waiting for a thread holds its cancellation token, and nothing of the realm, until it has had
+        // its turn: for a stream that never ends there is nothing else to wait for.
+        var waited = Stopwatch.StartNew();
+        while ((document.IsAlive || cancellation.IsAlive) && waited.Elapsed < TimeSpan.FromSeconds(60))
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
             Thread.Sleep(10);
         }
 
-        Assert.False(document.IsAlive);
-        Assert.False(cancellation.IsAlive);
+        // What outlasts the wait is either still to have a thread, which these say, or is held for good.
+        CompileOwner owner = WasmJavaScript.CompilesOf(engine)!.Owner;
+        string queued = $"after {waited.Elapsed.TotalSeconds:F1} s: {CompileScheduler.Waiting(owner)} turns waiting, "
+            + $"{CompileScheduler.Running(owner)} running, {CompileScheduler.Workers} threads";
+        Assert.False(document.IsAlive, "The realm's options are alive " + queued);
+        Assert.False(cancellation.IsAlive, "The cancellation source is alive " + queued);
         Assert.Equal("true,true,1", engine.ToDisplayString(second.Evaluate(
             """
             const tag = WebAssembly.JSTag;

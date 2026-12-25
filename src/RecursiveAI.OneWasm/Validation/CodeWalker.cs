@@ -36,7 +36,23 @@ internal sealed partial class CodeWalker(ModuleData module)
     private Action? _poll;
     private CancellationToken _cancellation;
 
+    // Set for a walk in turns, which gives its thread back after each poll; see Run.
+    private bool _pauses;
+    private bool _pauseDue;
+
     private readonly ModuleData _module = module;
+
+    // The try_table whose catch clauses are being checked. One can be as long as its body and each of its clauses
+    // can name a thousand values, so a walk in turns may pause between two of them.
+    private int _clauses;
+    private ImmutableArray<WasmValueType> _tryParameters;
+    private ImmutableArray<WasmValueType> _tryResults;
+    private bool _tryLive;
+
+    // Its clauses with long labels that have been checked, with the room their values take: one repeated is not
+    // checked again. No more are remembered than this; the rest are checked every time.
+    private const int MostRememberedClauses = 1 << 16;
+    private Dictionary<(bool Keeps, ImmutableArray<WasmValueType> Values, ImmutableArray<WasmValueType> Types), int>? _checkedClauses;
 
     private Reader _reader;
 
@@ -93,13 +109,37 @@ internal sealed partial class CodeWalker(ModuleData module)
     public void Count(long steps) => Spend(steps);
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
-    [MethodImpl(Optimized)]
     public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken, Action? poll = null)
+        where TSink : struct, IBodySink
+    {
+        _pauses = _pauseDue = false;
+        Enter(functionIndex, ref sink, poll, cancellationToken);
+        Run(ref sink);
+    }
+
+    /// <summary>Whether a body was entered and <see cref="Run"/> has yet to reach its end.</summary>
+    public bool InBody { get; private set; }
+
+    /// <summary>
+    /// Starts on a body that is validated in turns: each call of <see cref="Run"/> returns after a few
+    /// milliseconds at most, and the next goes on where it stopped.
+    /// </summary>
+    public void EnterPausing<TSink>(int functionIndex, ref TSink sink, Action poll, CancellationToken cancellationToken)
+        where TSink : struct, IBodySink
+    {
+        _pauses = true;
+        Enter(functionIndex, ref sink, poll, cancellationToken);
+    }
+
+    [MethodImpl(Optimized)]
+    private void Enter<TSink>(int functionIndex, ref TSink sink, Action? poll, CancellationToken cancellationToken)
         where TSink : struct, IBodySink
     {
         WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]].Function!;
         _constantGlobals = -1;
         _requiresSet = false;
+        _clauses = 0;
+        _checkedClauses = null;
 
         // Not HashSet.Clear, which costs as much as the largest function before this one needed.
         Unset(0);
@@ -130,9 +170,29 @@ internal sealed partial class CodeWalker(ModuleData module)
             OperandBase = _operandBase,
         });
 
+        InBody = true;
         Spend(ItemSteps);
+    }
+
+    /// <summary>Goes on with the body entered; false when it paused before the end.</summary>
+    [MethodImpl(Optimized)]
+    public bool Run<TSink>(ref TSink sink)
+        where TSink : struct, IBodySink
+    {
         while (_frameCount != 0)
         {
+            if (_pauseDue)
+            {
+                _pauseDue = false;
+                return false;
+            }
+
+            if (_clauses > 0)
+            {
+                CatchClauses(ref sink);
+                continue;
+            }
+
             Spend(1);
             Instruction(ref sink);
         }
@@ -143,6 +203,8 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
 
         sink.EndBody(_operandBase + _peakSlots);
+        InBody = false;
+        return true;
     }
 
     [MethodImpl(Optimized)]
@@ -276,6 +338,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     private void Poll()
     {
         _untilPoll = PollSteps;
+        _pauseDue = _pauses;
         _cancellation.ThrowIfCancellationRequested();
         _poll?.Invoke();
     }
@@ -1446,9 +1509,25 @@ internal sealed partial class CodeWalker(ModuleData module)
     private void TryTable<TSink>(ref TSink sink, bool live)
         where TSink : struct, IBodySink
     {
-        (ImmutableArray<WasmValueType> parameters, ImmutableArray<WasmValueType> results) = BlockType();
-        for (int clauses = _reader.Count(2); clauses > 0; clauses--)
+        (_tryParameters, _tryResults) = BlockType();
+        _tryLive = live;
+        _clauses = _reader.Count(2);
+        CatchClauses(ref sink);
+    }
+
+    // The clauses still to check, and after the last one the block itself. Returns early when a pause is due.
+    [MethodImpl(Optimized)]
+    private void CatchClauses<TSink>(ref TSink sink)
+        where TSink : struct, IBodySink
+    {
+        bool live = _tryLive;
+        for (; _clauses > 0; _clauses--)
         {
+            if (_pauseDue)
+            {
+                return;
+            }
+
             byte kind = _reader.Byte();
             if (kind > 3)
             {
@@ -1466,18 +1545,30 @@ internal sealed partial class CodeWalker(ModuleData module)
             bool keeps = (kind & 1) != 0;
             int depth = Label();
             ImmutableArray<WasmValueType> types = LabelTypes(depth);
-            Spend(1 + types.Length);
-            if (types.Length != values.Length + (keeps ? 1 : 0)
-                || !Match(values, types.RemoveRange(values.Length, types.Length - values.Length))
-                || (keeps && !WasmValueType.ExnRef.AsNonNull().Matches(types[^1])))
+            int width;
+            if (types.Length <= ShortLabel)
             {
-                throw _reader.Error("type mismatch");
+                CheckClause(keeps, values, types);
+                width = FrameLayout.Width(types.AsSpan());
+            }
+            else if ((_checkedClauses ??= []).TryGetValue((keeps, values, types), out width))
+            {
+                Spend(1);
+            }
+            else
+            {
+                CheckClause(keeps, values, types);
+                width = FrameLayout.Width(types.AsSpan());
+                if (_checkedClauses.Count < MostRememberedClauses)
+                {
+                    _checkedClauses.Add((keeps, values, types), width);
+                }
             }
 
             if (live)
             {
                 // The values arrive at the label without having been on the stack, so the frame must hold them.
-                int height = _frames[depth].SlotHeight + FrameLayout.Width(types.AsSpan());
+                int height = _frames[depth].SlotHeight + width;
                 if (height > _peakSlots)
                 {
                     _peakSlots = height;
@@ -1501,11 +1592,24 @@ internal sealed partial class CodeWalker(ModuleData module)
             }
         }
 
-        Pop(parameters.AsSpan());
-        PushFrame(LabelKind.TryTable, parameters, results, live);
+        _checkedClauses = null;
+        Pop(_tryParameters.AsSpan());
+        PushFrame(LabelKind.TryTable, _tryParameters, _tryResults, live);
         if (live)
         {
             sink.TryTable(Info(_frameCount - 1, true));
+        }
+    }
+
+    // What a clause hands its label must be what the label takes.
+    private void CheckClause(bool keeps, ImmutableArray<WasmValueType> values, ImmutableArray<WasmValueType> types)
+    {
+        Spend(1 + types.Length);
+        if (types.Length != values.Length + (keeps ? 1 : 0)
+            || !Match(values, types.RemoveRange(values.Length, types.Length - values.Length))
+            || (keeps && !WasmValueType.ExnRef.AsNonNull().Matches(types[^1])))
+        {
+            throw _reader.Error("type mismatch");
         }
     }
 

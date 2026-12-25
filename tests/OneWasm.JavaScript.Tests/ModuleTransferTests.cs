@@ -56,7 +56,7 @@ public class ModuleTransferTests
         if (drain)
         {
             engine.Evaluate(script);
-            engine.RunUntilIdle();
+            engine.Idle();
             script = "r";
         }
 
