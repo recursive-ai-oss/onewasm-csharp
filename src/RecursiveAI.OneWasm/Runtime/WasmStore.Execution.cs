@@ -232,8 +232,9 @@ public sealed partial class WasmStore
         }
     }
 
-    // For work that is not counted, because another store may have done it already: translating a function.
-    private void PollPreparing()
+    // For work that is not counted, because another store may have done it already (translating a function), or
+    // because it only reads the module again (instantiation).
+    internal void PollPreparing()
     {
         ThrowIfStopped();
         Checkpoint?.Invoke();
@@ -529,8 +530,6 @@ public sealed partial class WasmStore
         _fuel = 0;
         _slice = 0;
     }
-
-    internal void CountOne() => Count();
 
     // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

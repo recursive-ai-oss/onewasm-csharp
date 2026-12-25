@@ -176,8 +176,9 @@ What they do not bound:
 - **Work and time are looked at between steps.** A call and a loop turn count as a unit of work, and so does every
   further hundred or so instructions; bulk operations, and calls with many locals, parameters or results, count
   more. The clock is read every 1,000 units, and `Terminate` takes effect at the next unit. Some single steps are
-  not interrupted and can run well past a time limit: growing a very large memory, instantiating a module with very
-  many tables, globals or segments, or a host function of your own.
+  not interrupted and can run well past a time limit: growing a very large memory, which copies it and can take two
+  seconds or more near 2 GiB, instantiating a module with very many tables, globals or segments, or a host function
+  of your own.
 - **Compiling.** `WasmModule.Compile` is under no store's limit: neither `MaxExecutionTime` nor a store's
   `Terminate` stops it. `MaxStoreBytes` does not cover the memory it uses: a 250 MB module of tiny sections took the
   process past 5 GB with that limit at 64 MiB. `MaxModuleSize` is what bounds it. A module can keep up to about 50

@@ -19,7 +19,7 @@ internal static class ModuleParser
 
     /// <summary>
     /// Reads <paramref name="bytes"/>, which the result keeps. <paramref name="poll"/> is called every so often
-    /// while constant expressions are checked and may throw to stop.
+    /// while the sections are read and may throw to stop.
     /// </summary>
     public static ModuleData Parse(
         byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken, Action? poll = null)
@@ -109,6 +109,8 @@ internal static class ModuleParser
         /// <summary>Reads one whole section; <paramref name="moduleLength"/> is the most the module can be.</summary>
         public void Read(byte id, ByteRange range, int moduleLength)
         {
+            // There can be tens of millions of custom sections.
+            Count(module);
             var section = new Reader(module.Bytes, range.Offset, range.Offset + range.Length) { Features = module.Features };
             if (id == 0)
             {
@@ -194,6 +196,10 @@ internal static class ModuleParser
         }
     }
 
+    // One more item of a section, so that reading any number of them can be stopped. Counted and not timed: the
+    // same module is polled at the same places.
+    private static void Count(ModuleData module, long steps = CodeWalker.ItemSteps) => module.ConstantWalker!.Count(steps);
+
     // Refuses a count over its limit before anything is made for it.
     private static int Bounded(long count, int limit, string what) => count <= limit
         ? (int)count
@@ -231,9 +237,11 @@ internal static class ModuleParser
             for (int i = 0; i < count; i++)
             {
                 group[i] = ReadType(ref section, module.Limits, types.Count, types.Count + count);
+                Count(module, TypeDefinition.Steps(group[i]));
             }
 
-            types.AddRange(TypeDefinition.Intern(group, types.Count, CollectionsMarshal.AsSpan(types), offset));
+            types.AddRange(TypeDefinition.Intern(
+                group, types.Count, CollectionsMarshal.AsSpan(types), offset, module.ConstantWalker));
         }
 
         module.Types = [.. types];
@@ -355,6 +363,7 @@ internal static class ModuleParser
         var tags = new List<int>();
         for (int i = 0; i < imports.Length; i++)
         {
+            Count(module);
             string from = section.Name();
             string name = section.Name();
             WasmExternType type;
@@ -427,6 +436,7 @@ internal static class ModuleParser
         module.Tags.CopyTo(tags, 0);
         for (int i = module.ImportedTagCount; i < tags.Length; i++)
         {
+            Count(module);
             tags[i] = ReadTag(ref section, module);
         }
 
@@ -442,6 +452,7 @@ internal static class ModuleParser
         module.FunctionTypes.CopyTo(types, 0);
         for (int i = imported; i < types.Length; i++)
         {
+            Count(module);
             types[i] = ReadTypeIndex(ref section, module);
         }
 
@@ -523,6 +534,7 @@ internal static class ModuleParser
         module.Tables.CopyTo(tables, 0);
         for (int i = module.ImportedTableCount; i < tables.Length; i++)
         {
+            Count(module);
             // 0x40 0x00 says that an initial element follows the type.
             bool initialized = (module.Features & WasmFeatures.Gc) != 0 && section.Peek() == 0x40;
             if (initialized)
@@ -538,7 +550,7 @@ internal static class ModuleParser
             if (initialized)
             {
                 // Only imported globals exist this early.
-                initializers[i] = ReadConstant(ref section, module, tables[i].ElementType, module.ImportedGlobalCount);
+                initializers[i] = ReadConstant(ref section, module, tables[i].ElementType, module.ImportedGlobalCount, module.ConstantWalker!);
             }
             else if (!tables[i].ElementType.IsNullable)
             {
@@ -573,10 +585,11 @@ internal static class ModuleParser
         module.Globals = globals;
         for (int i = module.ImportedGlobalCount; i < globals.Length; i++)
         {
+            Count(module);
             WasmGlobalType type = ReadGlobalType(ref section, module);
 
             // An initializer may read the globals before its own.
-            globals[i] = new GlobalEntry(type, ReadConstant(ref section, module, type.ValueType, i));
+            globals[i] = new GlobalEntry(type, ReadConstant(ref section, module, type.ValueType, i, module.ConstantWalker!));
         }
     }
 
@@ -586,6 +599,7 @@ internal static class ModuleParser
         var names = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < exports.Length; i++)
         {
+            Count(module);
             string name = section.Name();
             byte kind = section.Byte();
             uint index = section.U32();
@@ -642,22 +656,21 @@ internal static class ModuleParser
         module.Elements = segments;
         for (int i = 0; i < segments.Length; i++)
         {
+            Count(module);
             int start = section.Position;
-            ElementSegment segment = ReadElement(ref section, module);
+            ElementSegment segment = ReadElement(ref section, module, module.ConstantWalker!);
             segments.Add(i, start, in segment);
         }
     }
 
     // Decodes again a segment that was read and checked with the module.
-    public static ElementSegment ReadElement(ModuleData module, int start, out int end)
+    public static ElementSegment ReadElement(ModuleData module, int start, CodeWalker walker)
     {
         var reader = new Reader(module.Bytes, start, module.Bytes.Length) { Features = module.Features };
-        ElementSegment segment = ReadElement(ref reader, module);
-        end = reader.Position;
-        return segment;
+        return ReadElement(ref reader, module, walker);
     }
 
-    private static ElementSegment ReadElement(ref Reader section, ModuleData module)
+    private static ElementSegment ReadElement(ref Reader section, ModuleData module, CodeWalker walker)
     {
         // Bit 0: passive or declarative. Bit 1: an explicit table, or declarative. Bit 2: expressions.
         uint flags = section.U32();
@@ -684,7 +697,8 @@ internal static class ModuleParser
             }
 
             offset = ReadConstant(
-                ref section, module, module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
+                ref section, module, module.Tables[table].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length,
+                walker);
         }
 
         // Function indices make references that are never null; the short form with expressions is funcref.
@@ -714,7 +728,7 @@ internal static class ModuleParser
             values = entries == 0 ? [] : new ByteRange[entries];
             for (int j = 0; j < values.Length; j++)
             {
-                values[j] = ReadConstant(ref section, module, type, module.Globals.Length);
+                values[j] = ReadConstant(ref section, module, type, module.Globals.Length, walker);
             }
         }
         else
@@ -723,6 +737,7 @@ internal static class ModuleParser
             functions = entries == 0 ? [] : new int[entries];
             for (int j = 0; j < functions.Length; j++)
             {
+                walker.Count(1);
                 uint index = section.U32();
                 if (index >= (uint)module.FunctionTypes.Length)
                 {
@@ -741,6 +756,7 @@ internal static class ModuleParser
     {
         for (int i = 0; i < bodies.Length; i++)
         {
+            Count(module);
             uint size = section.U32();
             CheckBodySize(size);
             bodies[i] = section.Range(size);
@@ -760,6 +776,7 @@ internal static class ModuleParser
         var segments = new DataSegment[Bounded(count, WasmLimits.MaxDataSegments, "data segments")];
         for (int i = 0; i < count; i++)
         {
+            Count(module);
             uint flags = section.U32();
             if (flags > 2)
             {
@@ -777,7 +794,8 @@ internal static class ModuleParser
                 }
 
                 offset = ReadConstant(
-                    ref section, module, module.Memories[memory].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length);
+                    ref section, module, module.Memories[memory].Is64 ? WasmValueType.I64 : WasmValueType.I32, module.Globals.Length,
+                    module.ConstantWalker!);
             }
 
             segments[i] = new DataSegment(mode, (int)memory, offset, section.Range(section.U32()));
@@ -786,11 +804,12 @@ internal static class ModuleParser
         module.Data = segments;
     }
 
-    private static ByteRange ReadConstant(ref Reader section, ModuleData module, WasmValueType type, int globals)
+    private static ByteRange ReadConstant(
+        ref Reader section, ModuleData module, WasmValueType type, int globals, CodeWalker walker)
     {
         var sink = new DeclareSink(module);
         int start = section.Position;
-        section.Position = BodyDecoder.ReadConstant(module, start, section.End, type, globals, ref sink);
+        section.Position = BodyDecoder.ReadConstant(module, start, section.End, type, globals, ref sink, walker);
         return new ByteRange(start, section.Position - start);
     }
 
