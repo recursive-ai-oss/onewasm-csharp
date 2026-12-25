@@ -159,6 +159,34 @@ public class HostileCostTests
         }
     }
 
+    // Sections are read as they arrive too, where a module given up, or the host's token, has to be seen.
+    [Theory]
+    [InlineData("elements")]
+    [InlineData("custom sections")]
+    public async Task ReadingSectionsOfAStreamedModuleCanBeStopped(string items)
+    {
+        byte[] module = items == "elements"
+            ? WasmText.ToBinary($"(module (func $f) (elem func{Times(" $f", 3_000_000)}))")
+            : [0, (byte)'a', (byte)'s', (byte)'m', 1, 0, 0, 0, .. Enumerable.Repeat(new byte[] { 0, 1, 0 }, 200_000).SelectMany(s => s)];
+
+        // Abandoned: the compile ends while it reads, without being asked for its result.
+        var abandoned = new WasmStreamingCompiler(null, WasmFeatures.All, abandoned: () => true);
+        abandoned.Append(module);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => abandoned.Completion.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        // The token, cancelled at the first look, ends the read at the next.
+        using var source = new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(() => WasmModule.CompileOwned(
+            [.. module], WasmLimits.Default, WasmFeatures.All,
+            () =>
+            {
+                Assert.False(source.IsCancellationRequested);
+                source.Cancel();
+            },
+            onThisThread: true, cancellationToken: source.Token));
+    }
+
     // Instantiating reads a segment's entries again before any of them is work.
     [Theory]
     [InlineData("(elem func", " $f", 1_500_000)]
