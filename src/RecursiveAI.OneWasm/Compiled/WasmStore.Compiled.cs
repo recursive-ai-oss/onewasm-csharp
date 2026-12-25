@@ -57,7 +57,8 @@ public sealed partial class WasmStore
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
     // stay. A look finds 192 KB, 80 KB in a 32-bit process, where both are half: room for the window, a frame not
-    // yet looked at and what that calls.
+    // yet looked at and what that calls. A small function that goes without a look so has at least 112 KB free
+    // (40 KB): 192 less the window, or, after a call from the host, 128 less a step.
     // After a function that is not small, the limit is at most two steps above it.
     private static readonly int HostStackStep = Environment.Is64BitProcess ? 16 * 1024 : 8 * 1024;
     private static readonly int HostStackWindow = Environment.Is64BitProcess ? 80 * 1024 : 40 * 1024;
