@@ -129,8 +129,7 @@ internal sealed partial class IlCompiler
         ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes, bool unoptimised)
     {
         _unoptimised = unoptimised;
-        _mayBeUnoptimised = Emitter.KnowsUnoptimisedFrames
-            && (EmitAllAsUnoptimised || UnoptimisedWithoutCalls || CallsOften(code));
+        _mayBeUnoptimised = MayBeUnoptimised(code);
         _stackBytes = stackBytes;
         _module = module;
         _functionIndex = functionIndex;
@@ -250,6 +249,19 @@ internal sealed partial class IlCompiler
 
         return compiler?.Finish();
     }
+
+    /// <summary>The most IL the function may become, however it is compiled: what a store pays for ahead.</summary>
+    public static int MostIl(FunctionCode code, int bodyLength)
+    {
+        int maxIl = CompiledBody.MaxIl(bodyLength, code.FrameSlots);
+
+        // Less IL than this cannot be past what the .NET compiler optimises.
+        bool large = EmitAllAsUnoptimised || maxIl > Emitter.LocalReferencesPast;
+        return large && MayBeUnoptimised(code) ? CompiledBody.MaxUnoptimisedIl(maxIl) : maxIl;
+    }
+
+    private static bool MayBeUnoptimised(FunctionCode code) => Emitter.KnowsUnoptimisedFrames
+        && (EmitAllAsUnoptimised || UnoptimisedWithoutCalls || CallsOften(code));
 
     private static bool CallsOften(FunctionCode code)
     {

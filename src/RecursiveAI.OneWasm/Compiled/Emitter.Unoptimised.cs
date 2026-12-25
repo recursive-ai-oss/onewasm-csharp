@@ -38,7 +38,7 @@ internal sealed partial class Emitter
     // are not used here). These are past each by a tenth.
     private const int IlBytesPast = 66_000;
     private const int InstructionsPast = 22_000;
-    private const int LocalReferencesPast = 8_800;
+    internal const int LocalReferencesPast = 8_800;
 
     /// <summary>
     /// Whether the .NET compiler this runs on is the one these facts were read from. Its limits are not a promise, so
