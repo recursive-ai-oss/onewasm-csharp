@@ -167,6 +167,8 @@ public sealed class StopTests
         JsLimitException thrown = await Assert.ThrowsAsync<JsLimitException>(() => Task.Run(Pump, Test).WaitAsync(Promptly, Test));
         Assert.Equal(LimitKind.Terminated, thrown.Kind);
         Report($"Terminate while {(async ? "awaiting" : "waiting")}", since.Elapsed);
+        // The stalled stream ends at its next write.
+        page.Body.Sink!.Write([0]);
         Ends(page, since);
         AssertEndedByStop(page);
     }

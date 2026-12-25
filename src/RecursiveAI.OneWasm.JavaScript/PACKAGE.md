@@ -60,7 +60,7 @@ The compiling behind `WebAssembly.compile`, `instantiate` with bytes and the str
 `Terminate`, or when the host cancels `WasmJavaScriptOptions.CompileCancellation`, and its promises are then never
 settled. A streamed compile whose bytes have stopped coming outlives `Terminate` until its next `Write`, until
 `CompileCancellation` or until the engine is collected. After an `Interrupt`, a cancelled run, the wall clock or a
-spent budget they settle when the engine runs again.
+spent budget the promises of background compiles settle when the engine runs again.
 
 WebAssembly and script share one budget. A unit of work (a call, a loop turn, 64 bytes cleared or copied) is a step
 of OneEcma's `Fuel`, and memories, tables, collected objects and code are charged to `MaxAllocatedBytes`; past
