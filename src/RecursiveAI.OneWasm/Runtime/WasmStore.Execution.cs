@@ -16,6 +16,10 @@ public sealed partial class WasmStore
     // The interpreter's frames hold instructions; this gives the function they are of.
     private static readonly ConditionalWeakTable<Instruction[], FunctionCode> ByInstructions = [];
 
+    private const int PreparedBytesPerPoll = 64 << 10;
+
+    private long _preparedBytes;
+
     private readonly Account _account;
 
     // Address space reserved for the growth of shared memories made here; no bytes are charged for it.
@@ -52,11 +56,7 @@ public sealed partial class WasmStore
     private long _reserve;
     private long _sinceCheckpoint;
     private long _deadline;
-    private Timer? _alarm;
     private volatile bool _terminated;
-
-    // Set when running code must stop: the store was terminated, or the time is up.
-    private volatile bool _interrupt;
 
     internal void CheckValue(in WasmValue value, WasmValueType type, string parameter)
     {
@@ -221,56 +221,22 @@ public sealed partial class WasmStore
 
             // The clock is read when a slice ends, so this work must not inherit a longer one.
             EndSlice();
-            Continue();
-
-            // A loop turn can take any time, so slices alone would see the deadline late.
-            _alarm ??= new Timer(
-                static state =>
-                {
-                    if (((WeakReference<WasmStore>)state!).TryGetTarget(out WasmStore? store))
-                    {
-                        store.Alarm();
-                    }
-                },
-                new WeakReference<WasmStore>(this),
-                Timeout.Infinite,
-                Timeout.Infinite);
-            SetAlarm(deadline: _deadline, now);
         }
     }
 
-    private void SetAlarm(long deadline, long now)
+    // For work that is not counted, because another store may have done it already: translating a function.
+    private void PollPreparing()
     {
-        // Rounded up, and no further ahead than a timer can be set; it looks again when it fires.
-        double milliseconds = Math.Ceiling((deadline - now) * 1000.0 / Stopwatch.Frequency);
-        _alarm!.Change((long)Math.Clamp(milliseconds, 1, int.MaxValue), Timeout.Infinite);
+        ThrowIfStopped();
+        Checkpoint?.Invoke();
     }
 
-    // On a thread of the pool.
-    private void Alarm()
+    private void ThrowIfStopped()
     {
-        long deadline = Volatile.Read(ref _deadline);
-        long now = Stopwatch.GetTimestamp();
-        if (now < deadline)
+        ThrowIfTerminated();
+        if (Limits.MaxExecutionTime is not null && Stopwatch.GetTimestamp() >= _deadline)
         {
-            SetAlarm(deadline, now);
-            return;
-        }
-
-        _interrupt = true;
-        _attention = true;
-    }
-
-    // Takes back a request to stop that was for an earlier deadline.
-    private void Continue()
-    {
-        _interrupt = false;
-
-        // Terminate may have set the flag just before it was cleared.
-        Interlocked.MemoryBarrier();
-        if (_terminated)
-        {
-            _interrupt = true;
+            Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
         }
     }
 
@@ -342,7 +308,7 @@ public sealed partial class WasmStore
     {
         FunctionCode code = function.Code ?? Prepare(function, instance);
         int locals = code.LocalsEnd - code.ParameterSlots;
-        Count(1 + Work.ForSlots(locals));
+        Count(code.CallUnits);
         if (_depth >= _maxCallDepth)
         {
             Traps.Limit(WasmLimitKind.CallDepth, "The call stack is exhausted.");
@@ -368,6 +334,7 @@ public sealed partial class WasmStore
         FunctionCode?[] shared = Translations.GetValue(data, static d => new FunctionCode?[d.Bodies.Length]);
         int index = function.Index - data.ImportedFunctionCount;
         FunctionCode? code = Volatile.Read(ref shared[index]);
+        WasmStore store = instance.Store;
         if (code is null)
         {
             // Charged before it is made, and settled below. The estimate is an instruction of 16 bytes for each byte
@@ -376,7 +343,13 @@ public sealed partial class WasmStore
             instance.CodeCharge.Grow(estimate);
             try
             {
-                code = Translator.Translate(data, function.Index);
+                int polls = 0;
+                code = Translator.Translate(data, function.Index, () =>
+                {
+                    polls++;
+                    store.PollPreparing();
+                });
+                code.Polls = polls;
                 ByInstructions.AddOrUpdate(code.Instructions, code);
             }
             catch (OutOfMemoryException)
@@ -390,6 +363,24 @@ public sealed partial class WasmStore
             }
 
             Volatile.Write(ref shared[index], code);
+        }
+        else
+        {
+            // Another function or store translated it: the same calls of Checkpoint are made here, so that they
+            // do not depend on what is cached.
+            for (int i = 0; i < code.Polls; i++)
+            {
+                store.PollPreparing();
+            }
+        }
+
+        // A module can have thousands of functions to translate, and to compile when first called, between two
+        // checkpoints of the work they do.
+        store._preparedBytes += data.Bodies[index].Length;
+        if (store._preparedBytes >= PreparedBytesPerPoll)
+        {
+            store._preparedBytes = 0;
+            store.PollPreparing();
         }
 
         instance.CodeCharge.Grow(code.Bytes);
@@ -431,10 +422,10 @@ public sealed partial class WasmStore
     private void CallHost(WasmFunction function, int fp, WasmInstance? caller)
     {
         EnsureHostStack();
-        Count();
         WasmFunctionType type = function.FunctionType;
         int parameterCount = type.Parameters.Length;
         int resultCount = type.Results.Length;
+        Count(1 + Work.ForSlots(parameterCount + resultCount));
         int start = _hostValueCount;
         int end = start + parameterCount + resultCount;
         if (end > _hostValues.Length)
@@ -531,11 +522,13 @@ public sealed partial class WasmStore
         _slice = 0;
     }
 
+    internal void CountOne() => Count();
+
     // Work done or about to be done: a unit for a call or loop turn, and by size otherwise (see Work).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Count(long units = 1)
+    internal void Count(long units = 1)
     {
-        if ((_fuel -= units) < 0 || _interrupt)
+        if ((_fuel -= units) < 0 || _terminated)
         {
             Refill();
         }
@@ -544,25 +537,16 @@ public sealed partial class WasmStore
     private void Refill()
     {
         ThrowIfTerminated();
-        bool timed = Limits.MaxExecutionTime is not null;
-        if (_fuel >= 0)
-        {
-            // Only the alarm asked. The accounts stay as they are, so that checkpoints do not move.
-            if (timed && Stopwatch.GetTimestamp() >= _deadline)
-            {
-                Traps.Limit(WasmLimitKind.Time, "The time limit passed.");
-            }
-
-            Continue();
-            return;
-        }
 
         // The units the last slice did not cover.
-        long owed = -_fuel;
-        _sinceCheckpoint += _slice + owed;
+        long owed = Math.Max(0, -_fuel);
+        bool spent = owed > _reserve;
+
+        // What a charge asks for past the budget is not done, and how much that is depends on how the tier
+        // groups its charges, so it does not count towards a checkpoint.
+        _sinceCheckpoint += _slice + (spent ? _reserve : owed);
         _fuel = 0;
         _slice = 0;
-        bool spent = owed > _reserve;
         _reserve = spent ? 0 : _reserve - owed;
 
         // A checkpoint is due with the unit that goes past a multiple of the interval, however the work was cut
@@ -573,6 +557,7 @@ public sealed partial class WasmStore
             Checkpoint?.Invoke();
         }
 
+        bool timed = Limits.MaxExecutionTime is not null;
         if (timed && Stopwatch.GetTimestamp() >= _deadline)
         {
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");

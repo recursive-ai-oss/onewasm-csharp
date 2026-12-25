@@ -112,6 +112,9 @@ public sealed partial class WasmStore
         for (; tables < instance.Tables.Length; tables++)
         {
             WasmTableType type = data.Tables[tables];
+
+            // A module can declare 100,000 tables of 100,000 elements.
+            Count(1 + Work.ForElements((long)Math.Min(type.Minimum, (ulong)Limits.MaxTableElements)));
             ByteRange initializer = data.TableInitializers[tables];
             WasmValue initial = initializer.Length == 0
                 ? WasmValue.Default(type.ElementType)
@@ -187,6 +190,7 @@ public sealed partial class WasmStore
         {
             ElementSegment segment = segments[i];
             object?[] references;
+            instance.Store.Count(1 + Work.ForElements(segment.Functions?.Length ?? 0));
             if (segment.Functions is { } functions)
             {
                 references = new object?[functions.Length];

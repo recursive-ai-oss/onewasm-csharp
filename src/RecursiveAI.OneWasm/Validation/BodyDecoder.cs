@@ -12,9 +12,10 @@ internal static class BodyDecoder
     /// <param name="module">The module.</param>
     /// <param name="functionIndex">Its index in the function index space (imports first).</param>
     /// <param name="sink">What to report to.</param>
-    public static void Decode<TSink>(ModuleData module, int functionIndex, ref TSink sink)
+    /// <param name="poll">Called every so often, to stop the walk by throwing.</param>
+    public static void Decode<TSink>(ModuleData module, int functionIndex, ref TSink sink, Action? poll = null)
         where TSink : struct, IBodySink =>
-        new CodeWalker(module).Body(functionIndex, ref sink, default);
+        new CodeWalker(module).Body(functionIndex, ref sink, default, poll);
 
     /// <summary>
     /// Walks a constant expression (a global's initializer, a segment's offset or element) that must give one
@@ -23,7 +24,7 @@ internal static class BodyDecoder
     /// the value at slot 0, <c>EndBody</c>. Returns the position after the expression.
     /// </summary>
     public static int ReadConstant<TSink>(
-        ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink)
+        ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink, Action? poll = null)
         where TSink : struct, IBodySink
     {
         // Nearly every data segment's offset is one i32.const, and there can be a great many of them: read without
@@ -42,6 +43,6 @@ internal static class BodyDecoder
             }
         }
 
-        return new CodeWalker(module).Constant(start, end, type, globals, ref sink);
+        return new CodeWalker(module).Constant(start, end, type, globals, ref sink, poll);
     }
 }

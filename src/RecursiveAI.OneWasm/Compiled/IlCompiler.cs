@@ -217,7 +217,7 @@ internal sealed class IlCompiler
         ModuleData module, int functionIndex, FunctionCode code, int loop, int maxIl, int stackBytes)
     {
         var compiler = new IlCompiler(module, functionIndex, code, loop, maxIl, stackBytes);
-        var sink = new Sink(compiler);
+        var sink = new ChargePoints<Sink>(new Sink(compiler));
         try
         {
             BodyDecoder.Decode(module, functionIndex, ref sink);
@@ -343,7 +343,7 @@ internal sealed class IlCompiler
     }
 
     // What entering the function costs: a unit, and one for so many locals that are not parameters.
-    private long Units => 1 + Work.ForSlots(_code.LocalsEnd - _code.ParameterSlots);
+    private long Units => _code.CallUnits;
 
     private static Dictionary<Opcode, (MethodInfo, WasmValueType[], WasmValueType)> MakeCalls()
     {
@@ -574,6 +574,13 @@ internal sealed class IlCompiler
             ReloadMemory();
             _il.Emit(OpCodes.Br, loop.Header);
         }
+    }
+
+    // Not inlined as a loop turn's count is: a long function has many of these, and they would grow its frame.
+    private void Charge()
+    {
+        LoadStore();
+        CallStore("ChargeStretch");
     }
 
     private void Begin(in BodyInfo body)
@@ -1473,8 +1480,10 @@ internal sealed class IlCompiler
         public bool HasElse;
     }
 
-    private readonly struct Sink(IlCompiler compiler) : IBodySink
+    private readonly struct Sink(IlCompiler compiler) : IChargedSink
     {
+        public void Charge() => compiler.Charge();
+
         public void BeginBody(in BodyInfo body) => compiler.Begin(body);
 
         public void Instruction(in InstructionInfo instruction) => compiler.Instruction(instruction);

@@ -83,13 +83,18 @@ public sealed record WasmLimits
     public int MaxTableElements { get; init; } = 10_000_000;
 
     /// <summary>
-    /// The work a new store may do, counted at calls and loop turns. Default <see cref="long.MaxValue"/>,
-    /// which in practice is no bound. A thread that stays blocked in <c>memory.atomic.wait32</c> or <c>wait64</c>
-    /// uses a unit for every microsecond, counted in slices of 20 ms (a wait notified within the first uses none
-    /// for its time), so a bounded budget also ends a wait with no timeout.
+    /// The work a new store may do, in units: a call and a loop turn are one each, and so is every further hundred
+    /// or so instructions; bulk operations, allocations and calls with many locals, parameters or results cost
+    /// more. Default <see cref="long.MaxValue"/>, which in practice is no bound. A thread that stays blocked in
+    /// <c>memory.atomic.wait32</c> or <c>wait64</c> uses a unit for every microsecond, counted in slices of 20 ms (a
+    /// wait notified within the first uses none for its time), so a bounded budget also ends a wait with no timeout.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 
-    /// <summary>Longest wall-clock time one call from the host may run. Default null, no bound.</summary>
+    /// <summary>
+    /// Longest wall-clock time one call from the host may run, translating the functions it first calls included.
+    /// The clock is read every 1,000 units of work (see <see cref="MaxWork"/>). Compiling a module is not limited by
+    /// it. Default null, no bound.
+    /// </summary>
     public TimeSpan? MaxExecutionTime { get; init; }
 }

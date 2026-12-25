@@ -133,7 +133,7 @@ WasmLimits limits = WasmLimits.Default with
 {
     MaxStoreBytes = 64 << 20,                     // memories, tables, stacks, objects and code
     MaxCallDepth = 2_000,
-    MaxWork = 1_000_000,                          // counted at calls and loop turns
+    MaxWork = 1_000_000,                          // calls, loop turns and long stretches of code
     MaxExecutionTime = TimeSpan.FromSeconds(10),  // for each call from the host
 };
 
@@ -173,9 +173,10 @@ generous:
 What they do not bound:
 
 - **Time.** An endless loop runs for ever unless you set a limit or call `store.Terminate()`.
-- **Work and time are looked at between steps.** A call and a loop turn count as one unit of work however long
-  they are. `MaxExecutionTime` and `Terminate` take effect at the next call or loop turn, so one very long turn
-  runs to its end first.
+- **Work and time are looked at between steps.** A call and a loop turn count as a unit of work, and so does every
+  further hundred or so instructions; bulk operations, and calls with many locals, parameters or results, count
+  more. The clock is read every 1,000 units, and `Terminate` takes effect at the next unit. One large step, such
+  as growing a memory of a gigabyte or a host function of your own, is not interrupted.
 - **Compiling.** `WasmModule.Compile` is under no store's limit and takes no time limit. A module can keep up to
   about 50 times its size in memory, and some instructions take seconds for each megabyte to check. Pass a
   `CancellationToken` to `CompileAsync` to give up on a module.
@@ -406,7 +407,8 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 - All realms of one engine share one store, with the limits and execution mode of the first `Install`.
 - A `WebAssembly.Module` that is kept counts against `MaxStoreBytes`; past it, compiling fails with a
   `CompileError`.
-- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly.
+- OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, and `new
+  WebAssembly.Module` and `validate` while script waits for them. They are looked at every 500,000 units of work.
 - OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
   `WasmJavaScriptOptions.Limits`.
 - A host with its own event loop delivers compile promises through `WasmJavaScriptOptions.TaskBridge`.
