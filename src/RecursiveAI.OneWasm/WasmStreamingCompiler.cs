@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using RecursiveAI.OneWasm.Binary;
 using RecursiveAI.OneWasm.Validation;
 
@@ -9,6 +10,9 @@ namespace RecursiveAI.OneWasm;
 /// threads than <see cref="WasmModule.Compile"/> uses, so a large module is ready soon after its last byte. The
 /// module and the errors are those of <see cref="WasmModule.Compile"/> on all the bytes; errors are reported at the
 /// end, except a module larger than <see cref="WasmLimits.MaxModuleSize"/>. No thread waits for bytes.
+/// All background compiles of the process, this one, <see cref="WasmModule.CompileAsync(ReadOnlyMemory{byte}, WasmLimits?, CancellationToken)"/>
+/// and those of scripts, share at most four threads, one fewer than the processors where that is less, and at
+/// least one; so a module may wait for others.
 /// </summary>
 /// <remarks>
 /// One caller at a time may give it bytes; <see cref="Cancel"/> may be called from any thread. Until the result is
@@ -48,8 +52,31 @@ public sealed class WasmStreamingCompiler
     private int _needed = 8;
     private bool _parsedAll;
     private Queue<(int Function, int Length)> _ready = new();
-    private Stack<CodeWalker> _walkers = new();
+    private Stack<Validator> _idle = new();
+    private Stack<Validator> _paused = new();
     private long _readyBytes;
+
+    // Set when the bytes are all there and are compiled as Compile does: every section, then every body. A
+    // streamed module comes to this after any error, so that the error is Compile's.
+    private bool _whole;
+    private ModuleData? _module;
+
+    // The first function known not to validate, and why. Nothing after it needs to be looked at.
+    private int _failedAt = int.MaxValue;
+    private ExceptionDispatchInfo? _error;
+
+    private readonly CompileOwner _owner;
+
+    // Asked before bytes are kept; false refuses the module.
+    private readonly Func<int, bool>? _admit;
+
+    // Some of a module's functions on the way through a walker, which may stop inside one.
+    private sealed class Validator(ModuleData module)
+    {
+        public CodeWalker Walker = new(module);
+        public readonly List<int> Batch = [];
+        public int Next;
+    }
     private int _workers;
     private int _threads = 1;
 
@@ -63,8 +90,10 @@ public sealed class WasmStreamingCompiler
 
     internal WasmStreamingCompiler(
         WasmLimits? limits, WasmFeatures features, Func<bool>? abandoned = null,
-        CancellationToken cancellationToken = default)
+        CompileOwner? owner = null, Func<int, bool>? admit = null, CancellationToken cancellationToken = default)
     {
+        _owner = owner ?? CompileOwner.Host;
+        _admit = admit;
         _abandoned = abandoned;
         _poll = Poll;
         _limits = limits ?? WasmLimits.Default;
@@ -73,6 +102,45 @@ public sealed class WasmStreamingCompiler
         _parser = new StreamingParser(_limits, features, _poll, cancellationToken);
         _registration = cancellationToken.UnsafeRegister(static self => ((WasmStreamingCompiler)self!).Cancel(), this);
     }
+
+    /// <summary>
+    /// Compiles bytes that are all there, which the module keeps: the same result as
+    /// <see cref="WasmModule.Compile"/>, on the threads all background compiles share.
+    /// </summary>
+    internal static Task<WasmModule> CompileOwnedAsync(
+        byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken,
+        Func<bool>? abandoned = null, CompileOwner? owner = null)
+    {
+        var compiler = new WasmStreamingCompiler(limits, features, abandoned, owner, cancellationToken: cancellationToken);
+        compiler.StartWhole(bytes);
+        return compiler.Completion;
+    }
+
+    private void StartWhole(byte[] bytes)
+    {
+        lock (_gate)
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            if (bytes.Length <= _limits.MaxModuleSize)
+            {
+                (_bytes, _length, _finished, _whole, _parser) = (bytes, bytes.Length, true, true, null);
+                Start();
+                return;
+            }
+
+            Release();
+        }
+
+        _registration.Dispose();
+        _result.TrySetException(TooLarge());
+    }
+
+    private WasmLimitException TooLarge() =>
+        new(WasmLimitKind.ModuleSize, $"The module is larger than {_limits.MaxModuleSize} bytes.");
 
     /// <summary>Whether the whole bytes had to be compiled in one piece at the end: only a bad module should.</summary>
     internal bool CompiledWhole { get; private set; }
@@ -102,7 +170,11 @@ public sealed class WasmStreamingCompiler
                 return false;
             }
 
-            if (bytes.Length <= _limits.MaxModuleSize - _length)
+            if (_admit?.Invoke(bytes.Length) == false)
+            {
+                error = new WasmLimitException(WasmLimitKind.Memory, "Too many bytes are waiting to be compiled.");
+            }
+            else if (bytes.Length <= _limits.MaxModuleSize - _length)
             {
                 try
                 {
@@ -121,7 +193,7 @@ public sealed class WasmStreamingCompiler
             }
             else
             {
-                error = new WasmLimitException(WasmLimitKind.ModuleSize, $"The module is larger than {_limits.MaxModuleSize} bytes.");
+                error = TooLarge();
             }
 
             Release();
@@ -176,8 +248,10 @@ public sealed class WasmStreamingCompiler
         _bytes = [];
         _length = 0;
         _parser = null;
+        _module = null;
         _ready = new();
-        _walkers = new();
+        _idle = new();
+        _paused = new();
     }
 
     private void Store(ReadOnlySpan<byte> bytes)
@@ -210,98 +284,242 @@ public sealed class WasmStreamingCompiler
         if (_workers < _threads)
         {
             _workers++;
-            ThreadPool.UnsafeQueueUserWorkItem(static self => self.Work(), this, preferLocal: false);
+            CompileScheduler.Add(_owner, this);
         }
     }
 
-    private void Work()
+    /// <summary>
+    /// One of the compile's workers does a little work: reads the sections there are bytes for, or validates for
+    /// a few milliseconds. False ends the worker. Only <see cref="CompileScheduler"/> calls this.
+    /// </summary>
+    internal bool Turn()
     {
-        var batch = new List<int>();
-        while (true)
+        if (_cancelled || _abandoned?.Invoke() == true)
         {
-            StreamingParser parser;
-            CodeWalker? walker = null;
-            byte[] bytes;
-            int length;
-            bool all;
-            bool parse = false;
-            lock (_gate)
+            Cancel();
+        }
+
+        StreamingParser? parser;
+        Validator? validator = null;
+        byte[] bytes;
+        int length;
+        bool all;
+        bool whole;
+        bool parse;
+        lock (_gate)
+        {
+            (parser, bytes, length, all, whole) = (_parser, _bytes, _length, _finished, _whole);
+            parse = !_closed && !_failed && !_parsing
+                && (whole ? _module is null && _error is null : (length != _parsed && length >= _needed) || (all && !_parsedAll));
+            if (parse)
             {
-                (bytes, length, all) = (_bytes, _length, _finished);
-                if (!_closed && !_failed && !_parsing && ((length != _parsed && length >= _needed) || (all && !_parsedAll)))
+                _parsing = true;
+            }
+            else if (!_closed && !_failed && (_paused.Count > 0 || _ready.Count > 0))
+            {
+                if (!_paused.TryPop(out validator))
                 {
-                    parse = _parsing = true;
-                }
-                else if (!_closed && !_failed && _ready.Count > 0)
-                {
-                    batch.Clear();
+                    if (!_idle.TryPop(out validator))
+                    {
+                        validator = new Validator(whole ? _module! : parser!.Module!);
+                    }
+
+                    validator.Batch.Clear();
+                    validator.Next = 0;
                     for (int size = 0; size < ModuleValidator.ChunkBytes && _ready.TryDequeue(out (int Function, int Length) next); size += next.Length)
                     {
                         _readyBytes -= next.Length;
-                        batch.Add(next.Function);
+                        validator.Batch.Add(next.Function);
                     }
-
-                    _walkers.TryPop(out walker);
                 }
-                else
+            }
+            else
+            {
+                // The last one to leave a finished module makes the result.
+                if (--_workers > 0 || !_finished || _closed)
                 {
-                    // The last one to leave a finished module makes the result.
-                    if (--_workers > 0 || !_finished || _closed)
-                    {
-                        return;
-                    }
+                    return false;
+                }
 
-                    _closed = true;
+                if (_failed)
+                {
+                    StartOver();
+                    return true;
+                }
+
+                _closed = true;
+            }
+        }
+
+        if (validator is not null)
+        {
+            Validate(validator);
+        }
+        else if (parse)
+        {
+            Parse(parser, bytes, length, all, whole);
+        }
+        else
+        {
+            return Complete();
+        }
+
+        return true;
+    }
+
+    // Under the lock, with no other worker left: the whole bytes are compiled, and the error is reported as Compile
+    // reports it.
+    private void StartOver()
+    {
+        CompiledWhole = true;
+        (_failed, _closed, _whole, _parser, _module, _workers, _threads) = (false, false, true, null, null, 1, 1);
+        _ready = new();
+        _idle = new();
+        _paused = new();
+    }
+
+    private void Parse(StreamingParser? parser, byte[] bytes, int length, bool all, bool whole)
+    {
+        try
+        {
+            if (whole)
+            {
+                // The module keeps an array of exactly its own length.
+                if (bytes.Length != length)
+                {
+                    bytes = bytes.AsSpan(0, length).ToArray();
+                }
+
+                Parsed(bytes, ModuleParser.Parse(bytes, _limits, _features, _cancellationToken, _poll));
+            }
+            else
+            {
+                parser!.Advance(bytes, length, Found, _cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Cancel();
+        }
+        catch (Exception error) when (whole)
+        {
+            Fail(error);
+        }
+        catch (Exception)
+        {
+            // Compiling the whole module, at the end, meets it again and reports it.
+            lock (_gate)
+            {
+                _failed = true;
+            }
+        }
+
+        lock (_gate)
+        {
+            _parsing = false;
+            if (!whole)
+            {
+                (_parsed, _parsedAll, _needed) = (length, all, parser!.Needed);
+            }
+        }
+    }
+
+    // Every section of the whole module is read: its bodies are what is left.
+    private void Parsed(byte[] bytes, ModuleData module)
+    {
+        lock (_gate)
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            (_bytes, _module) = (bytes, module);
+            long code = 0;
+            for (int i = 0; i < module.Bodies.Length; i++)
+            {
+                _ready.Enqueue((module.ImportedFunctionCount + i, module.Bodies[i].Length));
+                code += module.Bodies[i].Length;
+            }
+
+            _threads = ModuleValidator.Threads(code);
+            for (long i = 1; i < Math.Min(_threads, code / ModuleValidator.ChunkBytes); i++)
+            {
+                Start();
+            }
+        }
+    }
+
+    private void Validate(Validator validator)
+    {
+        int function = 0;
+        bool paused = false;
+        try
+        {
+            var sink = default(EmptySink);
+            for (; validator.Next < validator.Batch.Count; validator.Next++)
+            {
+                function = validator.Batch[validator.Next];
+                if (function > Volatile.Read(ref _failedAt))
+                {
+                    return;
+                }
+
+                if (!validator.Walker.InBody)
+                {
+                    validator.Walker.EnterPausing(function, ref sink, _poll, _cancellationToken);
+                }
+
+                if (!validator.Walker.Run(ref sink))
+                {
+                    paused = true;
                     break;
                 }
-
-                parser = _parser!;
             }
-
-            try
+        }
+        catch (OperationCanceledException)
+        {
+            Cancel();
+            return;
+        }
+        catch (Exception error)
+        {
+            // The walker is left in mid-body and is not used again.
+            if (_whole)
             {
-                if (parse)
-                {
-                    parser.Advance(bytes, length, Found, _cancellationToken);
-                }
-                else
-                {
-                    walker ??= new CodeWalker(parser.Module!);
-                    var sink = default(EmptySink);
-                    foreach (int function in batch)
-                    {
-                        walker.Body(function, ref sink, _cancellationToken, _poll);
-                    }
-                }
+                Fail(error, function);
             }
-            catch (OperationCanceledException)
+            else
             {
-                Cancel();
-            }
-            catch (Exception)
-            {
-                // Compiling the whole module, at the end, meets it again and reports it.
-                walker = null;
                 lock (_gate)
                 {
                     _failed = true;
                 }
             }
 
-            lock (_gate)
-            {
-                if (parse)
-                {
-                    (_parsing, _parsed, _parsedAll, _needed) = (false, length, all, parser.Needed);
-                }
-                else if (walker is not null && !_closed)
-                {
-                    _walkers.Push(walker);
-                }
-            }
+            return;
         }
 
-        Complete();
+        lock (_gate)
+        {
+            if (!_closed && !_failed)
+            {
+                (paused ? _paused : _idle).Push(validator);
+            }
+        }
+    }
+
+    // An error in the sections ends the compile; one in a body leaves the earlier bodies to be looked at.
+    private void Fail(Exception error, int function = -1)
+    {
+        lock (_gate)
+        {
+            if (function < _failedAt)
+            {
+                _failedAt = function;
+                _error = ExceptionDispatchInfo.Capture(error);
+            }
+        }
     }
 
     private void Found(int function, int length)
@@ -324,36 +542,59 @@ public sealed class WasmStreamingCompiler
         }
     }
 
-    // No other worker is left, and none will start.
-    private void Complete()
+    // No other worker is left, and none will start. True when the module has to be compiled whole after all, by
+    // the same worker.
+    private bool Complete()
     {
         StreamingParser? parser;
+        ModuleData? module;
         byte[] bytes;
         int length;
-        bool failed;
         lock (_gate)
         {
-            (parser, bytes, length, failed) = (_parser, _bytes, _length, _failed);
-            Release();
+            (parser, module, bytes, length) = (_parser, _module, _bytes, _length);
         }
 
-        _registration.Dispose();
         try
         {
             Poll();
             _cancellationToken.ThrowIfCancellationRequested();
+            _error?.Throw();
 
-            // The module keeps an array of exactly its own length.
-            if (bytes.Length != length)
+            if (module is null)
             {
-                bytes = bytes.AsSpan(0, length).ToArray();
+                // The module keeps an array of exactly its own length.
+                if (bytes.Length != length)
+                {
+                    bytes = bytes.AsSpan(0, length).ToArray();
+                }
+
+                try
+                {
+                    module = parser!.Finish(bytes.Length);
+                    module.Bytes = bytes;
+                }
+                catch (WasmCompileException)
+                {
+                    lock (_gate)
+                    {
+                        if (!_cancelled)
+                        {
+                            (_bytes, _length) = (bytes, bytes.Length);
+                            StartOver();
+                            return true;
+                        }
+                    }
+
+                    throw new OperationCanceledException();
+                }
             }
 
-            _result.TrySetResult(Assemble(failed ? null : parser, bytes));
+            _result.TrySetResult(new WasmModule(module));
         }
         catch (OperationCanceledException)
         {
-            _result.TrySetCanceled(_cancellationToken);
+            _result.TrySetCanceled(_cancellationToken.IsCancellationRequested ? _cancellationToken : new CancellationToken(true));
         }
         catch (OutOfMemoryException)
         {
@@ -363,25 +604,13 @@ public sealed class WasmStreamingCompiler
         {
             _result.TrySetException(error);
         }
-    }
 
-    private WasmModule Assemble(StreamingParser? parser, byte[] bytes)
-    {
-        if (parser is not null)
+        lock (_gate)
         {
-            try
-            {
-                ModuleData data = parser.Finish(bytes.Length);
-                data.Bytes = bytes;
-                return new WasmModule(data);
-            }
-            catch (WasmCompileException)
-            {
-                // Reported below, as for the whole module.
-            }
+            Release();
         }
 
-        CompiledWhole = true;
-        return WasmModule.Build(bytes, _limits, _features, _cancellationToken, _poll);
+        _registration.Dispose();
+        return false;
     }
 }

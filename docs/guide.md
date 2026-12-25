@@ -425,6 +425,13 @@ Console.WriteLine(engine.ToDisplayString(result)); // function, then object
 - `compile`, `instantiate` with bytes and the streaming functions compile on the thread pool. The wall clock and
   `Interrupt` end the host's wait for them, but the compiling goes on and the promise can still settle in a later
   run. Of these, only `Terminate` stops the compiling.
+- All background compiles of the process (those of scripts, `CompileAsync` and `WasmStreamingCompiler`) share at
+  most four threads, one fewer than the processors where that is less. Engines take turns, so one with a long
+  queue delays another's compile by little; an engine's own compiles run in the order it started them.
+  `Module` and `validate` run on the script's thread.
+- The bytes of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or `MaxStoreBytes` where that
+  is less. A call that would pass the limit is refused with a `CompileError`; a single module is never refused.
+- The compiles of an engine that a host drops without `Terminate` end once .NET has collected the engine.
 - When a page or worker goes away and its engine runs on, cancel `WasmJavaScriptOptions.CompileCancellation`: its
   background compiles stop, and their promises are never settled.
 - OneEcma's `Fuel` is not a measure of WebAssembly's work, but long calls and compiles do use some. A short script

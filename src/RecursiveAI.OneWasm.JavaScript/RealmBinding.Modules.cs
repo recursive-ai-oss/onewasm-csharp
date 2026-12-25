@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneEcma;
+using RecursiveAI.OneWasm.Validation;
 using RecursiveAI.OneWasm.Binary;
 
 namespace RecursiveAI.OneWasm.JavaScript;
@@ -96,11 +97,25 @@ internal sealed partial class RealmBinding
         // The module resolves the caller's promise from here, and the bridge's gets nothing: a compile that was
         // cancelled must leave the caller's unsettled, whatever the bridge does with its own.
         JsPromise result = _realm.NewPromise();
+        var pending = new PendingCompile(_pending, _engine.Compiles, _realm);
+
+        // Asked here, on the engine's thread, and not when the work starts.
+        byte[]? kept = bytes;
+        if (!pending.Charge.TryAdd(bytes.Length))
+        {
+            pending.Outcome.TrySetResult(new WasmLimitException(WasmLimitKind.Memory, "Too many bytes are waiting to be compiled."));
+            kept = null;
+        }
+
+        ReleaseOnCancel(pending);
         JsValue compiled = _bridge(
             _realm,
-            StartCompile(bytes, _engine.Limits, new WeakReference<ScriptEngine>(_realm.Engine), _compileCancellation),
+            StartCompile(
+                kept, _engine.Limits, pending.Outcome, _engine.Compiles.Owner, new WeakReference<ScriptEngine>(_realm.Engine),
+                _compileCancellation),
             outcome =>
             {
+                pending.Release();
                 if (_compileCancellation.IsCancellationRequested)
                 {
                     return JsValue.Undefined;
@@ -114,8 +129,30 @@ internal sealed partial class RealmBinding
                 result.Resolve(JsValue.FromObject(NewModule(module, options)));
                 return JsValue.Undefined;
             });
-        React(compiled, static _ => { }, error => RejectCompile(result, error));
+        React(compiled, static _ => { }, error =>
+        {
+            pending.Release();
+            RejectCompile(result, error);
+        });
         return result.Value;
+    }
+
+    // A cancelled compile may never reach its promise, and its bytes are not held any more. Its outcome stays until
+    // the promise is dealt with, as whatever waits for it may still have to be told.
+    private void ReleaseOnCancel(PendingCompile pending)
+    {
+        if (_compileCancellation.CanBeCanceled)
+        {
+            CancellationTokenRegistration registration = _compileCancellation.UnsafeRegister(
+                static state =>
+                {
+                    ((CompileCharge)state!).Release();
+                },
+                pending.Charge);
+
+            // Gone as soon as there is an outcome, so that a long-lived token does not gather them.
+            pending.Outcome.Task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => registration.Dispose());
+        }
     }
 
     // Compiling while script waits. It can be stopped as running code can: the same looks, at the same places for
@@ -126,8 +163,10 @@ internal sealed partial class RealmBinding
     // Nothing waits for the module of an engine that was terminated or dropped. Its wall clock, its Interrupt and
     // cancellation end a run of script and leave the engine usable, and the host cannot ask about them from
     // another thread.
-    private static Func<bool> Abandoned(WeakReference<ScriptEngine> engine) =>
-        () => !engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated;
+    // Nor for one whose outcome was collected, with its released realm.
+    private static Func<bool> Abandoned(
+        WeakReference<ScriptEngine> engine, WeakReference<TaskCompletionSource<object>> outcome) =>
+        () => !engine.TryGetTarget(out ScriptEngine? running) || running.IsTerminated || !outcome.TryGetTarget(out _);
 
     // Settling a promise runs what the page hung on it, which a page that is gone must not have run.
     private void RejectCompile(JsPromise result, JsValue reason)
@@ -141,74 +180,74 @@ internal sealed partial class RealmBinding
     // What a cancelled compile ends with, which nothing reads: its task must not fail, or a bridge would reject.
     private static readonly object Cancelled = new();
 
-    // Static, so that the work on the pool thread cannot hold the realm: a host that abandons a page while a
-    // compile runs must be able to let all of it go. A lambda beside one that uses this object would share its
-    // captures, and with them this object.
+    // Static, so that nothing here holds the realm: a host that abandons a page while a compile runs must be able to
+    // let all of it go. A lambda beside one that uses this object would share its captures, and with them this object.
     private static Func<Task<object>> StartCompile(
-        byte[] bytes, WasmLimits limits, WeakReference<ScriptEngine> engine, CancellationToken cancellation)
+        byte[]? bytes, WasmLimits limits, TaskCompletionSource<object> outcome, CompileOwner owner,
+        WeakReference<ScriptEngine> engine, CancellationToken cancellation)
     {
-        // Emptied by whichever comes first, the work or the cancellation: work still queued holds no bytes.
+        // Emptied by whichever comes first, the start or the cancellation.
         var waiting = new StrongBox<byte[]?>(bytes);
         return () =>
         {
-            var outcome = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var weak = new WeakReference<TaskCompletionSource<object>>(outcome);
             CancellationTokenRegistration registration = cancellation.UnsafeRegister(
                 _ =>
                 {
                     Interlocked.Exchange(ref waiting.Value, null);
-                    outcome.TrySetResult(Cancelled);
+                    if (weak.TryGetTarget(out TaskCompletionSource<object>? target))
+                    {
+                        target.TrySetResult(Cancelled);
+                    }
                 },
                 null);
-            _ = Task.Run(() =>
+            if (Interlocked.Exchange(ref waiting.Value, null) is { } taken)
             {
-                try
-                {
-                    if (Interlocked.Exchange(ref waiting.Value, null) is { } taken)
-                    {
-                        outcome.TrySetResult(CompileOnPool(taken, limits, engine, cancellation));
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    outcome.TrySetResult(Cancelled);
-                }
-                catch (Exception error)
-                {
-                    outcome.TrySetException(error);
-                }
-                finally
-                {
-                    registration.Dispose();
-                }
-            });
+                Task<WasmModule> compiled = WasmStreamingCompiler.CompileOwnedAsync(
+                    taken, limits, ScriptFeatures, cancellation, Abandoned(engine, weak), owner);
+                Forward(compiled, weak, registration, cancellation);
+            }
+            else
+            {
+                registration.Dispose();
+            }
+
             return outcome.Task;
         };
     }
 
-    private static object CompileOnPool(
-        byte[] bytes, WasmLimits limits, WeakReference<ScriptEngine> engine, CancellationToken cancellation)
-    {
-        Func<bool> abandoned = Abandoned(engine);
-        void Look()
+    // Not ContinueWith, which would take the caller's execution context to the pool, and the engine may be in it.
+    private static void Forward(
+        Task<WasmModule> compiled, WeakReference<TaskCompletionSource<object>> weak,
+        CancellationTokenRegistration registration, CancellationToken cancellation) =>
+        compiled.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
         {
-            if (abandoned())
+            registration.Dispose();
+            if (!weak.TryGetTarget(out TaskCompletionSource<object>? outcome))
             {
-                throw new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated.");
+                return;
             }
-        }
 
-        try
-        {
-            // Also before anything is read: the pool may get to it long after it was asked for.
-            Look();
-            return WasmModule.CompileOwned(bytes, limits, ScriptFeatures, Look, cancellationToken: cancellation);
-        }
-        catch (WasmException error)
-        {
-            // The CompileError has to be made on the engine's thread.
-            return error;
-        }
-    }
+            if (compiled.IsCompletedSuccessfully)
+            {
+                outcome.TrySetResult(compiled.Result);
+            }
+            else if (compiled.IsCanceled)
+            {
+                // The CompileError has to be made on the engine's thread.
+                outcome.TrySetResult(cancellation.IsCancellationRequested
+                    ? Cancelled
+                    : new WasmLimitException(WasmLimitKind.Terminated, "The engine was terminated."));
+            }
+            else if (compiled.Exception!.InnerException is WasmException error)
+            {
+                outcome.TrySetResult(error);
+            }
+            else
+            {
+                outcome.TrySetException(compiled.Exception.InnerException!);
+            }
+        });
 
     private JsValue Instantiate(ReadOnlySpan<JsValue> args)
     {

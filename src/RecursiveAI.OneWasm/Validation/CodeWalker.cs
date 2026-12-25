@@ -36,6 +36,10 @@ internal sealed partial class CodeWalker(ModuleData module)
     private Action? _poll;
     private CancellationToken _cancellation;
 
+    // Set for a walk in turns, which gives its thread back after each poll; see Run.
+    private bool _pauses;
+    private bool _pauseDue;
+
     private readonly ModuleData _module = module;
 
     private Reader _reader;
@@ -93,8 +97,30 @@ internal sealed partial class CodeWalker(ModuleData module)
     public void Count(long steps) => Spend(steps);
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
-    [MethodImpl(Optimized)]
     public void Body<TSink>(int functionIndex, ref TSink sink, CancellationToken cancellationToken, Action? poll = null)
+        where TSink : struct, IBodySink
+    {
+        _pauses = false;
+        Enter(functionIndex, ref sink, poll, cancellationToken);
+        Run(ref sink);
+    }
+
+    /// <summary>Whether a body was entered and <see cref="Run"/> has yet to reach its end.</summary>
+    public bool InBody { get; private set; }
+
+    /// <summary>
+    /// Starts on a body that is validated in turns: each call of <see cref="Run"/> returns after a few
+    /// milliseconds at most, and the next goes on where it stopped.
+    /// </summary>
+    public void EnterPausing<TSink>(int functionIndex, ref TSink sink, Action poll, CancellationToken cancellationToken)
+        where TSink : struct, IBodySink
+    {
+        _pauses = true;
+        Enter(functionIndex, ref sink, poll, cancellationToken);
+    }
+
+    [MethodImpl(Optimized)]
+    private void Enter<TSink>(int functionIndex, ref TSink sink, Action? poll, CancellationToken cancellationToken)
         where TSink : struct, IBodySink
     {
         WasmFunctionType type = _module.Types[_module.FunctionTypes[functionIndex]].Function!;
@@ -131,9 +157,23 @@ internal sealed partial class CodeWalker(ModuleData module)
         _cancellation = cancellationToken;
         _poll = poll;
         cancellationToken.ThrowIfCancellationRequested();
+        InBody = true;
         Spend(ItemSteps);
+    }
+
+    /// <summary>Goes on with the body entered; false when it paused before the end.</summary>
+    [MethodImpl(Optimized)]
+    public bool Run<TSink>(ref TSink sink)
+        where TSink : struct, IBodySink
+    {
         while (_frameCount != 0)
         {
+            if (_pauseDue)
+            {
+                _pauseDue = false;
+                return false;
+            }
+
             Spend(1);
             Instruction(ref sink);
         }
@@ -144,6 +184,8 @@ internal sealed partial class CodeWalker(ModuleData module)
         }
 
         sink.EndBody(_operandBase + _peakSlots);
+        InBody = false;
+        return true;
     }
 
     [MethodImpl(Optimized)]
@@ -275,6 +317,7 @@ internal sealed partial class CodeWalker(ModuleData module)
     private void Poll()
     {
         _untilPoll = PollSteps;
+        _pauseDue = _pauses;
         _cancellation.ThrowIfCancellationRequested();
         _poll?.Invoke();
     }

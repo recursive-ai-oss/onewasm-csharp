@@ -92,16 +92,21 @@ internal sealed partial class RealmBinding
             throw CompileError($"{member}: {refusal}");
         }
 
+        var pending = new PendingCompile(_pending, _engine.Compiles, _realm);
+        ReleaseOnCancel(pending);
         var compiler = new WasmStreamingCompiler(
-            _engine.Limits, ScriptFeatures, abandoned: Abandoned(new WeakReference<ScriptEngine>(_realm.Engine)),
-            cancellationToken: _compileCancellation);
-        var sink = new WasmStreamingSink(_realm, body, compiler);
+            _engine.Limits, ScriptFeatures, abandoned: Abandoned(
+                new WeakReference<ScriptEngine>(_realm.Engine),
+                new WeakReference<TaskCompletionSource<object>>(pending.Outcome)),
+            cancellationToken: _compileCancellation, owner: _engine.Compiles.Owner, admit: pending.Charge.TryAdd);
+        var sink = new WasmStreamingSink(_realm, body, compiler, pending.Outcome);
         try
         {
             // The module resolves the caller's promise from here and the bridge's gets nothing, so that script sees
             // one resolution with it, as from compile: resolving reads the module's "then".
             JsValue compiled = _bridge(_realm, Outcome(sink), outcome =>
             {
+                pending.Release();
                 if (_compileCancellation.IsCancellationRequested)
                 {
                     return JsValue.Undefined;
@@ -118,19 +123,25 @@ internal sealed partial class RealmBinding
                         throw new JsException(((WasmStreamingSink.Failure)outcome).Reason);
                 }
             });
-            React(compiled, static _ => { }, error => RejectCompile(result, error));
+            React(compiled, static _ => { }, error =>
+            {
+                pending.Release();
+                RejectCompile(result, error);
+            });
 
             body.Read(sink);
         }
         catch (JsException error)
         {
             sink.Fail(error.Value);
+            pending.Release();
             throw;
         }
         catch
         {
             // The host's own exception goes where one from any host function goes; the compile does not outlive it.
             sink.Abandon();
+            pending.Release();
             throw;
         }
     }

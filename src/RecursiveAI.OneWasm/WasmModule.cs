@@ -84,7 +84,7 @@ public sealed class WasmModule
             return Task.FromException<WasmModule>(error);
         }
 
-        return Task.Run(() => Build(copy, bounds, WasmFeatures.All, cancellationToken), cancellationToken);
+        return WasmStreamingCompiler.CompileOwnedAsync(copy, bounds, WasmFeatures.All, cancellationToken);
     }
 
     /// <summary>
