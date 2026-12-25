@@ -99,6 +99,7 @@ internal sealed partial class RealmBinding
                 new WeakReference<ScriptEngine>(_realm.Engine),
                 new WeakReference<TaskCompletionSource<object>>(pending.Outcome), pending.Charge),
             cancellationToken: _compileCancellation, owner: _engine.Compiles.Owner, admit: pending.Charge.TryAdd);
+        pending.Charge.Compiles(compiler);
         var sink = new WasmStreamingSink(_realm, body, compiler, pending);
         try
         {

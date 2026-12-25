@@ -221,7 +221,7 @@ internal sealed partial class RealmBinding
             if (Interlocked.Exchange(ref waiting.Value, null) is { } taken)
             {
                 Task<WasmModule> compiled = WasmStreamingCompiler.CompileOwnedAsync(
-                    taken, limits, ScriptFeatures, cancellation, Abandoned(engine, weak, charge), owner);
+                    taken, limits, ScriptFeatures, cancellation, Abandoned(engine, weak, charge), owner, charge.Compiles);
                 Forward(compiled, weak, registration, cancellation);
             }
             else
