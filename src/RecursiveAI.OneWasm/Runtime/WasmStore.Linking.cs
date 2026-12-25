@@ -150,13 +150,8 @@ public sealed partial class WasmStore
             + (8L * data.Types.Length) + (96L * data.Exports.Length) + data.Data.Length
             + (8L * data.Tags.Length) + (96L * (data.Tags.Length - data.ImportedTagCount));
 
-        foreach (ElementSegment segment in data.Elements)
-        {
-            // The references of a segment that is not passive are dropped during instantiation.
-            bytes += 32 + (segment.Mode == SegmentMode.Passive
-                ? 8L * (segment.Functions?.Length ?? segment.Expressions!.Length)
-                : 0);
-        }
+        // The references of a segment that is not passive are dropped during instantiation.
+        bytes += (32L * data.Elements.Length) + (8L * data.Elements.PassiveEntries);
 
         return bytes;
     }
@@ -187,7 +182,7 @@ public sealed partial class WasmStore
     // Segments are applied in order, and what an earlier one wrote stays if a later one traps.
     private static void InitializeTables(WasmInstance instance)
     {
-        ElementSegment[] segments = instance.Module.Data.Elements;
+        ElementSegments segments = instance.Module.Data.Elements;
         for (int i = 0; i < segments.Length; i++)
         {
             ElementSegment segment = segments[i];

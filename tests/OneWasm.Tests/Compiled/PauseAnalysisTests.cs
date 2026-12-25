@@ -51,15 +51,24 @@ public class PauseAnalysisTests
     [InlineData(1, false)]
     public void TooMuchCodeIsNotAnalyzed(int over, bool analyzed)
     {
-        // One function of nothing but nops: a count of no locals, the nops and the end.
-        int size = PauseAnalysis.MaxCodeBytes + over;
-        var code = new byte[size];
-        code.AsSpan(1).Fill(0x01);
-        code[^1] = 0x0B;
+        // Functions of nothing but nops, each within the most a body may be: a count of no locals, the nops and
+        // the end.
+        const int Functions = 3;
+        int total = PauseAnalysis.MaxCodeBytes + over;
+        List<byte> section = [Functions];
+        for (int i = 0; i < Functions; i++)
+        {
+            int size = (total / Functions) + (i < total % Functions ? 1 : 0);
+            var code = new byte[size];
+            code.AsSpan(1).Fill(0x01);
+            code[^1] = 0x0B;
+            section.AddRange([.. Unsigned(size), .. code]);
+        }
+
         byte[] module =
         [
-            0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
-            10, .. Unsigned(size + 1 + Unsigned(size).Length), 1, .. Unsigned(size), .. code,
+            0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 4, Functions, 0, 0, 0,
+            10, .. Unsigned(section.Count), .. section,
         ];
 
         Assert.Equal(analyzed, PauseAnalysis.Of(WasmModule.Compile(module).Data, []) is not null);

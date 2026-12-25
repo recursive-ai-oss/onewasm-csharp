@@ -136,6 +136,8 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
                 throw reader.Error("length out of bounds");
             }
 
+            // Before the body is waited for or validated, as when the module is read in one piece.
+            ModuleParser.CheckBodySize(size);
             if (size > (uint)reader.Remaining)
             {
                 Needed = Math.Min(_codeEnd, Math.Max(reader.Position + (int)size, _position + ModuleValidator.ChunkBytes));

@@ -29,8 +29,9 @@ Console.WriteLine(sum); // 5
 
 It runs WebAssembly 1.0 and 2.0 (vectors included), exception handling, tail calls, typed function references
 and garbage-collected objects. Code is interpreted, and hot functions are compiled to IL where .NET allows it.
-Several memories per module and 64-bit memories and tables are supported; modules that use them are
-interpreted. Threads are not supported yet. This is a 0.x release: the API can still change.
+Functions that use vectors, exceptions, tail calls, typed references or collected objects stay interpreted.
+Threads (shared memory and atomics), several memories per module and 64-bit memories and tables are supported;
+modules that use them are interpreted. This is a 0.x release: the API can still change.
 
 The `WebAssembly` JavaScript API for OneEcma is in
 [RecursiveAI.OneWasm.JavaScript](https://www.nuget.org/packages/RecursiveAI.OneWasm.JavaScript).

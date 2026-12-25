@@ -80,7 +80,7 @@ public partial class DocExampleTests
 
         WasmLimits limits = WasmLimits.Default with
         {
-            MaxStoreBytes = 64 << 20,                     // memories, tables, stacks and code
+            MaxStoreBytes = 64 << 20,                     // memories, tables, stacks, objects and code
             MaxCallDepth = 2_000,
             MaxWork = 1_000_000,                          // counted at calls and loop turns
             MaxExecutionTime = TimeSpan.FromSeconds(10),  // for each call from the host
