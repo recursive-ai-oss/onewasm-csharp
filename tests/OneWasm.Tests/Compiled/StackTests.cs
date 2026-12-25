@@ -25,6 +25,18 @@ public class StackTests
         var cases = new TheoryData<string>();
         if (Environment.GetEnvironmentVariable("ONEWASM_STACK_GRID") == "1")
         {
+            foreach (string shape in (ReadOnlySpan<string>)["reenter", "alternate"])
+            {
+                foreach (int kilobytes in (ReadOnlySpan<int>)[192, 256, 384, 512, 1024])
+                {
+                    foreach (int count in (ReadOnlySpan<int>)[1, 500, 2000])
+                    {
+                        cases.Add($"{shape} {count} Auto {kilobytes} direct return");
+                        cases.Add($"{shape} {count} Eager {kilobytes} direct return");
+                    }
+                }
+            }
+
             foreach ((string shape, int count) in Shapes.SelectMany(s => new[] { (s.Shape, s.Largest), (s.Shape, s.Larger) }))
             {
                 foreach (int kilobytes in (ReadOnlySpan<int>)[256, 384, 512, 1024, 1536, 8192])
@@ -46,6 +58,12 @@ public class StackTests
 
             return cases;
         }
+
+        // Host re-entry at growing depth, several threads and alternation between tiers; see StackCases.Returns.
+        cases.Add("reenter 500 Eager 256 direct return");
+        cases.Add("reenter 2000 Auto 384 direct return");
+        cases.Add("alternate 500 Eager 256 direct return");
+        cases.Add("alternate 2000 Auto 384 direct return");
 
         // The shape that once ended the process, then each on a small thread or a common one.
         cases.Add("returns 24 Auto 256 direct return");
@@ -104,6 +122,11 @@ public class StackTests
             Assert.DoesNotContain(" 8192 ", specification, StringComparison.Ordinal);
         }
     }
+
+    // Where this fails, the .NET compiler no longer gives the look its frame without clearing it: execution stays
+    // safe, clearing the room instead, and is much slower.
+    [Fact]
+    public void TheLookForSpareStackNeedNotClearIt() => Assert.True(WasmStore.SpareFrameIsThere());
 
     // Without vector instructions, frames of vector code are several times their figures, so none is compiled.
     [Fact]
