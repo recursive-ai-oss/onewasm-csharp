@@ -8,6 +8,13 @@ internal static class StartupHook
 {
     public static void Initialize()
     {
+        if (Environment.GetEnvironmentVariable(FrameCases.Variable) is { Length: > 0 })
+        {
+            FrameCases.Run(Console.Out);
+            Console.Out.Flush();
+            Environment.Exit(0);
+        }
+
         if (Environment.GetEnvironmentVariable(StackCases.Variable) is { Length: > 0 } specification)
         {
             Console.Out.WriteLine(StackCases.Run(specification));

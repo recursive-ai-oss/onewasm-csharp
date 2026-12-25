@@ -163,7 +163,10 @@ internal static class StackCases
     }
 
     /// <summary>Runs a case in a process of its own; null when that process died, with what it wrote.</summary>
-    public static (string? Outcome, string Errors) RunApart(string specification)
+    public static (string? Outcome, string Errors) RunApart(string specification) => Apart((Variable, specification));
+
+    /// <summary>Runs this assembly as a worker, told what to do by the environment (see StartupHook).</summary>
+    public static (string? Output, string Errors) Apart(params (string Name, string Value)[] environment)
     {
         string assembly = typeof(StackCases).Assembly.Location;
         var start = new ProcessStartInfo(Environment.ProcessPath!)
@@ -178,7 +181,11 @@ internal static class StackCases
         }
 
         start.Environment["DOTNET_STARTUP_HOOKS"] = assembly;
-        start.Environment[Variable] = specification;
+        foreach ((string name, string value) in environment)
+        {
+            start.Environment[name] = value;
+        }
+
         using Process process = Process.Start(start)!;
         Task<string> errors = process.StandardError.ReadToEndAsync();
         Task<string> output = process.StandardOutput.ReadToEndAsync();

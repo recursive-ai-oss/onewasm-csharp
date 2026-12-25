@@ -173,9 +173,11 @@ public class SharedBoundsTests
         MarkBeyond(memory);
         CheckTheEnd(instance, memory);
 
-        var other = new Thread(() => Assert.Equal(1, new WasmStore().ImportMemory(memory).Grow(1)));
+        Exception? error = null;
+        var other = new Thread(() => error = Record.Exception(() => Assert.Equal(1, new WasmStore().ImportMemory(memory).Grow(1))));
         other.Start();
         other.Join();
+        Assert.Null(error);
         MarkBeyond(memory);
         CheckTheEnd(instance, memory);
 

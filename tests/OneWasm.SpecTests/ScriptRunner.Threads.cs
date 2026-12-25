@@ -40,13 +40,21 @@ internal sealed partial class ScriptRunner
         var failures = new List<string>();
         var thread = new Thread(() =>
         {
-            foreach (Node command in node.Items.Skip(first))
+            // An exception that leaves a thread ends the process.
+            try
             {
-                (Outcome outcome, string message) = child.Run(new Command(0, command));
-                if (outcome != Outcome.Passed)
+                foreach (Node command in node.Items.Skip(first))
                 {
-                    failures.Add($"{command.Head}: {message}");
+                    (Outcome outcome, string message) = child.Run(new Command(0, command));
+                    if (outcome != Outcome.Passed)
+                    {
+                        failures.Add($"{command.Head}: {message}");
+                    }
                 }
+            }
+            catch (Exception error)
+            {
+                failures.Add(error.ToString());
             }
         });
         _threads[node[1].Atom!] = (thread, failures);

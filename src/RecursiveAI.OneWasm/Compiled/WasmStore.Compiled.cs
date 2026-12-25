@@ -10,18 +10,26 @@ namespace RecursiveAI.OneWasm;
 /// <content>The compiled tier: when to compile, and calls into and out of compiled code.</content>
 public sealed partial class WasmStore
 {
-    // The most host stack compiled frames (and the interpreters they call) may take before further calls are
-    // interpreted, which takes none. It is small beside any thread's stack, so that code which calls the host
-    // from deep down finds about as much room in either tier.
-    private const int HostStackBudget = 512 * 1024;
+    // The most host stack compiled frames (and the interpreters they call) may take, by their estimates, before
+    // further calls are interpreted, which takes none. Frames take half their estimates at most and as a rule far
+    // less, so what is used is small beside any thread's stack, and code which calls the host from deep down finds
+    // about as much room in either tier.
+    private const int HostStackBudget = 1024 * 1024;
 
-    // The same for calls from one direct method to the next. Estimates are upper bounds, several times what
-    // frames take as a rule, and a smaller budget would leave ordinary recursion to the interpreter; the looks at
+    // The same for calls from one direct method to the next. Estimates are several times what frames take as a
+    // rule, and a smaller budget would leave ordinary recursion to the interpreter; the looks at
     // the thread's stack are what keep these calls inside it.
     private const int DirectStackBudget = 4 * HostStackBudget;
 
     // What an interpreter loop entered from compiled code takes.
     private const int InterpreterStackBytes = 1024;
+
+    // Calls between interpreted functions take no host stack, but each change from compiled code to the
+    // interpreter and back does, and which functions are compiled depends on timing. So this many changes, one
+    // inside another, and what is further in stays interpreted: _hostStack at NoCompiledCode refuses it all.
+    private const int MaxTierChanges = 8;
+    private const int NoCompiledCode = int.MaxValue / 2;
+    private int _tierChanges;
 
     // The work between two looks for a hot loop, at most.
     private const int SliceWhenCompiling = 10_000;
@@ -36,7 +44,7 @@ public sealed partial class WasmStore
 
     // How much of the estimate they use between those looks, and how far above the current frame the limit may
     // stay. A look ensures 192 KB: the window, a frame not yet checked (64 KB at most, see IlCompiler) and 48 KB
-    // for what that calls.
+    // for what that calls. An estimate may be larger than the window: such a function looks at each call.
     private const int HostStackStep = 16 * 1024;
     private const int HostStackWindow = 80 * 1024;
 
@@ -106,18 +114,27 @@ public sealed partial class WasmStore
         FunctionCode code = Enter(callee, instance, fp);
         if (!TryRunCompiled(callee, instance, code, fp))
         {
-            Interpret(instance, code, fp);
+            Interpret(instance, code, fp, stay: false);
         }
     }
 
-    // Runs a function just entered in the interpreter, on behalf of compiled code.
-    private void Interpret(WasmInstance instance, FunctionCode code, int fp)
+    // Runs a function just entered in the interpreter, on behalf of compiled code. With stay, or after too many
+    // changes of tier, nothing it calls is compiled code.
+    private void Interpret(WasmInstance instance, FunctionCode code, int fp, bool stay)
     {
         int stack = _hostStack;
         EnsureHostStack();
-        _hostStack = stack + InterpreterStackBytes;
-        Run(instance, code, fp);
-        _hostStack = stack;
+        _hostStack = stay || _tierChanges >= MaxTierChanges ? NoCompiledCode : stack + InterpreterStackBytes;
+        _tierChanges++;
+        try
+        {
+            Run(instance, code, fp);
+        }
+        finally
+        {
+            _tierChanges--;
+            _hostStack = stack;
+        }
     }
 
     // Runs the function just entered at fp, if it has compiled code and the host stack allows.
@@ -174,6 +191,14 @@ public sealed partial class WasmStore
     {
         int stack = _hostStack;
         if (stack + body.StackBytes > HostStackBudget || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            return false;
+        }
+
+        // A method without a direct one, which may call itself through the store, asks for the room a direct call
+        // does, at the same steps: what it hands over to at the bottom needs it. One with a direct method does that
+        // itself.
+        if (body.Direct is null && stack + body.StackBytes > _hostLimit && !MoreHostStack(stack + body.StackBytes))
         {
             return false;
         }
@@ -487,8 +512,8 @@ public sealed partial class WasmStore
 
     // What a look found holds near where it was made. Frames take no more than their estimates, so from a frame
     // below, a climb of HostStackWindow adds no more than that to what was in use at the look; far further below,
-    // the limit comes down, and the next climb looks again. The window is wider than the largest frame, so that
-    // calling a large function over and over does not look each time.
+    // the limit comes down, and the next climb looks again. The window is wider than the frames of all but the
+    // largest functions, so that calling a large function over and over does not look each time.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Settle(int stack)
     {
@@ -501,7 +526,10 @@ public sealed partial class WasmStore
     private void InterpretDirect(WasmInstance instance, int function, int fp)
     {
         WasmFunction callee = instance.Functions[function];
-        Interpret(instance, Enter(callee, instance, fp), fp);
+
+        // The thread is running low, or the budget is spent: going back to compiled code further in would take
+        // more of the stack, turn after turn.
+        Interpret(instance, Enter(callee, instance, fp), fp, stay: true);
     }
 
     // Counts a loop turn for compiled code; true when the slice is over, or something waits to be looked at.
