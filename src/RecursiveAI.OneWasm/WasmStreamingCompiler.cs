@@ -68,16 +68,20 @@ public sealed class WasmStreamingCompiler
 
     private readonly CompileOwner _owner;
 
-    // Compiles are numbered as they are made.
-    private static long _made;
-    private readonly long _number = Interlocked.Increment(ref _made);
+    // Its number among its owner's compiles, in the order they were made.
+    private readonly long _number;
+
+    // How far a compile with few bytes gets ahead, counted in compiles.
+    internal const int HeadStart = 256;
 
     /// <summary>
-    /// Where the compile stands among its owner's, lowest first: the oldest, but any with few bytes, which take
-    /// little time, before all with many. Only those with work that can be done now are waiting, so a stream whose
-    /// bytes are still to come holds up none.
+    /// Where the compile stands among its owner's, lowest first. It is the oldest first, except that one with few
+    /// bytes, which takes little time, goes ahead of those with many that were made less than
+    /// <see cref="HeadStart"/> compiles before it. The lead is bounded so that every compile has its turn however
+    /// many small ones follow. Only those with work that can be done now are waiting, so a stream whose bytes are
+    /// still to come holds up none.
     /// </summary>
-    internal long Priority => Volatile.Read(ref _length) <= ModuleValidator.ChunkBytes ? _number : _number | (1L << 62);
+    internal long Priority => Volatile.Read(ref _length) <= ModuleValidator.ChunkBytes ? _number : _number + HeadStart;
 
     // Asked before bytes are kept; false refuses the module.
     private readonly Func<int, bool>? _admit;
@@ -105,6 +109,7 @@ public sealed class WasmStreamingCompiler
         CompileOwner? owner = null, Func<int, bool>? admit = null, CancellationToken cancellationToken = default)
     {
         _owner = owner ?? CompileOwner.Host;
+        _number = Interlocked.Increment(ref _owner.Made);
         _admit = admit;
         _abandoned = abandoned;
         _poll = Poll;
@@ -121,9 +126,10 @@ public sealed class WasmStreamingCompiler
     /// </summary>
     internal static Task<WasmModule> CompileOwnedAsync(
         byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken,
-        Func<bool>? abandoned = null, CompileOwner? owner = null)
+        Func<bool>? abandoned = null, CompileOwner? owner = null, Action<WasmStreamingCompiler>? made = null)
     {
         var compiler = new WasmStreamingCompiler(limits, features, abandoned, owner, cancellationToken: cancellationToken);
+        made?.Invoke(compiler);
         compiler.StartWhole(bytes);
         return compiler.Completion;
     }

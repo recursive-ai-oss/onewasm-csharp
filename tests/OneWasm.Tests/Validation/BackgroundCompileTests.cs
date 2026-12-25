@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Tests.Validation;
@@ -110,6 +111,62 @@ public sealed class BackgroundCompileTests
         await Compile(owner, module).WaitAsync(TimeSpan.FromSeconds(60), Test);
         stream.Append(module.AsSpan(module.Length / 2));
         await stream.FinishAsync().WaitAsync(TimeSpan.FromSeconds(60), Test);
+    }
+
+    [Fact]
+    public async Task ALargeCompileHasItsTurnThoughSmallOnesKeepComing()
+    {
+        var owner = new CompileOwner();
+        Task<WasmModule>? large = null;
+        int made = 0;
+        using var queued = new ManualResetEventSlim();
+        var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var smalls = new ConcurrentQueue<Task<WasmModule>>();
+
+        // Each small compile asks for the next as it starts, until the large one is done or far too many were made.
+        void Small()
+        {
+            bool first = true;
+            smalls.Enqueue(Compile(owner, () =>
+            {
+                queued.Wait(Test);
+                if (first)
+                {
+                    first = false;
+                    if (!large!.IsCompleted && Interlocked.Increment(ref made) < 20_000)
+                    {
+                        Small();
+                    }
+                    else
+                    {
+                        last.TrySetResult();
+                    }
+                }
+
+                return false;
+            }));
+        }
+
+        large = Compile(owner, Large(), () =>
+        {
+            queued.Wait(Test);
+            return false;
+        });
+        for (int i = 0; i < 4 * CompileScheduler.Limit; i++)
+        {
+            Small();
+        }
+
+        queued.Set();
+        await last.Task.WaitAsync(TimeSpan.FromSeconds(60), Test);
+        Assert.InRange(made, 1, 10_000);
+        await large;
+
+        // Each asks for the next before it ends, so none is left once all there are have ended.
+        while (smalls.Any(compile => !compile.IsCompleted))
+        {
+            await Task.WhenAll(smalls);
+        }
     }
 
     // One function of one try_table, whose function type gives a thousand values: every clause hands them to the

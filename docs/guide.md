@@ -191,9 +191,8 @@ What they do not bound:
   the thread pool for one engine's, one fewer than the processors where that is less, and at least one; one thread more
   serves only an engine that has none. Engines take turns, so one with a long queue, or with a module that is slow to
   check, delays another's compile by little; all C# callers together count as one more engine. An engine's compiles,
-  and those of C#, are worked on oldest first, so that they finish one after another, except that modules of 64 KiB
-  or less go ahead of larger ones. How
-  long a queue gets is not bounded in time: script can keep those threads busy for long.
+  and those of C#, are worked on oldest first, so that they finish one after another, except that a module of 64 KiB
+  or less goes ahead of the larger ones asked for shortly before it (up to 255 compiles back). How long a queue gets is not bounded in time: script can keep those threads busy for long.
 - **Bytes waiting to be compiled.** Those of an engine's unfinished compiles are limited to twice `MaxModuleSize`, or
   `MaxStoreBytes` where that is less. A call that would pass the limit is refused with a `CompileError`; a single
   module is never refused for it. Each engine, a worker's too, has its own limit, and C# callers have none.

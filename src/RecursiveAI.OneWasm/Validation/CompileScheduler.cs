@@ -8,6 +8,9 @@ internal sealed class CompileOwner
     // One entry for each worker a compile wants, and the turns being taken. Read and changed under the
     // scheduler's lock only.
     internal readonly PriorityQueue<WasmStreamingCompiler, long> Turns = new();
+
+    // The compiles it has asked for, which numbers them.
+    internal long Made;
     internal int Running;
 }
 
