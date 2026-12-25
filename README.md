@@ -8,8 +8,8 @@ under NativeAOT and trimming. A second package adds the `WebAssembly` JavaScript
 [OneEcma](https://github.com/recursive-ai-oss/oneecma-csharp), the JavaScript engine for .NET.
 
 It is managed code throughout, so there is nothing native to ship for each platform. It interprets modules, and
-hot functions are compiled to IL where .NET allows it. A work limit you set, counted at calls and loop turns,
-stops a module that would run forever. Compiling is not under the memory limit:
+hot functions are compiled to IL where .NET allows it. A work limit you set, counted at calls, loop turns and
+long stretches of code, stops a module that would run forever. Compiling is not under the memory limit:
 `MaxModuleSize` is what bounds it (see [Running modules you don't trust](docs/guide.md#running-modules-you-dont-trust)).
 
 ```sh
