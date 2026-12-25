@@ -207,6 +207,9 @@ internal sealed class CompileCharge(CompileBytes engine, JsRealm realm, PendingC
     private WeakReference<Func<object, JsValue>>? _completion;
     private volatile bool _released;
 
+    // Weakly: a stream that never ends must not be held by this.
+    private WeakReference<WasmStreamingCompiler>? _compiler;
+
     // Changed by CompileBytes, under its lock.
     public long Own { get; set; }
 
@@ -219,11 +222,9 @@ internal sealed class CompileCharge(CompileBytes engine, JsRealm realm, PendingC
     public bool Ended => !_compile.TryGetTarget(out PendingCompile? pending) || pending.Outcome.Task.IsCompleted;
 
     /// <summary>
-    /// Whether nothing will deal with the promise: what was to do it has been dropped, or the realm is released and
-    /// the body it was reading need never end. A released realm's compile that ends by itself is counted until it
-    /// has: its bytes are held that long.
+    /// Whether nothing will deal with the promise: what was to do it has been dropped, or the realm is released.
     /// </summary>
-    public bool Lost => (!Expected && RealmReleased) || (_completion is not null && !_completion.TryGetTarget(out _));
+    public bool Lost => RealmReleased || (_completion is not null && !_completion.TryGetTarget(out _));
 
     public bool RealmReleased => !_realm.TryGetTarget(out JsRealm? owner) || owner.IsReleased;
 
@@ -242,9 +243,19 @@ internal sealed class CompileCharge(CompileBytes engine, JsRealm realm, PendingC
         engine.Remove(this);
     }
 
+    /// <summary>Takes note of what compiles, so that it can be stopped.</summary>
+    public void Compiles(WasmStreamingCompiler compiler) => _compiler = new(compiler);
+
     // Gives up a lost compile altogether.
     public void Drop()
     {
+        // One that would end by itself may wait long for its turn, its bytes held. Its outcome still comes, as the
+        // engine expects. A stream that has not ended is left to be collected with its realm.
+        if (Expected && _compiler is not null && _compiler.TryGetTarget(out WasmStreamingCompiler? compiler))
+        {
+            compiler.Cancel();
+        }
+
         if (_compile.TryGetTarget(out PendingCompile? pending))
         {
             pending.Release();

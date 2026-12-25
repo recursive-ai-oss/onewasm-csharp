@@ -17,7 +17,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 - `memory.grow` usually takes no copy: a memory that keeps growing is given room to grow into, up to an eighth of its size and 64 MiB, less or none near `WasmLimits.MaxStoreBytes` or a limit on the .NET heap, and charged like the memory. `WasmMemory.Buffer` is still exactly the memory's size, and copies it out of such an array when read; `Span` does not.
 - A large growth looks for a stop as it copies, and calls `WasmStore.Checkpoint`; if that throws, the memory is left as it was.
+- Compiled code runs faster where it calls deeply or is entered often: looking for spare stack no longer clears it.
+- An engine's background compiles finish one after another, oldest first, with a small module going ahead of the large ones asked for shortly before it.
 - Background compiles of the whole process share at most five threads, four for any one engine, and the bytes an engine has waiting to be compiled are limited.
+- Calls that alternate between compiled and interpreted functions more than 8 deep no longer leave everything further in interpreted. Programs such as Python, whose main loop is too large to compile, start much faster.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
