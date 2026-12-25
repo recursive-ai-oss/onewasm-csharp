@@ -1,4 +1,5 @@
 using System.Text;
+using RecursiveAI.OneWasm.Tests.Compiled;
 using RecursiveAI.OneWasm.Text;
 
 namespace RecursiveAI.OneWasm.Tests.Runtime;
@@ -380,5 +381,57 @@ public class MemoryGrowthTests
         Assert.Equal(WasmLimitKind.Work, Assert.Throws<WasmLimitException>(() => refused.Call("g")).Kind);
         Assert.Equal(64, refused.GetMemory("m").PageCount);
         Assert.InRange(poor.AllocatedBytes - charged, 0, 64 << 10);
+    }
+
+    internal const string HeapVariable = "ONEWASM_GROW_PAST_HEAP";
+
+    // The worker of the test below: a module that asks again and again for more than the heap can give.
+    internal static string GrowPastTheHeap()
+    {
+        var ends = new List<string>();
+        foreach (WasmExecutionMode mode in (ReadOnlySpan<WasmExecutionMode>)[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
+        {
+            WasmStore store = Store(mode, new WasmLimits { MaxWork = 20_000_000, MaxExecutionTime = TimeSpan.FromSeconds(10) });
+            WasmInstance instance = Wat.Load(
+                """
+                (module (memory 1) (global $failed (export "failed") (mut i32) (i32.const 0))
+                  (func (export "g")
+                    (loop $l
+                      (if (i32.eq (memory.grow (i32.const 16000)) (i32.const -1))
+                        (then (global.set $failed (i32.add (global.get $failed) (i32.const 1)))))
+                      (br $l))))
+                """,
+                store: store);
+            WasmLimitException end = Assert.Throws<WasmLimitException>(() => instance.Call("g"));
+            ends.Add($"{end.Kind} {instance.GetGlobal("failed").Value.AsInt32()}");
+        }
+
+        return string.Join(", ", ends);
+    }
+
+    // The heap's limit is set for a whole process, so this runs in one of its own.
+    [Fact]
+    public void AGrowthTheHeapRefusesCostsItsWork()
+    {
+        (string? output, string errors) = StackCases.Apart((HeapVariable, "1"), ("DOTNET_GCHeapHardLimit", "0x10000000"));
+        Assert.True(output == "Work 1, Work 1", $"{output}{errors}");
+    }
+
+    [Fact]
+    public void CheckpointCannotGrowAMemory()
+    {
+        var store = new WasmStore();
+        WasmMemory memory = GrowWithRoom(store.CreateMemory(new WasmMemoryType(1600, null)));
+        int size = memory.Size;
+        int refused = 0;
+        store.Checkpoint = () =>
+        {
+            Assert.Throws<InvalidOperationException>(() => memory.Grow(1));
+            refused++;
+        };
+        memory.Grow(1);
+        Assert.NotEqual(0, refused);
+        Assert.Equal(size + Page, memory.Size);
+        Assert.Equal(-1, memory.Bytes.AsSpan(memory.Size).IndexOfAnyExcept((byte)0));
     }
 }

@@ -140,6 +140,9 @@ public sealed class WasmMemory : WasmExtern
     /// </summary>
     /// <returns>The size in pages before, or -1 when the maximum or a limit does not allow it.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="deltaPages"/> is negative.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The memory is not shared and <see cref="WasmStore.Checkpoint"/> is running.
+    /// </exception>
     public long Grow(long deltaPages) => Grow(deltaPages, running: false);
 
     // Running: by the instruction memory.grow, which is charged work for the new size, spread over the steps of the
@@ -156,6 +159,12 @@ public sealed class WasmMemory : WasmExtern
             }
 
             return before;
+        }
+
+        // What called Checkpoint may be in the middle of a growth, or using the array.
+        if (Store.Looking)
+        {
+            throw new InvalidOperationException("A memory cannot be grown inside Checkpoint.");
         }
 
         long pages = PageCount;
@@ -201,27 +210,34 @@ public sealed class WasmMemory : WasmExtern
     // copy is stopped, the memory and its charge stay as they were.
     private bool Move(int size, bool running)
     {
-        if (!_charge!.TryResize(size))
+        if (_charge!.TryResize(size) && TryMove(size, running))
         {
-            // Refused: the work of it was asked for all the same.
-            if (running)
-            {
-                Store.Count(Runtime.Work.ForBytes(size));
-            }
-
-            return false;
+            return true;
         }
 
+        // Refused by a limit or by the heap: the work of it was asked for all the same, or a module could go on
+        // asking, and have the garbage collected each time, for nothing.
+        if (running)
+        {
+            Store.Count(Runtime.Work.ForBytes(size));
+        }
+
+        return false;
+    }
+
+    // With the new size charged already, which this gives back unless the memory moves.
+    private bool TryMove(int size, bool running)
+    {
         bool moved = false;
         try
         {
             int spare = Spare(size);
-            if (spare != 0 && !_charge.TryResize((long)size + spare))
+            if (spare != 0 && !_charge!.TryResize((long)size + spare))
             {
                 spare = 0;
             }
 
-            _charge.Replacing(Bytes.Length, size);
+            _charge!.Replacing(Bytes.Length, size);
             byte[] longer;
             try
             {
@@ -247,7 +263,7 @@ public sealed class WasmMemory : WasmExtern
         {
             if (!moved)
             {
-                _charge.TryResize(Bytes.Length);
+                _charge!.TryResize(Bytes.Length);
             }
         }
     }
