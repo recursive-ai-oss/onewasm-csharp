@@ -17,12 +17,17 @@ internal static class ModuleParser
     public static ModuleData Parse(byte[] bytes, WasmLimits limits, CancellationToken cancellationToken) =>
         Parse(bytes, limits, WasmFeatures.All, cancellationToken);
 
-    /// <summary>Reads <paramref name="bytes"/>, which the result keeps.</summary>
-    public static ModuleData Parse(byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads <paramref name="bytes"/>, which the result keeps. <paramref name="poll"/> is called every so often
+    /// while constant expressions are checked and may throw to stop.
+    /// </summary>
+    public static ModuleData Parse(
+        byte[] bytes, WasmLimits limits, WasmFeatures features, CancellationToken cancellationToken, Action? poll = null)
     {
         var reader = new Reader(bytes, 0, bytes.Length);
         ReadHeader(ref reader);
-        var sections = new Sections(new ModuleData { Bytes = bytes, Limits = limits, Features = features });
+        var sections = new Sections(
+            new ModuleData { Bytes = bytes, Limits = limits, Features = features }, poll, cancellationToken);
         while (!reader.AtEnd)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -50,13 +55,22 @@ internal static class ModuleParser
     /// What the sections read so far have said. Each one needs only itself and those before it, so a module can
     /// be read while its bytes still arrive.
     /// </summary>
-    internal sealed class Sections(ModuleData module)
+    internal sealed class Sections
     {
+        private readonly ModuleData module;
         private readonly List<CustomEntry> _custom = [];
         private int _lastOrder;
         private int _declaredFunctions;
         private bool _sawCode;
         private bool _sawData;
+
+        public Sections(ModuleData module, Action? poll, CancellationToken cancellationToken)
+        {
+            this.module = module;
+            var constants = new CodeWalker(module);
+            constants.StopWith(poll, cancellationToken);
+            module.ConstantWalker = constants;
+        }
 
         public ModuleData Module => module;
 
@@ -175,6 +189,7 @@ internal static class ModuleParser
             }
 
             module.CustomSections = [.. _custom];
+            module.ConstantWalker = null;
             return module;
         }
     }

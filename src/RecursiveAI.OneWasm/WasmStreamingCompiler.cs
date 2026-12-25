@@ -70,7 +70,7 @@ public sealed class WasmStreamingCompiler
         _limits = limits ?? WasmLimits.Default;
         _features = features;
         _cancellationToken = cancellationToken;
-        _parser = new StreamingParser(_limits, features);
+        _parser = new StreamingParser(_limits, features, _poll, cancellationToken);
         _registration = cancellationToken.UnsafeRegister(static self => ((WasmStreamingCompiler)self!).Cancel(), this);
     }
 

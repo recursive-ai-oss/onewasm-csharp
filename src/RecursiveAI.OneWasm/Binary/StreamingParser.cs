@@ -7,7 +7,8 @@ namespace RecursiveAI.OneWasm.Binary;
 /// whole. It only has to succeed where <see cref="ModuleParser"/> would: after any error the whole bytes are
 /// compiled again, in one piece, and that reports it. So a module that is not yet known to be bad simply waits.
 /// </summary>
-internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
+internal sealed class StreamingParser(
+    WasmLimits limits, WasmFeatures features, Action? poll = null, CancellationToken stop = default)
 {
     private const byte CodeSection = 10;
 
@@ -48,7 +49,7 @@ internal sealed class StreamingParser(WasmLimits limits, WasmFeatures features)
             var header = new Reader(bytes, 0, length);
             ModuleParser.ReadHeader(ref header);
             _position = header.Position;
-            _sections = new(new ModuleData { Bytes = bytes, Limits = limits, Features = features });
+            _sections = new(new ModuleData { Bytes = bytes, Limits = limits, Features = features }, poll, stop);
         }
 
         _sections.Module.Bytes = bytes;

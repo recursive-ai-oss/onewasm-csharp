@@ -54,12 +54,25 @@ JsValue result = engine.Evaluate("""
 Console.WriteLine(engine.ToDisplayString(result)); // WebAssembly.Module: compiling is off
 ```
 
-OneEcma's `Fuel` and memory limits don't count what WebAssembly does; bound it with
-`WasmJavaScriptOptions.Limits`. Collected objects reach script as objects without properties, and the compile
-options `builtins: ['js-string']` and `importedStringConstants` are accepted. A host with a web platform gets
-`compileStreaming` and `instantiateStreaming` by supplying `WasmJavaScriptOptions.StreamingSource`. `import` of
-`.wasm` files and threads are not supported yet. Promise integration is off unless
-`WasmJavaScriptOptions.PromiseIntegration` is set. This is a 0.x release: the API can still change.
+OneEcma's `Terminate`, `Interrupt`, cancellation and wall clock also stop running WebAssembly, `new
+WebAssembly.Module` and `validate`; a few single steps, such as growing a very large memory, are not interrupted.
+The compiling behind `WebAssembly.compile`, `instantiate` with bytes and the streaming functions stops only on
+`Terminate`, or when the host cancels `WasmJavaScriptOptions.CompileCancellation`. OneEcma's `Fuel` is not a measure
+of WebAssembly's work, but long calls and compiles do use some. A short script loop of 4,096 steps runs every
+100,000 units of work (some 41,000 units of `Fuel` for each million), which long code uses up faster than its calls
+and loop turns suggest, and while `new WebAssembly.Module` and `validate` compile, so a tight `Fuel` can end either.
+To bound WebAssembly, set `MaxWork` or `MaxExecutionTime` in `WasmJavaScriptOptions.Limits`, or OneEcma's
+`WallClockMs`. `MaxExecutionTime` does not limit compiling. Script cannot catch the end of a run at `MaxWork` or
+`MaxExecutionTime`, and the .NET host gets an `OperationCanceledException`, not a `WasmLimitException` (that is its
+`InnerException`). OneEcma's memory limit (`MaxAllocatedBytes`) doesn't count a module's memories, tables or
+collected objects; bound those with `MaxStoreBytes`. It does count the bytes script compiles, and a `memory.buffer`
+larger than the limit ends the run.
+
+Collected objects reach script as objects without properties, and the compile options `builtins: ['js-string']` and
+`importedStringConstants` are accepted. A host with a web platform gets `compileStreaming` and
+`instantiateStreaming` by supplying `WasmJavaScriptOptions.StreamingSource`. `import` of `.wasm` files and threads
+are not supported yet. Promise integration is off unless `WasmJavaScriptOptions.PromiseIntegration` is set. This is
+an early release: the API can still change before 1.0.
 
 [Guide, source and issues](https://github.com/recursive-ai-oss/onewasm-csharp)
 
