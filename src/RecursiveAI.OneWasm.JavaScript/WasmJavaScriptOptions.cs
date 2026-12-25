@@ -51,6 +51,19 @@ public sealed record WasmJavaScriptOptions
     public WasmStreamingSource? StreamingSource { get; init; }
 
     /// <summary>
+    /// Cancelled by the host when the page or worker of this realm goes away, while its engine may run on for others.
+    /// What the realm still compiles in the background (<c>compile</c>, <c>instantiate</c> with bytes and the
+    /// streaming forms) then stops soon, queued or running, and lets go of its bytes. The promises of those calls,
+    /// and of later ones, are never settled, because settling one would run script of a page that is gone; this
+    /// holds however a <see cref="TaskBridge"/> ends its wait. It may be cancelled from any thread, and calls no
+    /// script and no member of the host. A <see cref="IWasmStreamingBody"/> being read is not cancelled by it: the
+    /// host lets go of its own source (a later <see cref="WasmStreamingSink.Write"/> cancels the body, as when a
+    /// module is too large). Unlike <see cref="Limits"/> this is the realm's own, and the engine does not keep it.
+    /// Synchronous compiles are not affected. Default: none.
+    /// </summary>
+    public CancellationToken CompileCancellation { get; init; }
+
+    /// <summary>
     /// Put off building the namespace until script first reads <c>WebAssembly</c>, so that a realm which never does
     /// pays for little more than one property. Until then that property is a configurable accessor, which
     /// <c>Object.getOwnPropertyDescriptor</c> can tell from the data property it becomes. Default false.

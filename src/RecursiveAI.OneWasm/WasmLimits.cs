@@ -85,9 +85,11 @@ public sealed record WasmLimits
     /// <summary>
     /// The work a new store may do, in units: a call and a loop turn are one each, and so is every further hundred
     /// or so instructions; bulk operations, allocations and calls with many locals, parameters or results cost
-    /// more. Default <see cref="long.MaxValue"/>, which in practice is no bound. A thread that stays blocked in
-    /// <c>memory.atomic.wait32</c> or <c>wait64</c> uses a unit for every microsecond, counted in slices of 20 ms (a
-    /// wait notified within the first uses none for its time), so a bounded budget also ends a wait with no timeout.
+    /// more. Instantiating a module costs work too: 8 units for each initializer and segment offset it evaluates,
+    /// and a unit, and more by size, for each table and element segment. Default <see cref="long.MaxValue"/>, which
+    /// in practice is no bound. A thread that stays blocked in <c>memory.atomic.wait32</c> or <c>wait64</c> uses a
+    /// unit for every microsecond, counted in slices of 20 ms (a wait notified within the first uses none for its
+    /// time), so a bounded budget also ends a wait with no timeout.
     /// </summary>
     public long MaxWork { get; init; } = long.MaxValue;
 

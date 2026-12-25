@@ -1,4 +1,5 @@
 using RecursiveAI.OneWasm.Types;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Binary;
 
@@ -114,6 +115,9 @@ internal sealed class ModuleData
 
     /// <summary>The data count section's value, or -1 without one.</summary>
     public int DataCount { get; set; } = -1;
+
+    /// <summary>The walker of all constant expressions, while the module is being read.</summary>
+    public CodeWalker? ConstantWalker { get; set; }
 
     private bool[]? _declared;
 

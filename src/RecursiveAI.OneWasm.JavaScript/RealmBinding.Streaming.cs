@@ -46,16 +46,22 @@ internal sealed partial class RealmBinding
             source,
             response =>
             {
+                // Not even the source is asked: what it or cancelling a body does can run the page's script.
+                if (_compileCancellation.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 try
                 {
                     ReadResponse(response, options, member, result);
                 }
                 catch (JsException error)
                 {
-                    result.Reject(error.Value);
+                    RejectCompile(result, error.Value);
                 }
             },
-            result.Reject);
+            error => RejectCompile(result, error));
         return result.Value;
     }
 
@@ -86,13 +92,21 @@ internal sealed partial class RealmBinding
             throw CompileError($"{member}: {refusal}");
         }
 
-        var sink = new WasmStreamingSink(_realm, body, new WasmStreamingCompiler(_engine.Limits, ScriptFeatures));
+        var compiler = new WasmStreamingCompiler(
+            _engine.Limits, ScriptFeatures, abandoned: Abandoned(new WeakReference<ScriptEngine>(_realm.Engine)),
+            cancellationToken: _compileCancellation);
+        var sink = new WasmStreamingSink(_realm, body, compiler);
         try
         {
             // The module resolves the caller's promise from here and the bridge's gets nothing, so that script sees
             // one resolution with it, as from compile: resolving reads the module's "then".
             JsValue compiled = _bridge(_realm, Outcome(sink), outcome =>
             {
+                if (_compileCancellation.IsCancellationRequested)
+                {
+                    return JsValue.Undefined;
+                }
+
                 switch (outcome)
                 {
                     case WasmModule module:
@@ -104,7 +118,7 @@ internal sealed partial class RealmBinding
                         throw new JsException(((WasmStreamingSink.Failure)outcome).Reason);
                 }
             });
-            React(compiled, static _ => { }, result.Reject);
+            React(compiled, static _ => { }, error => RejectCompile(result, error));
 
             body.Read(sink);
         }

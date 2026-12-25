@@ -69,6 +69,10 @@ public sealed class WasmStreamingSink
                 {
                     target.TrySetResult(task.Result);
                 }
+                else if (task.IsCanceled)
+                {
+                    target.TrySetResult(new Failure(JsValue.Undefined));
+                }
                 else if (task.Exception?.InnerException is { } error)
                 {
                     if (error is WasmException)

@@ -4,7 +4,7 @@
     <RootNamespace>$(PackagePrefix).OneWasm</RootNamespace>
     <PackageId>$(PackagePrefix).OneWasm</PackageId>
     <Description>A WebAssembly engine for .NET in pure C#, written from the specification: run modules inside any .NET program, with limits on memory, call depth and work.</Description>
-    <PackageTags>webassembly;wasm;interpreter;runtime;sandbox;plugins;nativeaot</PackageTags>
+    <PackageTags>webassembly;wasm;interpreter;runtime;plugins;nativeaot</PackageTags>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

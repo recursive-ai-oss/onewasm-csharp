@@ -581,4 +581,25 @@ public class TierExceptionTests
         Assert.Equal((26, 973_992L), (checkpoints, store.RemainingWork));
         Assert.Equal(mode == WasmExecutionMode.Eager, below.Functions[^1].Compiled is not null);
     }
+
+    // A throw costs by the values it moves, whether or not they end up in an exception object.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void AThrowOfManyValuesCostsByTheValues(WasmExecutionMode mode)
+    {
+        string parameters = string.Concat(Enumerable.Repeat("i32 ", 400));
+        string values = string.Concat(Enumerable.Repeat("(i32.const 1) ", 400));
+        string text = $"(module (tag $e (param {parameters})) (func $t {values} (throw $e)) "
+            + "(func (export \"f\") (block $h (try_table (catch_all $h) (call $t)))))";
+        var store = new WasmStore { ExecutionMode = mode, CompileInBackground = false };
+        WasmInstance instance = Wat.Load(text, store: store);
+        store.RemainingWork = 10_000;
+
+        instance.Call("f");
+
+        // 200 for the 400 values of 32 bytes; the rest is the calls, the code and the search.
+        Assert.Equal(9_791, store.RemainingWork);
+        Assert.Equal(mode == WasmExecutionMode.Eager, instance.Functions[0].Compiled is not null);
+    }
 }

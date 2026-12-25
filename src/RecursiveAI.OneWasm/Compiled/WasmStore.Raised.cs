@@ -121,7 +121,14 @@ public sealed partial class WasmStore
 
     // What follows is called by compiled code.
 
-    private void ThrowCompiled(WasmInstance instance, int tag, int source) => SetRaised(instance.Tags[tag], null, source, 1);
+    private void ThrowCompiled(WasmInstance instance, int tag, int source)
+    {
+        WasmTag raised = instance.Tags[tag];
+
+        // As the interpreter charges a throw: for the values it moves, wherever they end up.
+        Count(Work.ForBytes(32L * raised.TagType.Parameters.Length));
+        SetRaised(raised, null, source, 1);
+    }
 
     private void ThrowRefCompiled(object? exception)
     {
