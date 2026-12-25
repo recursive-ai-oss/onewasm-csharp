@@ -171,7 +171,7 @@ internal static class StackCases
             return Window(count, mode, kilobytes);
         }
 
-        if (shape is "reenter" or "alternate")
+        if (shape is "reenter" or "alternate" or "huge")
         {
             return Returns(shape, count, mode, kilobytes);
         }
@@ -236,22 +236,37 @@ internal static class StackCases
     // Recursion from many host depths and on several threads, of compiled functions that every so often go out to
     // the host, which calls in again further down (reenter), or into a function too large to compile, which calls
     // back (alternate). One store is used on thread after thread, smaller or larger than the one before, while
-    // other stores of the same module run beside it.
+    // other stores of the same module run beside it. In "huge", every count-th level of a recursion of small frames
+    // goes through a function too large to be optimised, after calls of it and of a large function that return at
+    // once.
     private static string Returns(string shape, int count, WasmExecutionMode mode, int kilobytes)
     {
         string never = string.Concat(Enumerable.Repeat("(block (br_table 0 (local.get 0))) ", count));
         string larger = string.Concat(Enumerable.Repeat("(block (br_table 0 (local.get 0))) ", 3900));
         string next = "(i32.sub (local.get 0) (i32.const 1))";
         string away = shape == "reenter" ? $"(call $again {next})" : $"(call $large {next})";
+        string deeper = $"(if (result i32) (i32.and (local.get 0) (i32.const 15)) (then (call $r {next})) (else {away}))";
+        string others = "";
+        if (shape == "huge")
+        {
+            never = "";
+            larger = string.Concat(Enumerable.Repeat("(drop (i32.load (local.get 0))) (drop (call $leaf)) ", 1500));
+            deeper = $"(if (result i32) (i32.and (local.get 0) (i32.const {count})) (then (call $r {next})) "
+                + $"(else (drop (call $large (i32.const 0))) (call $mid) (call $large {next})))";
+            others = "(memory 1) (func $leaf (result i32) (i32.const 0)) (func $mid (if (global.get $never) (then "
+                + string.Concat(Enumerable.Repeat("(if (global.get $never) (then unreachable)) ", 426)) + ")))";
+        }
+
         WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
             (module (import "h" "again" (func $again (param i32) (result i32))) (global $never (mut i32) (i32.const 0))
               (func $r (export "r") (param i32) (result i32)
                 (if (global.get $never) (then {never}))
                 (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 7))
-                  (else (if (result i32) (i32.and (local.get 0) (i32.const 15)) (then (call $r {next})) (else {away})))))
+                  (else {deeper})))
               (func $large (param i32) (result i32)
                 (if (global.get $never) (then {larger}))
-                (call $r (local.get 0))))
+                (if (result i32) (local.get 0) (then (call $r (local.get 0))) (else (i32.const 7))))
+              {others})
             """));
         string? wrong = null;
 
@@ -319,6 +334,14 @@ internal static class StackCases
         }
 
         Array.ForEach(beside, t => t.Join());
+
+        // In the eager mode every function is compiled by now.
+        if (shape == "huge" && mode == WasmExecutionMode.Eager && RecursiveAI.OneWasm.Runtime.Compiled.Emitter.KnowsUnoptimisedFrames
+            && shared.Instance!.Functions[2].Compiled is not { Unoptimised: true })
+        {
+            return "the huge function was not compiled as one";
+        }
+
         return wrong ?? "7 swept";
     }
 

@@ -1,5 +1,6 @@
 using System.Text;
 using RecursiveAI.OneWasm.Text;
+using RecursiveAI.OneWasm.Validation;
 
 namespace RecursiveAI.OneWasm.Types;
 
@@ -140,11 +141,12 @@ internal sealed class TypeDefinition
     /// The definitions of one recursion group: the existing ones if an equal group is known. Type references
     /// inside it are indexes from <paramref name="first"/> up; those below name <paramref name="earlier"/>.
     /// </summary>
+    /// <remarks>A group can be most of a module, so <paramref name="walker"/> counts it and can stop it.</remarks>
     /// <exception cref="WasmCompileException">A declared supertype does not allow the type.</exception>
     /// <exception cref="WasmLimitException">A chain of supertypes is too deep.</exception>
-    public static TypeDefinition[] Intern(RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier, int offset)
+    public static TypeDefinition[] Intern(RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier, int offset, CodeWalker? walker = null)
     {
-        string key = Key(group, first, earlier);
+        string key = Key(group, first, earlier, walker);
         lock (Gate)
         {
             if (Find(key) is { } known)
@@ -154,7 +156,7 @@ internal sealed class TypeDefinition
         }
 
         // Made outside the lock, so that a module with large types does not hold up every other compile.
-        TypeDefinition[] made = Make(group, first, earlier, offset);
+        TypeDefinition[] made = Make(group, first, earlier, offset, walker);
         lock (Gate)
         {
             if (Find(key) is { } raced)
@@ -203,7 +205,11 @@ internal sealed class TypeDefinition
         return Intern([only], 0, [], 0)[0];
     }
 
-    private static string Key(RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier)
+    /// <summary>What a type counts for, by the values it names.</summary>
+    public static long Steps(in RawType type) =>
+        CodeWalker.ItemSteps + (8L * (type.Parameters.Length + type.Results.Length + type.Fields.Length));
+
+    private static string Key(RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier, CodeWalker? walker)
     {
         var key = new ByteWriter();
 
@@ -233,6 +239,7 @@ internal sealed class TypeDefinition
         key.Unsigned((uint)group.Length);
         foreach (RawType type in group)
         {
+            walker?.Count(Steps(type));
             key.Byte((int)type.Kind);
             key.Byte(type.Final ? 1 : 0);
             if (type.Super < 0)
@@ -263,7 +270,8 @@ internal sealed class TypeDefinition
         return Encoding.Latin1.GetString(key.Span);
     }
 
-    private static TypeDefinition[] Make(RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier, int offset)
+    private static TypeDefinition[] Make(
+        RawType[] group, int first, ReadOnlySpan<TypeDefinition> earlier, int offset, CodeWalker? walker)
     {
         var made = new TypeDefinition[group.Length];
         for (int i = 0; i < made.Length; i++)
@@ -298,6 +306,7 @@ internal sealed class TypeDefinition
         for (int i = 0; i < made.Length; i++)
         {
             RawType raw = group[i];
+            walker?.Count(Steps(raw));
             WasmValueType[] parameters = Resolve(raw.Parameters, made, first, earlier);
             WasmValueType[] results = Resolve(raw.Results, made, first, earlier);
             WasmValueType[] types = Resolve(raw.Fields, made, first, earlier);

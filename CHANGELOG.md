@@ -15,14 +15,17 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- Compiled code runs faster where it calls deeply or is entered often: looking for spare stack no longer clears it.
 - `new WebAssembly.Memory` with `shared: true` needs a `maximum` and has a `SharedArrayBuffer` as its buffer, instead of being an ordinary memory. It cannot grow, and no module can import it yet.
 - A wait that lasts uses up `WasmLimits.MaxWork`, a unit for every microsecond, counted in slices of 20 ms.
 - The compiled modules that script keeps count against `WasmLimits.MaxStoreBytes`.
+- Functions that use vector instructions or exception handling are compiled to IL too, instead of always being interpreted.
+- On .NET 10 (x64 and Arm64), functions too large for the .NET compiler to optimise are now compiled where their size had kept them interpreted, if they call often; ones that mostly work on memory run faster interpreted and stay so.
 
 ### Fixed
 
 - `WasmLimits.MaxExecutionTime` ends loops with long bodies on time.
-- `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
+- While code runs, `WasmStore.Checkpoint` is called the same number of times, at the same work, in every execution mode.
 - A `br_table` over labels with many values no longer takes long to validate.
 
 ## [0.1.0] - 2026-12-25

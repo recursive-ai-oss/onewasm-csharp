@@ -11,7 +11,17 @@ internal struct ConstantEvaluator : IBodySink
     private ulong[] _slots;
     private object?[] _references;
 
-    public static WasmValue Evaluate(WasmInstance instance, ByteRange expression, WasmValueType type)
+    /// <summary>
+    /// A walker whose poll stops the instance's store, to use for all the expressions evaluated in one go.
+    /// </summary>
+    public static CodeWalker Walker(WasmInstance instance)
+    {
+        var walker = new CodeWalker(instance.Module.Data);
+        walker.StopWith(instance.Store.PollPreparing, default);
+        return walker;
+    }
+
+    public static WasmValue Evaluate(WasmInstance instance, ByteRange expression, WasmValueType type, CodeWalker walker)
     {
         var evaluator = new ConstantEvaluator { _instance = instance, _slots = new ulong[4], _references = new object?[4] };
         ModuleData data = instance.Module.Data;
@@ -20,7 +30,7 @@ internal struct ConstantEvaluator : IBodySink
         store.Count(Work.ConstantExpression);
         BodyDecoder.ReadConstant(
             data, expression.Offset, expression.Offset + expression.Length, type, data.Globals.Length, ref evaluator,
-            store.CountOne);
+            walker);
         return WasmValue.FromRaw(type, evaluator._slots[0], evaluator._slots[1], evaluator._references[0]);
     }
 

@@ -67,7 +67,7 @@ public sealed partial class WasmStore
     /// Called while code runs or a module is instantiated, at a call, loop turn or long search for an exception's
     /// handler, each time another <see cref="CheckpointInterval"/> of work is done, every so often while the functions
     /// called for the first time are made ready to run, and every few milliseconds while a thread is blocked in a
-    /// wait; default null. Apart from waits, the calls come at the same work in every execution mode; one instruction
+    /// wait; default null. While code runs, apart from waits, the calls come at the same work in every execution mode; one instruction
     /// that does more than an interval of work is followed by one call. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
     /// or change anything in it.

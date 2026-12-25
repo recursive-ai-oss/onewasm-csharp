@@ -23,8 +23,11 @@ internal sealed partial class CodeWalker(ModuleData module)
     // moves or checks, since an instruction of two bytes can have a thousand of them. A few milliseconds.
     private const long PollSteps = 1 << 20;
 
-    // What a constant expression counts for beside its instructions: setting one up takes far longer than a step.
-    private const long ExpressionSteps = 32;
+    /// <summary>
+    /// What one item of a section, a constant expression or a body counts for beside what is in it: setting one up
+    /// takes far longer than a step.
+    /// </summary>
+    public const long ItemSteps = 32;
 
     private static readonly ImmutableArray<WasmValueType>[] Single = MakeSingles();
 
@@ -86,8 +89,8 @@ internal sealed partial class CodeWalker(ModuleData module)
         _cancellation = cancellationToken;
     }
 
-    /// <summary>Counts one more constant expression.</summary>
-    public void CountExpression() => Spend(ExpressionSteps);
+    /// <summary>Counts work done outside the instructions, for the loops over a module's items.</summary>
+    public void Count(long steps) => Spend(steps);
 
     /// <summary>Validates the body of a defined function and reports it to <paramref name="sink"/>.</summary>
     [MethodImpl(Optimized)]
@@ -102,16 +105,18 @@ internal sealed partial class CodeWalker(ModuleData module)
         Unset(0);
         ByteRange body = _module.Bodies[functionIndex - _module.ImportedFunctionCount];
         _reader = new Reader(_module.Bytes, body.Offset, body.Offset + body.Length) { Features = _module.Features };
+        _cancellation = cancellationToken;
+        _poll = poll;
+        cancellationToken.ThrowIfCancellationRequested();
         ReadLocals(type);
         _count = _slots = _peakSlots = 0;
         _frameCount = 0;
         _settled = default;
         PushFrame(LabelKind.Function, [], type.Results, true);
 
-        // Only a sink that builds something needs every local spelled out.
         WasmValueType[] locals = [];
         int[] localSlots = [];
-        if (typeof(TSink) != typeof(EmptySink))
+        if (TSink.ReadsLocals)
         {
             (locals, localSlots) = ExpandLocals();
         }
@@ -125,9 +130,7 @@ internal sealed partial class CodeWalker(ModuleData module)
             OperandBase = _operandBase,
         });
 
-        _cancellation = cancellationToken;
-        _poll = poll;
-        cancellationToken.ThrowIfCancellationRequested();
+        Spend(ItemSteps);
         while (_frameCount != 0)
         {
             Spend(1);
@@ -155,6 +158,8 @@ internal sealed partial class CodeWalker(ModuleData module)
 
         for (int groups = _reader.Count(2); groups > 0; groups--)
         {
+            // A group of no locals takes two bytes, so a body can have millions.
+            Spend(1);
             uint number = _reader.U32();
             WasmValueType local = _reader.ValueType(_module.Types);
             _requiresSet |= number != 0 && !local.IsDefaultable;

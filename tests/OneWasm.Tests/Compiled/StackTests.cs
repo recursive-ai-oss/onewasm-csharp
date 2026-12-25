@@ -37,6 +37,15 @@ public class StackTests
                 }
             }
 
+            foreach (int count in (ReadOnlySpan<int>)[1, 15, 255, 1023, 4095])
+            {
+                foreach (int kilobytes in (ReadOnlySpan<int>)[192, 256, 384, 512, 1024])
+                {
+                    cases.Add($"huge {count} Auto {kilobytes} direct return");
+                    cases.Add($"huge {count} Eager {kilobytes} direct return");
+                }
+            }
+
             foreach ((string shape, int count) in Shapes.SelectMany(s => new[] { (s.Shape, s.Largest), (s.Shape, s.Larger) }))
             {
                 foreach (int kilobytes in (ReadOnlySpan<int>)[256, 384, 512, 1024, 1536, 8192])
@@ -64,6 +73,11 @@ public class StackTests
         cases.Add("reenter 2000 Auto 384 direct return");
         cases.Add("alternate 500 Eager 256 direct return");
         cases.Add("alternate 2000 Auto 384 direct return");
+
+        // Small frames between functions too large to be optimised.
+        cases.Add("huge 15 Eager 256 direct return");
+        cases.Add("huge 1023 Eager 384 direct return");
+        cases.Add("huge 255 Auto 512 direct return");
 
         // The shape that once ended the process, then each on a small thread or a common one.
         cases.Add("returns 24 Auto 256 direct return");

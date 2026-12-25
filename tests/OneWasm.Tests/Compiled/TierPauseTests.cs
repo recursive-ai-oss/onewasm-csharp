@@ -102,6 +102,55 @@ public class TierPauseTests
         }
     }
 
+    // The walk that finds which functions may pause is of all the module's code, most of which may never run.
+    [Fact]
+    public void FindingWhatMayPauseCanBeStopped()
+    {
+        WasmModule module = WasmModule.Compile(RecursiveAI.OneWasm.Text.WasmText.ToBinary($"""
+            (module
+              (func (export "run") (result i32) i32.const 7)
+              (func {string.Concat(Enumerable.Repeat("nop ", 3_000_000))}))
+            """));
+        var results = new WasmValue[1];
+
+        // No work reaches a checkpoint and neither does translating "run", so only the walk calls it.
+        (WasmStore Store, WasmInstance Instance) New()
+        {
+            var store = new WasmStore { ExecutionMode = WasmExecutionMode.Eager, CheckpointInterval = int.MaxValue };
+            return (store, store.Instantiate(module));
+        }
+
+        int Looks(WasmStore store, WasmInstance instance)
+        {
+            int looks = 0;
+            store.Checkpoint = () => looks++;
+            Assert.Null(store.Invoke(instance.GetFunction("run"), [], results, suspendable: true));
+            Assert.Equal(7, results[0].AsInt32());
+            return looks;
+        }
+
+        (WasmStore store, WasmInstance instance) = New();
+        int stopped = 0;
+        store.Checkpoint = () =>
+        {
+            stopped++;
+            throw new TimeoutException();
+        };
+        Assert.Throws<TimeoutException>(
+            () => store.Invoke(instance.GetFunction("run"), [], results, suspendable: true));
+        Assert.Equal(1, stopped);
+        Assert.False(instance.PausesKnown);
+
+        // Nothing was kept of the walk that stopped: the next one is whole. A store that finds the answer known
+        // is called as often, and can be stopped there too.
+        int whole = Looks(store, instance);
+        Assert.InRange(whole, 2, 4);
+        Assert.False(instance.Pauses![0]);
+        (WasmStore second, WasmInstance other) = New();
+        Assert.Equal(whole, Looks(second, other));
+        Assert.Same(instance.Pauses, other.Pauses);
+    }
+
     // $t, $m and $n cannot pause, and pass an exception on or rethrow it compiled; the exports are what waits.
     private const string Raising = """
         (module

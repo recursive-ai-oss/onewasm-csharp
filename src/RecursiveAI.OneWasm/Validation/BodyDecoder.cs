@@ -24,11 +24,12 @@ internal static class BodyDecoder
     /// the value at slot 0, <c>EndBody</c>. Returns the position after the expression.
     /// </summary>
     public static int ReadConstant<TSink>(
-        ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink, Action? poll = null)
+        ModuleData module, int start, int end, WasmValueType type, int globals, ref TSink sink, CodeWalker walker)
         where TSink : struct, IBodySink
     {
-        CodeWalker? walker = module.ConstantWalker;
-        walker?.CountExpression();
+        // The walker is one for all the expressions read in one go, and counts them: a million short ones are polled
+        // as often as one long one.
+        walker.Count(CodeWalker.ItemSteps);
 
         // Nearly every data segment's offset is one i32.const, and there can be a great many of them: read without
         // the stacks a walker needs.
@@ -44,12 +45,6 @@ internal static class BodyDecoder
                     return reader.Position;
                 }
             }
-        }
-
-        if (walker is null)
-        {
-            walker = new CodeWalker(module);
-            walker.StopWith(poll, default);
         }
 
         return walker.Constant(start, end, type, globals, ref sink);
