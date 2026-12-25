@@ -68,6 +68,17 @@ public sealed class WasmStreamingCompiler
 
     private readonly CompileOwner _owner;
 
+    // Compiles are numbered as they are made.
+    private static long _made;
+    private readonly long _number = Interlocked.Increment(ref _made);
+
+    /// <summary>
+    /// Where the compile stands among its owner's, lowest first: the oldest, but any with few bytes, which take
+    /// little time, before all with many. Only those with work that can be done now are waiting, so a stream whose
+    /// bytes are still to come holds up none.
+    /// </summary>
+    internal long Priority => Volatile.Read(ref _length) <= ModuleValidator.ChunkBytes ? _number : _number | (1L << 62);
+
     // Asked before bytes are kept; false refuses the module.
     private readonly Func<int, bool>? _admit;
 

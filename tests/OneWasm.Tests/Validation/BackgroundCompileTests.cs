@@ -35,6 +35,83 @@ public sealed class BackgroundCompileTests
         await Task.WhenAll(compiles);
     }
 
+    // Enough code for several threads.
+    private static byte[] Large()
+    {
+        byte[] body = [0, .. Enumerable.Repeat((byte[])[0x41, 0, 0x1A], 1000).SelectMany(i => i), 0x0B];
+        return Wasm.Module(
+            Wasm.Section(1, 1, 0x60, 0, 0),
+            Wasm.Section(3, [.. Wasm.Leb(200), .. new byte[200]]),
+            Wasm.Section(10, [.. Wasm.Leb(200), .. Enumerable.Repeat(body, 200).SelectMany(b => (byte[])[.. Wasm.Leb((uint)b.Length), .. b])]));
+    }
+
+    private static Task<WasmModule> Compile(CompileOwner owner, byte[] bytes, Func<bool>? abandoned = null) =>
+        WasmStreamingCompiler.CompileOwnedAsync(bytes, WasmLimits.Default, WasmFeatures.All, Test, abandoned, owner);
+
+    [Fact]
+    public async Task AnOwnersCompilesFinishOneAfterAnother()
+    {
+        var owner = new CompileOwner();
+        byte[] module = Large();
+        using var queued = new ManualResetEventSlim();
+        var compiles = new Task<WasmModule>[8 * CompileScheduler.Limit];
+        bool? firstWasDone = null;
+        for (int i = 0; i < compiles.Length; i++)
+        {
+            bool last = i == compiles.Length - 1;
+            compiles[i] = Compile(owner, module, () =>
+            {
+                // Nothing moves until all are queued.
+                queued.Wait(Test);
+                if (last)
+                {
+                    firstWasDone ??= compiles[0].IsCompleted;
+                }
+
+                return false;
+            });
+        }
+
+        queued.Set();
+        await Task.WhenAll(compiles);
+        Assert.True(firstWasDone);
+    }
+
+    [Fact]
+    public async Task ASmallModuleDoesNotWaitForItsOwnersLargeOnes()
+    {
+        var owner = new CompileOwner();
+        byte[] module = Large();
+        using var queued = new ManualResetEventSlim();
+        bool Held()
+        {
+            queued.Wait(Test);
+            return false;
+        }
+
+        Task<WasmModule>[] large = [.. Enumerable.Range(0, 8 * CompileScheduler.Limit).Select(_ => Compile(owner, module, Held))];
+        Task<WasmModule> small = Compile(owner);
+        bool? lastWasDone = null;
+        Task seen = small.ContinueWith(
+            _ => lastWasDone = large[^1].IsCompleted, Test, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        queued.Set();
+        await seen;
+        Assert.False(lastWasDone);
+        await Task.WhenAll(large);
+    }
+
+    [Fact]
+    public async Task AStreamWaitingForBytesHoldsUpNoLaterCompile()
+    {
+        var owner = new CompileOwner();
+        byte[] module = Large();
+        var stream = new WasmStreamingCompiler(null, WasmFeatures.All, owner: owner, cancellationToken: Test);
+        stream.Append(module.AsSpan(0, module.Length / 2));
+        await Compile(owner, module).WaitAsync(TimeSpan.FromSeconds(60), Test);
+        stream.Append(module.AsSpan(module.Length / 2));
+        await stream.FinishAsync().WaitAsync(TimeSpan.FromSeconds(60), Test);
+    }
+
     // One function of one try_table, whose function type gives a thousand values: every clause hands them to the
     // function's label. A last clause may be added, whose bytes are given.
     private static byte[] TryTable(int clauses, params byte[] last)
