@@ -137,6 +137,22 @@ public class HostileCostTests
             [.. module], WasmLimits.Default, WasmFeatures.All, () => throw new OperationCanceledException(), cancellationToken: TestContext.Current.CancellationToken));
     }
 
+    // Two bytes of a throw can move a thousand values, and a module can throw and catch for ever.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void ThrowingManyValuesCostsMore(WasmExecutionMode mode)
+    {
+        string values = Times(" i64", 800);
+        var store = new WasmStore { ExecutionMode = mode };
+        WasmInstance instance = Wat.Load(
+            $"(module (type $b (func (result{values}))) (tag $t (param{values})) (func (export \"f\") block (type $b) try_table (catch $t 0) {Times("i64.const 0 ", 800)} throw $t end unreachable end {Times("drop ", 800)}))",
+            store: store);
+        long before = store.RemainingWork;
+        instance.GetFunction("f").Invoke();
+        Assert.InRange(before - store.RemainingWork, 400, 450);
+    }
+
     // Each element expression is a unit, so that millions of them can be stopped.
     [Fact]
     public void ElementExpressionsAreCounted()

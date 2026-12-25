@@ -56,6 +56,10 @@ public sealed partial class WasmStore
             {
                 tag = instance.Tags[raising.B];
                 source = fp + raising.A;
+
+                // The values move to the handler, or into an exception. Charged here rather than where that object
+                // is made, which does not happen at the same throws in every way of running code.
+                Count(Work.ForBytes(32L * tag.TagType.Parameters.Length));
             }
             else
             {
