@@ -253,11 +253,12 @@ public class MemoryGrowthTests
               (func (export "g") (drop (memory.grow (i32.const 1))))
               (func (export "w") (local $i i32)
                 (loop $l (i32.store8 (local.get $i) (i32.const 1))
-                  (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 100000)))))
+                  (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 500)))))
               (func (export "f") (memory.fill (i32.const 0) (i32.const 2) (i32.const 1000000))))
             """,
             store: store);
         WasmMemory memory = GrowWithRoom(instance.GetMemory("m"));
+        // A call at almost every turn of the loop, each of which copies the whole memory: the loop is kept short.
         store.CheckpointInterval = 1;
         int reads = 0;
         store.Checkpoint = () =>
@@ -267,7 +268,7 @@ public class MemoryGrowthTests
         };
         byte[] array = memory.Bytes;
         instance.Call("w");
-        Assert.Equal(100000, memory.Span.Count((byte)1));
+        Assert.Equal(500, memory.Span.Count((byte)1));
         instance.Call("f");
         Assert.Equal(1000000, memory.Span.Count((byte)2));
         instance.Call("g");
