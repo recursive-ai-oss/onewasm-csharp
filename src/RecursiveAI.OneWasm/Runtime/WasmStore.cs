@@ -71,9 +71,6 @@ public sealed partial class WasmStore
 
     internal Account Account => _account;
 
-    // How deep the calls from the host are, at least one.
-    internal int HostNesting => Math.Max(1, _entries);
-
     /// <summary>
     /// The work still allowed, in the units of <see cref="WasmLimits.MaxWork"/>, where it starts.
     /// Set it to give a new budget. When it runs out a <see cref="WasmLimitException"/> is thrown.

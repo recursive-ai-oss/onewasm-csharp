@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using RecursiveAI.OneEcma;
 using RecursiveAI.OneWasm.Text;
 
@@ -130,6 +131,46 @@ public class BudgetTests
 
             Assert.Equal("RangeError", Run(engine, "host = () => x.out(0); try { x.out(0) } catch (e) { e.name }"));
         }
+    }
+
+    // Each level makes an exception of its own on the way out, and pays for its own part of the unwinding only.
+    [Fact]
+    public void ARangeErrorFromThousandsOfLevelsBetweenTheTwoSidesCanBeCaught()
+    {
+        foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
+        {
+            OnADeepStack(() =>
+            {
+                ScriptEngine engine = Engine(new EngineLimits(), mode);
+
+                Assert.Equal("RangeError 4000", Run(engine, """
+                    let levels = 0;
+                    host = () => { if (++levels === 4000) throw new RangeError(); x.out(0); };
+                    try { x.out(0) } catch (e) { e.name + ' ' + levels }
+                    """));
+            });
+        }
+    }
+
+    private static void OnADeepStack(Action action)
+    {
+        ExceptionDispatchInfo? failed = null;
+        var thread = new Thread(
+            () =>
+            {
+                try
+                {
+                    action();
+                }
+                catch (Exception error)
+                {
+                    failed = ExceptionDispatchInfo.Capture(error);
+                }
+            },
+            256 << 20);
+        thread.Start();
+        thread.Join();
+        failed?.Throw();
     }
 
     [Theory]

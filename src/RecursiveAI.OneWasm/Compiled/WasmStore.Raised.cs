@@ -115,6 +115,7 @@ public sealed partial class WasmStore
             _depth = depth;
             _hostStack = stack;
             Settle(stack);
+            DropTrace(thrown);
             SetRaised(thrown, left + TakePassed(thrown));
         }
     }

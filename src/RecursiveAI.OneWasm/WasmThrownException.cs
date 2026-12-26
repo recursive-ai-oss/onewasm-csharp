@@ -47,7 +47,7 @@ public sealed class WasmThrownException : WasmException
         if (_charge is null)
         {
             var charge = new Charge(store.Account);
-            charge.Grow(Size(store), metered: false);
+            charge.Grow(Size, metered: false);
             _charge = charge;
         }
     }
@@ -59,14 +59,15 @@ public sealed class WasmThrownException : WasmException
         Retain(store);
         if (!_metered)
         {
-            store.Account.Meter?.Invoke(Size(store));
+            store.Account.Meter?.Invoke(Size);
             _metered = true;
         }
     }
 
-    // A thrown object also carries a .NET stack trace, which gets longer with each call from the host that it may
-    // have to cross.
-    private long Size(WasmStore store) => 192 + (_values.Length * 40L) + (2048L * store.HostNesting);
+    // The object, its values and the .NET stack trace a thrown one carries. The trace does not grow as the exception
+    // crosses calls between the host and WebAssembly, since each throw starts it anew, and the store drops the long
+    // one that compiled frames leave (see DropTrace).
+    private long Size => 2240 + (_values.Length * 40L);
 
     private static WasmTag Checked(WasmTag tag, ReadOnlySpan<WasmValue> values)
     {

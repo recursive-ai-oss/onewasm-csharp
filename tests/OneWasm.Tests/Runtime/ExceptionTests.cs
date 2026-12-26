@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+
 namespace RecursiveAI.OneWasm.Tests.Runtime;
 
 // What the official scripts cannot say: the host's side, limits and depth.
@@ -244,5 +247,57 @@ public class ExceptionTests
         (WasmInstance instance, _) = Load(_ => { }, new WasmLimits { MaxStoreBytes = 4 << 20 });
 
         Assert.Equal(WasmLimitKind.Memory, Assert.Throws<WasmLimitException>(() => instance.Call("hoard")).Kind);
+    }
+
+    // The trace of an exception that has unwound compiled frames has an entry for each. It is charged a fixed
+    // amount, so a handler that keeps it must not keep that trace.
+    [Theory]
+    [InlineData(WasmExecutionMode.InterpreterOnly)]
+    [InlineData(WasmExecutionMode.Eager)]
+    public void AKeptExceptionDoesNotKeepTheTraceOfTheFramesItLeft(WasmExecutionMode mode)
+    {
+        Exception? held = null;
+        ExceptionDispatchInfo? failed = null;
+        var thread = new Thread(
+            () =>
+            {
+                try
+                {
+                    var store = new WasmStore { ExecutionMode = mode };
+                    WasmTag tag = store.CreateTag(new WasmTagType());
+                    var imports = new WasmImports();
+                    imports.Add("m", "h", store.CreateFunction(
+                        new WasmFunctionType([], []), (_, _, _) => throw new WasmThrownException(tag)));
+                    WasmInstance instance = Wat.Load(
+                        """
+                        (module (import "m" "h" (func $h))
+                          (table (export "t") 1 exnref)
+                          (func $deep (param i32)
+                            (if (local.get 0)
+                              (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+                              (else (call $h))))
+                          (func (export "f") (local exnref)
+                            (block $c (result exnref)
+                              (try_table (catch_all_ref $c) (call $deep (i32.const 5000)))
+                              (unreachable))
+                            (local.set 0)
+                            (table.set 0 (i32.const 0) (local.get 0))))
+                        """,
+                        imports,
+                        store);
+                    instance.Call("f");
+                    held = (Exception?)instance.GetTable("t").Get(0).AsReference();
+                }
+                catch (Exception error)
+                {
+                    failed = ExceptionDispatchInfo.Capture(error);
+                }
+            },
+            64 << 20);
+        thread.Start();
+        thread.Join();
+        failed?.Throw();
+
+        Assert.InRange(new StackTrace(held!).FrameCount, 0, 100);
     }
 }

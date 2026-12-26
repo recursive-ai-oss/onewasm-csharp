@@ -181,8 +181,23 @@ public sealed partial class WasmStore
         }
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
+            DropTrace(error);
             SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             return true;
+        }
+    }
+
+    // An exception that has left compiled frames has a trace with an entry for each of them, far more than it is
+    // charged for, and a handler may keep it. Thrown afresh, it has a trace of this one frame.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DropTrace(WasmThrownException error)
+    {
+        try
+        {
+            throw error;
+        }
+        catch (WasmThrownException)
+        {
         }
     }
 
@@ -367,6 +382,7 @@ public sealed partial class WasmStore
         catch (WasmThrownException error) when (error.Tag.Store == this)
         {
             // The frame stays counted, as after a return.
+            DropTrace(error);
             SetRaised(error, LeaveCompiled(depth, stack) + TakePassed(error));
             _depth = depth;
             return true;
