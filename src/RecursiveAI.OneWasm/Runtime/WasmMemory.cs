@@ -191,12 +191,10 @@ public sealed class WasmMemory : WasmExtern
 
             if (size <= Bytes.Length)
             {
-                Copy(default, default, size, running);
-                if (!Claim(size))
+                if (!Claim(size, running))
                 {
                     return -1;
                 }
-
             }
             else if (!Move(size, running))
             {
@@ -287,29 +285,36 @@ public sealed class WasmMemory : WasmExtern
         }
     }
 
-    // Turns room held into memory, which the meter hears of here as it would for a new array: it is told a
-    // memory's size, whether or not there was room.
-    private bool Claim(int size)
+    // Turns room held into memory. The meter is told of it before the copy's work is counted, as for a new array, so
+    // that the calls to the host come in the same order whether or not there was room.
+    private bool Claim(int size, bool running)
     {
         _charge!.TryHoldSpare(Bytes.Length - size);
         bool claimed = false;
         try
         {
-            claimed = _charge.TryResize(size);
-            if (claimed)
+            if (_charge.TryResize(size))
             {
+                Copy(default, default, size, running);
                 Size = size;
+                claimed = true;
             }
-
-            return claimed;
         }
         finally
         {
             if (!claimed)
             {
+                _charge.TryResize(Size);
                 _charge.TryHoldSpare(Bytes.Length - Size);
             }
         }
+
+        if (!claimed && running)
+        {
+            Store.Count(Runtime.Work.ForBytes(size));
+        }
+
+        return claimed;
     }
 
     // The room to leave after a memory of so many bytes.
