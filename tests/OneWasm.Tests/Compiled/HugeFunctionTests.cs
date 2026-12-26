@@ -7,7 +7,7 @@ namespace RecursiveAI.OneWasm.Tests.Compiled;
 
 public class HugeFunctionTests
 {
-    private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text + " ", count));
+    internal static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text + " ", count));
 
     // Code for unoptimised methods has up to twice the IL of other code, and a store pays for that before it is made.
     [Fact]
@@ -67,6 +67,29 @@ public class HugeFunctionTests
         Assert.Equal(compiled, body is not null);
     }
 
+    // A function compiled on the calling thread and refused is not asked about again.
+    [Fact]
+    public void TheStoreGetsBackWhatItPaidForCodeThatWasRefused()
+    {
+        Assert.SkipUnless(RuntimeFeature.IsDynamicCodeCompiled, "Nothing is compiled.");
+        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
+            (module (memory 1) (func (export "f") {Repeat("(drop (i32.load (i32.const 0)))", 7000)}))
+            """));
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.Eager };
+        WasmInstance instance = store.Instantiate(module, new WasmImports());
+
+        instance.GetFunction("f").Invoke();
+
+        Assert.True(instance.Functions[0].NotCompilable);
+        Assert.Empty(instance.CompiledCharges);
+    }
+}
+
+// Timed, so it runs while no other test does: beside them a busy machine alone could take it past its bound.
+[CollectionDefinition(nameof(HugeFunctionStopTests), DisableParallelization = true)]
+[Collection(nameof(HugeFunctionStopTests))]
+public class HugeFunctionStopTests
+{
     // With no room for its code a function is asked about at every call, which must not cost by its size.
     [Fact]
     public void AHugeFunctionWithNoRoomForItsCodeStopsOnTime()
@@ -76,7 +99,7 @@ public class HugeFunctionTests
         WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
             (module
               (func $big (param i32)
-                (if (local.get 0) (then {Repeat($"(block (br_table {Repeat("0", 60_000)} (local.get 0)))", 11)})))
+                (if (local.get 0) (then {HugeFunctionTests.Repeat($"(block (br_table {HugeFunctionTests.Repeat("0", 60_000)} (local.get 0)))", 11)})))
               (func (export "f") (loop (call $big (i32.const 0)) (br 0))))
             """));
         // Stopped as a script engine stops it: a look at the clock at a checkpoint, every 100,000 units.
@@ -98,22 +121,5 @@ public class HugeFunctionTests
         Assert.Throws<TimeoutException>(() => instance.GetFunction("f").Invoke());
 
         Assert.True(watch.ElapsedMilliseconds < 3000, $"stopped after {watch.ElapsedMilliseconds} ms");
-    }
-
-    // A function compiled on the calling thread and refused is not asked about again.
-    [Fact]
-    public void TheStoreGetsBackWhatItPaidForCodeThatWasRefused()
-    {
-        Assert.SkipUnless(RuntimeFeature.IsDynamicCodeCompiled, "Nothing is compiled.");
-        WasmModule module = WasmModule.Compile(WasmText.ToBinary($"""
-            (module (memory 1) (func (export "f") {Repeat("(drop (i32.load (i32.const 0)))", 7000)}))
-            """));
-        var store = new WasmStore { ExecutionMode = WasmExecutionMode.Eager };
-        WasmInstance instance = store.Instantiate(module, new WasmImports());
-
-        instance.GetFunction("f").Invoke();
-
-        Assert.True(instance.Functions[0].NotCompilable);
-        Assert.Empty(instance.CompiledCharges);
     }
 }
