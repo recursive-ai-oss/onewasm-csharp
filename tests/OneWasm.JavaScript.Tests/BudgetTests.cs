@@ -141,8 +141,12 @@ public class BudgetTests
         foreach (WasmExecutionMode mode in (WasmExecutionMode[])[WasmExecutionMode.InterpreterOnly, WasmExecutionMode.Eager])
         {
             const long Endless = long.MaxValue / 4;
-            ScriptEngine timed = Engine(new EngineLimits { Fuel = Endless, WallClockMs = 200 }, mode);
-            Assert.Equal(LimitKind.WallClock, Ends(timed, script));
+            // The wall clock starts once the engine is set up, which on a busy machine can take longer.
+            var limits = new EngineLimits { Fuel = Endless };
+            ScriptEngine timed = Engine(limits, mode);
+            limits.WallClockMs = 200;
+            JsLimitException late = Assert.Throws<JsLimitException>(() => timed.RunWithBudget(() => Run(timed, script)));
+            Assert.Equal(LimitKind.WallClock, late.Kind);
 
             ScriptEngine engine = Engine(new EngineLimits { Fuel = Endless }, mode);
             using var stop = new Timer(_ => engine.Terminate(), null, 100, Timeout.Infinite);
