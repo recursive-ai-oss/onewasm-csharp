@@ -29,6 +29,10 @@ public static class WasmJavaScript
 {
     private static readonly ConditionalWeakTable<ScriptEngine, EngineSettings> FirstSettings = [];
     private static readonly ConditionalWeakTable<ScriptEngine, EngineState> Engines = [];
+
+    // For tests: the store of an engine that WebAssembly has been installed in.
+    internal static WasmStore StoreOf(ScriptEngine engine) =>
+        Engines.TryGetValue(engine, out EngineState? state) ? state.Store : throw new InvalidOperationException();
     private static readonly ConditionalWeakTable<JsRealm, Installation> Installed = [];
     private static readonly ConditionalWeakTable<JsRealm, RealmBinding> Bindings = [];
 

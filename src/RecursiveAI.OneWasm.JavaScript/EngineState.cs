@@ -50,9 +50,11 @@ internal sealed partial class EngineState
                 {
                     Running(weak)?.ChargeMemory(bytes);
                 }
-                else
+                else if (weak.TryGetTarget(out ScriptEngine? owner) && !owner.IsTerminated)
                 {
-                    Running(weak)?.ReleaseMemory(-bytes);
+                    // Given back without a look for a stop: a growth that a stop ends gives back its charge on
+                    // the way out, and the engine has to hear of it.
+                    owner.ReleaseMemory(-bytes);
                 }
             });
 

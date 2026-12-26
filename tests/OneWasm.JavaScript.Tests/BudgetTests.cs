@@ -152,6 +152,48 @@ public class BudgetTests
         }
     }
 
+    // What a growth has charged when a stop ends it is given back, though the engine has been told to stop.
+    [Fact]
+    public void AGrowthThatAnInterruptEndsGivesBackItsCharge()
+    {
+        static void Configure(ScriptEngine e) => WasmJavaScript.Install(e.MainRealm);
+        var engine = new ScriptEngine(new ScriptEngineOptions
+        {
+            Configure = Configure,
+            Limits = new EngineLimits { MaxAllocatedBytes = 100 << 20 },
+        });
+        Run(engine, "const memory = new WebAssembly.Memory({ initial: 300 });");
+
+        // A growth this large looks for a stop while it copies: the interrupt comes then, after the charge.
+        WasmStore store = WasmJavaScript.StoreOf(engine);
+        Action look = store.Checkpoint!;
+        bool interrupt = true;
+        store.Checkpoint = () =>
+        {
+            // Only once the store holds the new size.
+            if (interrupt && store.Account.Bytes > 30 << 20)
+            {
+                engine.Interrupt();
+            }
+
+            look();
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.Throws<JsLimitException>(() => Run(engine, "memory.grow(300)"));
+            engine.ClearInterrupt();
+        }
+
+        interrupt = false;
+        Assert.Equal("300", Run(engine, "memory.grow(300)"));
+        if (engine.RecordLog.NotReplayableReason is null)
+        {
+            ReplayResult replay = ScriptEngine.Replay(
+                engine.RecordLog, new ReplayOptions { Configure = Configure }, TestContext.Current.CancellationToken);
+            Assert.Null(replay.Divergence);
+        }
+    }
+
     private static void OnADeepStack(Action action)
     {
         ExceptionDispatchInfo? failed = null;
