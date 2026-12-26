@@ -101,6 +101,11 @@ internal sealed partial class Emitter
         {
             _stack.Add(((LocalBuilder)operand!).LocalType);
         }
+        else if (code == OpCodes.Ldloca)
+        {
+            // An address, which costs no more than a constant.
+            _stack.Add(((LocalBuilder)operand!).LocalType.MakeByRefType());
+        }
         else if (code == OpCodes.Ldc_I4)
         {
             _stack.Add(typeof(int));

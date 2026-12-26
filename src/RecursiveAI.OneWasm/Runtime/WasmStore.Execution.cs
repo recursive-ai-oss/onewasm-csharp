@@ -254,7 +254,29 @@ public sealed partial class WasmStore
     internal void PollPreparing()
     {
         ThrowIfStopped();
-        Checkpoint?.Invoke();
+        Look();
+    }
+
+    // Whether Checkpoint is running. What called it may be in the middle of using a memory's array, which nothing
+    // may replace until it returns: code reads the array again after a call to the host, but not after this one.
+    internal bool Looking { get; private set; }
+
+    // Every call of Checkpoint by running code, and by the growth and reading of memories.
+    internal void Look()
+    {
+        if (Checkpoint is { } checkpoint)
+        {
+            bool outer = Looking;
+            Looking = true;
+            try
+            {
+                checkpoint();
+            }
+            finally
+            {
+                Looking = outer;
+            }
+        }
     }
 
     private void ThrowIfStopped()
@@ -512,27 +534,28 @@ public sealed partial class WasmStore
 
     private int GrowMemory(WasmInstance instance, uint delta) => Grow(instance.Memory!, delta);
 
-    // The work of growing a memory, counted before it is done: the new array is zeroed and the old bytes copied.
-    // A shared memory stays where it is, and only what is added is zeroed.
-    private void CountGrowth(WasmMemory memory, ulong delta)
+    // For a growth the host is about to make for a program, whose work is counted before it is done: the new array
+    // is zeroed and the old bytes copied. A shared memory stays where it is, and only what is added is zeroed. A
+    // meter is told at once.
+    internal void ChargeHostGrowth(WasmMemory memory, ulong delta)
     {
         long pages = memory.PageCount;
         if (delta != 0 && delta <= (ulong)(WasmMemory.MaxPages - pages))
         {
             Count(Work.ForBytes((memory.Shared is null ? pages + (long)delta : (long)delta) * WasmMemory.PageSize));
         }
-    }
 
-    // For a growth the host is about to make for a program. A meter is told at once.
-    internal void ChargeHostGrowth(WasmMemory memory, ulong delta)
-    {
-        CountGrowth(memory, delta);
         ReportWork();
     }
 
     private int Grow(WasmMemory memory, uint delta)
     {
-        CountGrowth(memory, delta);
+        // A shared memory stays where it is, and only what is added is zeroed. An ordinary one is charged as it
+        // grows, in steps.
+        if (memory.Shared is not null && delta != 0 && memory.PageCount + delta <= WasmMemory.MaxPages)
+        {
+            Count(Work.ForBytes((long)delta * WasmMemory.PageSize));
+        }
 
         // The Grown event runs the host's code, whose calls must go above every live frame. What they used is
         // released afterwards, or each growth would start higher than the one before.
@@ -541,7 +564,7 @@ public sealed partial class WasmStore
         _stackTop = high;
         try
         {
-            return (int)memory.Grow(delta);
+            return (int)memory.Grow(delta, running: true);
         }
         finally
         {
@@ -553,6 +576,9 @@ public sealed partial class WasmStore
             }
         }
     }
+
+    // Whether the budget still covers so much work.
+    internal bool Affords(long units) => units <= _reserve + _fuel;
 
     // Puts what is left of the slice back, so that the next unit of work asks for a new one.
     private void EndSlice()
@@ -594,7 +620,7 @@ public sealed partial class WasmStore
         {
             _sinceCheckpoint = ((_sinceCheckpoint - 1) % CheckpointInterval) + 1;
             ReportWork();
-            Checkpoint?.Invoke();
+            Look();
         }
 
         bool timed = Limits.MaxExecutionTime is not null;

@@ -47,4 +47,24 @@ public class MeterTests
     [Fact]
     public void TheTiersTellAMeterTheSame() =>
         Assert.Equal(Meter(WasmExecutionMode.InterpreterOnly), Meter(WasmExecutionMode.Eager));
+
+    [Fact]
+    public void AMeterIsToldAMemorysSizeAndNotTheRoomKeptToGrowInto()
+    {
+        var store = new WasmStore { ExecutionMode = WasmExecutionMode.InterpreterOnly };
+        var told = new List<long>();
+        store.SetMeter(_ => { }, told.Add);
+        WasmInstance instance = Wat.Load(
+            "(module (memory 64) (func (export \"g\") (drop (memory.grow (i32.const 1)))))", store: store);
+
+        // The first call translates the function, which is charged too.
+        instance.Call("g");
+        told.Clear();
+        for (int i = 0; i < 40; i++)
+        {
+            instance.Call("g");
+        }
+
+        Assert.Equal(Enumerable.Repeat(65536L, 40), told);
+    }
 }

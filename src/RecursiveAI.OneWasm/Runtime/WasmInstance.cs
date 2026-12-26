@@ -49,9 +49,6 @@ public sealed class WasmInstance
 
     internal Span<byte> MemoryBytes => Memory is null ? default : Memory.Span;
 
-    /// <summary>The array of an ordinary memory, for compiled code; empty when the memory is shared.</summary>
-    internal byte[] UnsharedBytes => Memory?.Bytes ?? [];
-
     /// <summary>For each structure and array type of the module, what its objects carry.</summary>
     internal RuntimeType?[] Types { get; }
 

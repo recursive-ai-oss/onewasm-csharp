@@ -1,4 +1,5 @@
 using RecursiveAI.OneWasm.Tests.Compiled;
+using RecursiveAI.OneWasm.Tests.Runtime;
 
 // The runtime looks for exactly this name, outside any namespace, in an assembly named by DOTNET_STARTUP_HOOKS,
 // and calls it before Main: this test assembly is its own worker for the cases that may end their process.
@@ -11,6 +12,13 @@ internal static class StartupHook
         if (Environment.GetEnvironmentVariable(FrameCases.Variable) is { Length: > 0 })
         {
             FrameCases.Run(Console.Out);
+            Console.Out.Flush();
+            Environment.Exit(0);
+        }
+
+        if (Environment.GetEnvironmentVariable(MemoryGrowthTests.HeapVariable) is { Length: > 0 })
+        {
+            Console.Out.WriteLine(MemoryGrowthTests.GrowPastTheHeap());
             Console.Out.Flush();
             Environment.Exit(0);
         }

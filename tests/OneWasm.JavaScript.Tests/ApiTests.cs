@@ -195,6 +195,25 @@ public class ApiTests
             out.join()
             """));
 
+    // Some growths find room after the memory and some do not; a buffer is exactly the memory either way.
+    [Fact]
+    public void ABufferIsTheMemorysSizeHoweverItGrew() => Assert.Equal(
+        "0,30",
+        Run(Engine(), """
+            const x = instance(Grow).exports, m = x.memory;
+            m.grow(15);
+            let wrong = 0, last = 0;
+            for (let i = 0; i < 30; i++) {
+              i % 2 ? m.grow(1) : x.grow();
+              if (i % 7 === 6 || i > 26) {
+                const bytes = new Uint8Array(m.buffer);
+                if (bytes.length !== (17 + i) * 65536 || (last && bytes[last] !== 9) || bytes[bytes.length - 1] !== 0) wrong++;
+                bytes[last = bytes.length - 1] = 9;
+              }
+            }
+            [wrong, m.buffer.byteLength / 65536 - 16].join()
+            """));
+
     [Theory]
     [InlineData(WasmExecutionMode.InterpreterOnly)]
     [InlineData(WasmExecutionMode.Eager)]

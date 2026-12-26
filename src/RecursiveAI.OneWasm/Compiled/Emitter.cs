@@ -38,6 +38,9 @@ internal sealed partial class Emitter
     private const int VectorLocalUnits = 4;
     private const int VectorCallUnits = 2;
 
+    // A span is an address and a length.
+    private const int SpanLocalUnits = 2;
+
     private readonly ILGenerator _il;
     private int _locals;
     private int _calls;
@@ -77,8 +80,8 @@ internal sealed partial class Emitter
     public LocalBuilder DeclareLocal(Type type)
     {
         // A vector's local counts as several of the others in both figures.
-        int units = type == typeof(Vector128<byte>) ? VectorLocalUnits : 1;
-        UsesVectors |= units != 1;
+        int units = type == typeof(Vector128<byte>) ? VectorLocalUnits : type == typeof(Span<byte>) ? SpanLocalUnits : 1;
+        UsesVectors |= type == typeof(Vector128<byte>);
         _locals += units;
         _items += units;
         return _il.DeclareLocal(type);
@@ -174,6 +177,13 @@ internal sealed partial class Emitter
         }
 
         UsesVectors |= method.DeclaringType == typeof(VectorOperations);
+        if (method.DeclaringType == typeof(Operations) && method.Name == nameof(Operations.View))
+        {
+            // Inlined to reading fields, after every call and in every loop's block: weighed as a read of one.
+            _calls--;
+            _accesses++;
+        }
+
         _il.Emit(code, method);
         Follow(code, method);
     }
@@ -197,7 +207,7 @@ internal sealed partial class Emitter
             _accesses++;
         }
         else if ((code.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return && code != OpCodes.Switch)
-            || code == OpCodes.Ldarg || code == OpCodes.Ldloc || code == OpCodes.Stloc || code == OpCodes.Ldnull
+            || code == OpCodes.Ldarg || code == OpCodes.Ldloc || code == OpCodes.Ldloca || code == OpCodes.Stloc || code == OpCodes.Ldnull
             || code == OpCodes.Ldc_I4 || code == OpCodes.Ldc_I8 || code == OpCodes.Ldc_R4 || code == OpCodes.Ldc_R8
             || code == OpCodes.Add || code == OpCodes.Sub || code == OpCodes.Mul || code == OpCodes.Div_Un
             || code == OpCodes.And || code == OpCodes.Or || code == OpCodes.Xor

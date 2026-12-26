@@ -110,7 +110,7 @@ internal sealed partial class IlCompiler
         int size = 1 << vector.Align;
         if (vector.Shape is VectorShape.Load or VectorShape.Store or VectorShape.LoadLane or VectorShape.StoreLane)
         {
-            _il.Emit(OpCodes.Ldloc, _memory!);
+            _il.Emit(OpCodes.Ldloca, _memory!);
             Load(first, WasmValueType.I32);
             Int((int)(uint)instruction.Value);
         }

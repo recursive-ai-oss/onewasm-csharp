@@ -61,7 +61,7 @@ public sealed partial class WasmStore
         }
         else if (shared is null)
         {
-            Unshared(memory.Bytes.AsSpan(address, width), kind, width, slots);
+            Unshared(memory.View.Slice(address, width), kind, width, slots);
         }
         else
         {
@@ -168,7 +168,7 @@ public sealed partial class WasmStore
     private void CheckWhileBlocked()
     {
         ThrowIfTerminated();
-        Checkpoint?.Invoke();
+        Look();
         if (Limits.MaxExecutionTime is not null && Stopwatch.GetTimestamp() >= _deadline)
         {
             Traps.Limit(WasmLimitKind.Time, "The time limit passed.");

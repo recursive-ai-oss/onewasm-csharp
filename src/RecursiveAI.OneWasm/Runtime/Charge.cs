@@ -33,13 +33,13 @@ internal sealed class Account(long limit, bool collects = true)
 
     // A memory that grows gets a new array, and the old one is garbage that the charge no longer covers. The
     // collector takes its time with arrays this large, so growth in a loop piles them up far past the limit: they are
-    // collected before the next is allocated once half the limit (64 MiB at least) has been replaced, and each time
+    // collected before the next is allocated once enough has been replaced (see Garbage), and each time
     // among large ones, where copying costs as much as a collection. A large array that grows by a sixteenth or more
     // can only do so a few times, and then the memory is also given back to the system, without which the old arrays
     // still count against the process; that is too slow to do for every page of growth in small steps.
     public void Replacing(long bytes, long grownBytes)
     {
-        if (_replaced > Math.Max(Limit / 2, 64 << 20) || (bytes >= LargeArray && _replaced >= LargeArray))
+        if (_replaced > Garbage() || (bytes >= LargeArray && _replaced >= LargeArray))
         {
             if (bytes >= LargeArray && grownBytes - bytes >= bytes / 16)
             {
@@ -54,6 +54,16 @@ internal sealed class Account(long limit, bool collects = true)
         }
 
         _replaced += bytes;
+    }
+
+    // How much may be replaced before it is collected: half the limit, 64 MiB at least, and no more than an eighth
+    // of what the heap may hold, past which the garbage can leave a growth no room. (Zero until the first
+    // collection.)
+    private long Garbage()
+    {
+        long most = Math.Max(Limit / 2, 64 << 20);
+        long heap = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        return heap > 0 ? Math.Min(most, heap / 8) : most;
     }
 
     /// <summary>Gives back what collected objects held; run after a collection and before refusing.</summary>
@@ -114,8 +124,33 @@ internal sealed class Account(long limit, bool collects = true)
 internal sealed class Charge(Account account)
 {
     private long _bytes;
+    private long _spare;
 
-    ~Charge() => account.Remove(_bytes);
+    ~Charge() => account.Remove(_bytes + _spare);
+
+    /// <summary>What the account's limit still allows.</summary>
+    public long Room => account.Room;
+
+    /// <summary>
+    /// Holds room that a later growth may use, beside the size itself; false past the limit. The meter never hears
+    /// of it: how much room is left depends on the heap and on collections, and what a meter is told must not.
+    /// </summary>
+    public bool TryHoldSpare(long bytes)
+    {
+        long more = bytes - _spare;
+        if (more > 0 && !account.TryAdd(more))
+        {
+            return false;
+        }
+
+        if (more < 0)
+        {
+            account.Remove(-more);
+        }
+
+        _spare = bytes;
+        return true;
+    }
 
     /// <param name="bytes">The new size.</param>
     /// <param name="metered">Whether <see cref="Account.Meter"/> hears of the change.</param>

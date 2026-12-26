@@ -10,8 +10,6 @@ namespace RecursiveAI.OneWasm;
 public sealed partial class WasmStore
 {
 
-    private static readonly byte[] NoMemory = [];
-
     // Operations of one or two numbers that are rare enough to cost a call.
     private static ulong Compute(Op op, ulong left, ulong right) => op switch
     {
@@ -79,7 +77,7 @@ public sealed partial class WasmStore
         Frame resume;
         Span<ulong> f;
         object?[] refs;
-        byte[] memory;
+        Span<byte> memory;
         ulong address;
         float single;
         double number;
@@ -87,7 +85,7 @@ public sealed partial class WasmStore
     Reload:
         f = _stack.AsSpan(fp);
         refs = _references;
-        memory = instance.Memory is { } linear ? linear.Bytes : NoMemory;
+        memory = instance.Memory is { } linear ? linear.View : default;
 
         while (true)
         {
@@ -147,7 +145,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    f[i.A] = BinaryPrimitives.ReadUInt32LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 4));
+                    f[i.A] = BinaryPrimitives.ReadUInt32LittleEndian(memory.Slice((int)address, 4));
                     continue;
                 case Op.Load64:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
@@ -156,7 +154,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    f[i.A] = BinaryPrimitives.ReadUInt64LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 8));
+                    f[i.A] = BinaryPrimitives.ReadUInt64LittleEndian(memory.Slice((int)address, 8));
                     continue;
                 case Op.Load8U:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
@@ -183,7 +181,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    BinaryPrimitives.WriteUInt32LittleEndian(memory.AsSpan((int)address), (uint)f[i.B]);
+                    BinaryPrimitives.WriteUInt32LittleEndian(memory[(int)address..], (uint)f[i.B]);
                     continue;
                 case Op.Store64:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
@@ -192,7 +190,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    BinaryPrimitives.WriteUInt64LittleEndian(memory.AsSpan((int)address), f[i.B]);
+                    BinaryPrimitives.WriteUInt64LittleEndian(memory[(int)address..], f[i.B]);
                     continue;
                 case Op.Store8:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
@@ -219,7 +217,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    f[i.A] = BinaryPrimitives.ReadUInt16LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 2));
+                    f[i.A] = BinaryPrimitives.ReadUInt16LittleEndian(memory.Slice((int)address, 2));
                     continue;
                 case Op.Load16S:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
@@ -228,7 +226,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    f[i.A] = (ulong)BinaryPrimitives.ReadInt16LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 2));
+                    f[i.A] = (ulong)BinaryPrimitives.ReadInt16LittleEndian(memory.Slice((int)address, 2));
                     continue;
                 case Op.Load32S:
                     address = (ulong)(uint)f[i.B] + (uint)i.C;
@@ -237,7 +235,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    f[i.A] = (ulong)BinaryPrimitives.ReadInt32LittleEndian(new ReadOnlySpan<byte>(memory, (int)address, 4));
+                    f[i.A] = (ulong)BinaryPrimitives.ReadInt32LittleEndian(memory.Slice((int)address, 4));
                     continue;
                 case Op.Store16:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
@@ -246,7 +244,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    BinaryPrimitives.WriteUInt16LittleEndian(memory.AsSpan((int)address), (ushort)f[i.B]);
+                    BinaryPrimitives.WriteUInt16LittleEndian(memory[(int)address..], (ushort)f[i.B]);
                     continue;
                 case Op.Store32Imm:
                     address = (ulong)(uint)f[i.A] + (uint)i.C;
@@ -255,7 +253,7 @@ public sealed partial class WasmStore
                         goto OutOfBounds;
                     }
 
-                    BinaryPrimitives.WriteInt32LittleEndian(memory.AsSpan((int)address), i.B);
+                    BinaryPrimitives.WriteInt32LittleEndian(memory[(int)address..], i.B);
                     continue;
 
                 case Op.Return: goto Return;
@@ -392,7 +390,6 @@ public sealed partial class WasmStore
                 case Op.I64GeS: f[i.A] = (long)f[i.B] >= (long)f[i.C] ? 1UL : 0; continue;
                 case Op.I64GeU: f[i.A] = f[i.B] >= f[i.C] ? 1UL : 0; continue;
 
-
                 case Op.MemorySize: f[i.A] = (uint)(memory.Length / WasmMemory.PageSize); continue;
                 case Op.MemoryGrow:
                     // The host's code runs during the growth and may replace the stack, so its slot is found after.
@@ -400,7 +397,7 @@ public sealed partial class WasmStore
                     _stack[fp + i.A] = (uint)before;
                     goto Reload;
 
-                case Op.UseMemory: memory = instance.Memories[i.A].Bytes; continue;
+                case Op.UseMemory: memory = instance.Memories[i.A].View; continue;
                 case Op.ClampAddress: f[i.A] = Math.Min(f[i.B], uint.MaxValue); continue;
 
                 case Op.SelectReference: if ((uint)f[i.C] == 0) { refs[fp + i.A] = refs[fp + i.B]; } continue;

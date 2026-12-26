@@ -166,7 +166,7 @@ internal sealed partial class IlCompiler
         _il.Emit(OpCodes.Brtrue, run);
         ReturnNothing();
         _il.MarkLabel(run);
-        _memory = _hasMemory ? _il.DeclareLocal(typeof(byte[])) : null;
+        _memory = _hasMemory ? _il.DeclareLocal(typeof(Span<byte>)) : null;
     }
 
     private void LoadStore() => _il.Emit(OpCodes.Ldarg, (short)_first);
@@ -458,7 +458,7 @@ internal sealed partial class IlCompiler
             {
                 ParameterInfo[] parameters = method.GetParameters();
                 // Loads and stores take the memory and the offset besides their operands.
-                bool memory = parameters[0].ParameterType == typeof(byte[]);
+                bool memory = parameters[0].ParameterType == typeof(Span<byte>).MakeByRefType();
                 WasmValueType[] operands = memory
                     ? [WasmValueType.I32, .. parameters.Skip(3).Select(p => TypeOf(p.ParameterType))]
                     : [.. parameters.Select(p => TypeOf(p.ParameterType))];
@@ -614,17 +614,16 @@ internal sealed partial class IlCompiler
         _il.Emit(OpCodes.Stelem_I8);
     }
 
-    // The memory may be a new array after anything that can grow it or run host code.
+    // The memory may be longer, and in a new array, after anything that can grow it or run host code.
     private void ReloadMemory()
     {
         if (_memory is not null)
         {
-            // The module has a memory, so the instance has one, and two loads reach its array: no call, and no
-            // temporary in the frame, after every call a function makes.
+            // The module has a memory, so the instance has one.
             LoadInstance();
             _il.Emit(OpCodes.Ldfld, typeof(WasmInstance).GetField(nameof(WasmInstance.Memory), Members)!);
-            _il.Emit(OpCodes.Ldfld, typeof(WasmMemory).GetField(nameof(WasmMemory.Bytes), Members)!);
-            _il.Emit(OpCodes.Stloc, _memory);
+            _il.Emit(OpCodes.Ldloca, _memory);
+            _il.Emit(OpCodes.Call, typeof(Operations).GetMethod(nameof(Operations.View))!);
         }
     }
 
@@ -1563,11 +1562,8 @@ internal sealed partial class IlCompiler
                 break;
 
             case Opcode.MemorySize:
-                _il.Emit(OpCodes.Ldloc, _memory!);
-                _il.Emit(OpCodes.Ldlen);
-                _il.Emit(OpCodes.Conv_I4);
-                Int(WasmMemory.PageSize);
-                _il.Emit(OpCodes.Div_Un);
+                _il.Emit(OpCodes.Ldloca, _memory!);
+                EmitCall(typeof(Operations).GetMethod(nameof(Operations.Pages))!);
                 Push(top, i32);
                 break;
             case Opcode.MemoryGrow:
@@ -1661,7 +1657,7 @@ internal sealed partial class IlCompiler
         int first = top - operands.Length;
         if (memory)
         {
-            _il.Emit(OpCodes.Ldloc, _memory!);
+            _il.Emit(OpCodes.Ldloca, _memory!);
         }
 
         for (int i = 0; i < operands.Length; i++)

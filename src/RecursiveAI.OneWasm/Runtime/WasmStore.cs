@@ -104,7 +104,7 @@ public sealed partial class WasmStore
     /// wait; default null. While code runs, apart from waits, the calls come at the same work in every execution mode; one instruction
     /// that does more than an interval of work is followed by one call. For a watchdog that stops code: an exception it
     /// throws passes through the running calls unchanged, and the store stays usable. It must not call into the store
-    /// or change anything in it.
+    /// or change anything in it; a memory's <see cref="WasmMemory.Buffer"/> read there may be a copy.
     /// </summary>
     public Action? Checkpoint { get; set; }
 
